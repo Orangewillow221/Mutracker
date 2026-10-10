@@ -1,0 +1,65 @@
+# trackanypoint 项目配置模板 —— 复制后填空即可接入任意视频。
+# 路径规则：绝对路径直接使用；./ ../ 开头相对本 YAML 目录；其余相对仓库根。
+#
+# 标注稀疏性约定：通常只有 1 帧有关键点。
+#   训练视频：提供 prompt_points（SAM3 分割播种，含 ann_frame_idx）
+#   测试视频：提供 anchor_points（EloFTR 起始预测点）+ gt（稀疏 GT，仅评估帧）
+
+dataset:
+  name: example
+  ids: [1, 2, 3, 4, 5, 6]        # 目标 ID 列表
+  train_videos:
+    - name: train1
+      frames: /data/train1/frames
+      prompt_points: ./inputs/train1_prompt.json
+  test_videos:
+    - name: test1
+      frames: /data/test1/frames
+      anchor_points: ./inputs/test1_anchor.json
+      anchor_frame: 0
+      gt: ./inputs/test1_gt.csv
+
+segmentation:
+  sam3_ckpt: checkpoints/sam3.pt
+  near_iou: 0.35                 # 播种帧近邻负点修复阈值；null 关闭
+  bidir: true                    # 播种帧双向传播
+
+preparation:
+  val_pairs: 200                 # 模拟验证对数量
+  val_seed: 12345
+  pad: 30                        # 方形裁剪外扩像素
+  keep_masked_only: false
+
+training:
+  epochs: 400
+  batch_size: 4     # per-GPU batch；单卡 48GB 显存可跑 bs4（峰值约 42GB）
+  seed: 42
+  # 模型 backbone 变体（configs/loftr/ 下文件名，不含 .py）：
+  #   eloftr_full             = RepVGG（默认，发布方法）
+  #   eloftr_hrnet_pretrained = ImageNet 预训练 HRNet-W32
+  # 变体的 ckpt 存 logs/<数据集名>_<变体名>/，推理时自动匹配同一变体。
+  # HRNet ImageNet 权重查找：环境变量 ELOFTR_HRNET_CKPT > HF 缓存 > timm 自动下载。
+  model_config: eloftr_full
+
+inference:
+  # auto(默认/缺省) = 相邻帧质心位移 p99.9 × search_radius_auto_multiplier(默认2，可用环境变量
+  # TAP_AUTO_RADIUS_MULT 覆盖)，换算到 832 推理空间，结果缓存于 outputs/<name>/auto_search_radius.json；
+  # 填数值 = 固定像素距离限制；0 或 null = 不限制。约束同时作用于 coarse 与 fine matching。
+  search_radius_px: auto
+  search_radius_auto_multiplier: 2
+  blackout_other_ids: true       # 遮挡其他目标
+  other_id_fill: bg_mean         # bg_mean | zero
+  draw_edge: true                # 是否绘制 mask 轮廓描边
+  edge_width: 1                  # 描边宽度 px
+  maskB_dilate: 6
+  thr: 0.1
+  step: 1
+  always_return: true
+  ckpt: best                     # best（自动选最低 val_loss）或 .ckpt 路径
+  centroid_dot:
+    enabled: false               # 质心点分支，发布方法默认关闭
+
+evaluation:
+  keypoints_per_id: 3            # 每个目标的关键点数（如线虫头/中/尾）
+  keypoint_names: [head, mid, tail]
+  metrics: [rmse_all, rmse_endpoints, hota3d]

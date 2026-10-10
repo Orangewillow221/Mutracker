@@ -1,0 +1,87 @@
+# 7worm 数据集 — HRNet-W32 (ImageNet 预训练) backbone 变体
+# 与 project_7worm.yaml 共用同一份数据/分割/prepare 产物（outputs/7worm/），
+# 仅模型不同；ckpt 与推理/评估结果自动隔离：
+#   ckpt    -> logs/tb_logs/7worm_eloftr_hrnet_pretrained/
+#   预测    -> outputs/7worm/match_eloftr_hrnet_pretrained/
+#   指标    -> outputs/7worm/metrics_eloftr_hrnet_pretrained/
+# HRNet ImageNet 权重：环境变量 ELOFTR_HRNET_CKPT > HF 缓存 > timm 自动下载
+dataset:
+  name: 7worm
+  ids: [1, 2, 3, 4, 5, 6, 7]
+  train_videos:
+    - name: seq1
+      frames: /mnt/vdc1/zichen_liu/7wormcut/seq1_frames
+      prompt_points: ./7worm_inputs/seq1_prompt.json
+    - name: seq2
+      frames: /mnt/vdc1/zichen_liu/7wormcut/seq2_frames
+      prompt_points: ./7worm_inputs/seq2_prompt.json
+    - name: seq3
+      frames: /mnt/vdc1/zichen_liu/7wormcut/seq3_frames
+      prompt_points: ./7worm_inputs/seq3_prompt.json
+    - name: seq4
+      frames: /mnt/vdc1/zichen_liu/7wormcut/seq4_frames
+      prompt_points: ./7worm_inputs/seq4_prompt.json
+    - name: seq5
+      frames: /mnt/vdc1/zichen_liu/7wormcut/seq5_frames
+      prompt_points: ./7worm_inputs/seq5_prompt.json
+  test_videos:
+    - name: seq1
+      frames: /mnt/vdc1/zichen_liu/7wormcut/seq1_frames
+      anchor_points: ./7worm_inputs/seq1_anchor.json
+      anchor_frame: 0
+      gt: ./7worm_inputs/seq1_gt.csv
+    - name: seq2
+      frames: /mnt/vdc1/zichen_liu/7wormcut/seq2_frames
+      anchor_points: ./7worm_inputs/seq2_anchor.json
+      anchor_frame: 0
+      gt: ./7worm_inputs/seq2_gt.csv
+    - name: seq3
+      frames: /mnt/vdc1/zichen_liu/7wormcut/seq3_frames
+      anchor_points: ./7worm_inputs/seq3_anchor.json
+      anchor_frame: 0
+      gt: ./7worm_inputs/seq3_gt.csv
+    - name: seq4
+      frames: /mnt/vdc1/zichen_liu/7wormcut/seq4_frames
+      anchor_points: ./7worm_inputs/seq4_anchor.json
+      anchor_frame: 0
+      gt: ./7worm_inputs/seq4_gt.csv
+    - name: seq5
+      frames: /mnt/vdc1/zichen_liu/7wormcut/seq5_frames
+      anchor_points: ./7worm_inputs/seq5_anchor.json
+      anchor_frame: 0
+      gt: ./7worm_inputs/seq5_gt.csv
+
+segmentation:
+  sam3_ckpt: /mnt/vdc1/zichen_liu/sam3/sam3.pt
+  near_iou: 0.35
+  bidir: true
+
+preparation:
+  val_pairs: 50
+  val_seed: 12345
+  pad: 30
+
+training:
+  epochs: 1200
+  batch_size: 4     # per-GPU；如显存不足可降为 2
+  seed: 42
+  model_config: eloftr_hrnet_pretrained   # RepVGG 变体改为 eloftr_full
+
+inference:
+  search_radius_px: 16
+  blackout_other_ids: true
+  other_id_fill: bg_mean
+  draw_edge: true
+  edge_width: 1
+  maskB_dilate: 6
+  thr: 0.1
+  step: 1           # 逐帧传播
+  always_return: true
+  ckpt: best
+  centroid_dot:
+    enabled: false
+
+evaluation:
+  keypoints_per_id: 3
+  keypoint_names: [head, mid, tail]
+  metrics: [rmse_all, rmse_endpoints, hota3d]
