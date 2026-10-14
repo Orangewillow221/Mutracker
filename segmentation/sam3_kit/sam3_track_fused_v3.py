@@ -140,7 +140,19 @@ def _sample_far_negatives(mask_u8, pos_pts, n=6, min_dist=36.0):
     ys, xs = np.where(mask_u8 > 127)
     if len(xs) == 0:
         return None
-    pos = np.asarray(pos_pts, dtype=np.float32).reshape(-1, 2)
+    # pos_pts 可能既是 (N,2) 点集，也常常是【整帧 mask】(uint8/bool, 值 0/255)。
+    # 对整帧 mask 直接 reshape(-1,2) 会把每个像素误当成一个点
+    # （550x944 -> 259600 个伪点），使下面的 (N,P,2) 广播膨胀到 ~6GB / 数十秒。
+    # 因此：浮点数组按点集处理，整数/布尔数组按 mask 处理 → 用 np.where 取真实像素坐标。
+    pa = np.asarray(pos_pts)
+    if pa.dtype.kind == "f":
+        pos = pa.reshape(-1, 2).astype(np.float32)
+    else:
+        m = pa if pa.dtype == bool else (pa > 127)
+        pys, pxs = np.where(m)
+        pos = np.stack([pxs, pys], axis=1).astype(np.float32)
+    if len(pos) == 0:
+        return None
     cand = np.stack([xs.astype(np.float32), ys.astype(np.float32)], axis=1)
     dmin = np.sqrt(((cand[:, None, :] - pos[None, :, :]) ** 2).sum(-1)).min(axis=1)
     far = cand[dmin >= min_dist]
