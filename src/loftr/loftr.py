@@ -4,8 +4,6 @@ from einops.einops import rearrange
 
 from .backbone import build_backbone
 from .loftr_module import LocalFeatureTransformer, FinePreprocess
-from .utils.coarse_matching import CoarseMatching
-from .utils.fine_matching import FineMatching
 from ..utils.misc import detect_NaN
 
 from loguru import logger
@@ -34,9 +32,17 @@ class LoFTR(nn.Module):
         # Modules
         self.backbone = build_backbone(config)            
         self.loftr_coarse = LocalFeatureTransformer(config)
-        self.coarse_matching = CoarseMatching(config['match_coarse'])
+        # 加速开关：LOFTR.COARSE.SPARSE_QUERY 选择稀疏/稠密 coarse 实现
+        self.sparse_query = bool(config.get('coarse', {}).get('sparse_query', False))
+        if self.sparse_query:
+            from .utils.coarse_matching_sparse import CoarseMatching as CM
+            from .utils.fine_matching_sparse import FineMatching as FM
+        else:
+            from .utils.coarse_matching import CoarseMatching as CM
+            from .utils.fine_matching import FineMatching as FM
+        self.coarse_matching = CM(config['match_coarse'])
         self.fine_preprocess = FinePreprocess(config)
-        self.fine_matching = FineMatching(config)
+        self.fine_matching = FM(config)
 
     def forward(self, data):
         """ 

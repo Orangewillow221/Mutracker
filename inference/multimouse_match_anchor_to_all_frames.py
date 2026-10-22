@@ -579,13 +579,23 @@ def main() -> None:
     use_constraint = args.search_radius_px is not None and float(args.search_radius_px) > 0
     if use_constraint:
         from src.loftr.utils.fine_matching_constrained import FineMatchingWithConstraint
-        model.matcher.coarse_matching = CoarseMatchingWithConstraint(
+        if getattr(model.matcher, 'sparse_query', False):
+            # 加速版：使用与稀疏 coarse 配套的 constrained 实现
+            from src.loftr.utils.coarse_matching_constrained_sparse import (
+                CoarseMatchingWithConstraint as CoarseMatchingConstraintImpl)
+            from src.loftr.utils.fine_matching_constrained_sparse import (
+                FineMatchingWithConstraint as FineMatchingConstraintImpl)
+        else:
+            CoarseMatchingConstraintImpl = CoarseMatchingWithConstraint
+            FineMatchingConstraintImpl = FineMatchingWithConstraint
+        model.matcher.coarse_matching = CoarseMatchingConstraintImpl(
             model.matcher.config["match_coarse"]
         ).eval()
-        model.matcher.fine_matching = FineMatchingWithConstraint(
+        model.matcher.fine_matching = FineMatchingConstraintImpl(
             model.matcher.config
         ).eval()
-        print(f"[constraint] coarse+fine matching swapped: search_radius_px={args.search_radius_px}")
+        print(f"[constraint] coarse+fine matching swapped: search_radius_px={args.search_radius_px} "
+              f"(sparse_query={getattr(model.matcher, 'sparse_query', False)})")
 
     # Determine frame range
     available = list_frame_numbers(frames_dir)

@@ -29,6 +29,9 @@ _CN.LOFTR.COARSE.AGG_SIZE0 = 4
 _CN.LOFTR.COARSE.AGG_SIZE1 = 4
 _CN.LOFTR.COARSE.NO_FLASH = False
 _CN.LOFTR.COARSE.ROPE = True
+# 加速开关：True = 仅计算 GT query 行的稀疏 coarse matching（快、省显存，语义与稠密 dual-softmax 等价）
+#           False = 原版稠密 [N, L, S] coarse matching
+_CN.LOFTR.COARSE.SPARSE_QUERY = False
 _CN.LOFTR.COARSE.NPE = None # [832, 832, long_side, long_side] Suggest setting based on the long side of the input image, especially when the long_side > 832
 
 # 3. Coarse-Matching config

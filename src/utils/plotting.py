@@ -27,6 +27,9 @@ def _compute_conf_thresh(data):
 def make_matching_figure(
         img0, img1, mkpts0, mkpts1, color,
         kpts0=None, kpts1=None, text=[], dpi=75, path=None):
+    # 数值误差可能使 RGBA 颜色略微越界，统一裁剪到合法区间
+    if color is not None and len(color) > 0:
+        color = np.clip(np.asarray(color), 0.0, 1.0)
     # draw image pair
     assert mkpts0.shape[0] == mkpts1.shape[0], f'mkpts0: {mkpts0.shape[0]} v.s. mkpts1: {mkpts1.shape[0]}'
     fig, axes = plt.subplots(1, 2, figsize=(10, 6), dpi=dpi)
@@ -115,6 +118,8 @@ def _make_evaluation_figure(data, b_id, alpha='dynamic'):
             if alpha == 'dynamic':
                 alpha = dynamic_alpha(len(kpts0))
             # 根据confidence生成颜色: 绿色表示高置信度，红色表示低置信度
+            # TF32 下 dual-softmax 的 conf 可能略微超出 [0,1]，需裁剪
+            confidences = np.clip(confidences, 0.0, 1.0)
             color = np.zeros((len(confidences), 4))
             color[:, 1] = confidences  # green channel
             color[:, 0] = 1 - confidences  # red channel

@@ -159,6 +159,9 @@ def compute_supervision_coarse_ours(data, config):
       'keypoints1': List[Tensor],  # 长度为 B 的列表，每个元素形状 [N_i, 2]
   }
     """
+    if config['LOFTR']['COARSE'].get('SPARSE_QUERY', False):
+        from .supervision_sparse import compute_supervision_coarse_ours as _sparse_impl
+        return _sparse_impl(data, config)
 
     device = data['image0'].device
     N, _, H0, W0 = data['image0'].shape
@@ -367,6 +370,10 @@ def compute_supervision_fine_ours(data, config, logger=None):
             "j_ids_f_dj": [Mp]
             }
     """
+    if config['LOFTR']['COARSE'].get('SPARSE_QUERY', False):
+        from .supervision_sparse import compute_supervision_fine_ours as _sparse_impl
+        return _sparse_impl(data, config, logger)
+
     W = config['LOFTR']['FINE_WINDOW_SIZE']  # 8
     WW = W * W  # 64
     scale = config['LOFTR']['RESOLUTION'][1]  # 1

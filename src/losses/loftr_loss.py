@@ -43,14 +43,14 @@ class LoFTRLoss(nn.Module):
         c_pos_w, c_neg_w = self.c_pos_w, self.c_neg_w
         # corner case: no gt coarse-level match at all
         if not pos_mask.any():  # assign a wrong gt
-            pos_mask[0, 0, 0] = True
+            pos_mask.view(-1)[0] = True
             if weight is not None:
-                weight[0, 0, 0] = 0.
+                weight.view(-1)[0] = 0.
             c_pos_w = 0.
         if not neg_mask.any():
-            neg_mask[0, 0, 0] = True
+            neg_mask.view(-1)[0] = True
             if weight is not None:
-                weight[0, 0, 0] = 0.
+                weight.view(-1)[0] = 0.
             c_neg_w = 0.
 
         if self.loss_config['coarse_type'] == 'focal':
@@ -108,10 +108,10 @@ class LoFTRLoss(nn.Module):
         c_pos_w, c_neg_w = self.c_pos_w, self.c_neg_w
         
         if not pos_mask.any():  # assign a wrong gt
-            pos_mask[0, 0, 0] = True
+            pos_mask.view(-1)[0] = True
             c_pos_w = 0.
         if not neg_mask.any():
-            neg_mask[0, 0, 0] = True
+            neg_mask.view(-1)[0] = True
             c_neg_w = 0.
 
         conf = torch.clamp(conf_matrix_f, 1e-6, 1-1e-6)
@@ -155,6 +155,9 @@ class LoFTRLoss(nn.Module):
         """ compute element-wise weights for computing coarse-level loss. """
         if 'mask0' in data:
             c_weight = (data['mask0'].flatten(-2)[..., None] * data['mask1'].flatten(-2)[:, None])
+            # 稀疏路径：conf_matrix 为 [K, S]，需同步切片权重
+            if 'query_b_ids' in data:
+                c_weight = c_weight[data['query_b_ids'], data['query_i_ids']]  # [K, S]
         else:
             c_weight = None
         return c_weight
@@ -279,14 +282,14 @@ class LoFTRLossAddEps(LoFTRLoss):
         c_pos_w, c_neg_w = self.c_pos_w, self.c_neg_w
         # corner case: no gt coarse-level match at all
         if not pos_mask.any():  # assign a wrong gt
-            pos_mask[0, 0, 0] = True
+            pos_mask.view(-1)[0] = True
             if weight is not None:
-                weight[0, 0, 0] = 0.
+                weight.view(-1)[0] = 0.
             c_pos_w = 0.
         if not neg_mask.any():
-            neg_mask[0, 0, 0] = True
+            neg_mask.view(-1)[0] = True
             if weight is not None:
-                weight[0, 0, 0] = 0.
+                weight.view(-1)[0] = 0.
             c_neg_w = 0.
 
         if self.loss_config['coarse_type'] == 'focal':
@@ -339,10 +342,10 @@ class LoFTRLossAddEps(LoFTRLoss):
         c_pos_w, c_neg_w = self.c_pos_w, self.c_neg_w
 
         if not pos_mask.any():  # assign a wrong gt
-            pos_mask[0, 0, 0] = True
+            pos_mask.view(-1)[0] = True
             c_pos_w = 0.
         if not neg_mask.any():
-            neg_mask[0, 0, 0] = True
+            neg_mask.view(-1)[0] = True
             c_neg_w = 0.
 
         # NOTE: no torch.clamp here -- gradients flow through (p + eps).log()

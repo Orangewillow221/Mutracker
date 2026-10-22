@@ -292,6 +292,39 @@ inference:
 变体会自动把产物分到 `match_eloftr_hrnet_pretrained/`、`metrics_eloftr_hrnet_pretrained/`，
 不会覆盖默认 RepVGG 的结果。
 
+## 加速开关：稀疏 coarse matching
+
+`LOFTR.COARSE.SPARSE_QUERY` 控制 coarse matching 实现，两套代码共存、按配置选择：
+
+| 取值 | 实现 | 行为 |
+|---|---|---|
+| `false`（默认） | `coarse_matching.py` | 原版稠密 `[N, L, S]` dual-softmax |
+| `true` | `coarse_matching_sparse.py` | 只算 GT query 行的 `[K, S]`，列 softmax 分母仍覆盖全部 L 行（与稠密版数学等价） |
+
+切换方式（二选一）：
+
+```yaml
+# 推荐：项目 YAML 中把模型配置换成加速版
+training:
+  model_config: eloftr_full_sparse     # = configs/loftr/eloftr_full_sparse.py
+inference:
+  model_config: eloftr_full_sparse     # 缺省继承 training.model_config
+```
+
+```python
+# 或在任意 model config 里直接打开
+cfg.LOFTR.COARSE.SPARSE_QUERY = True
+```
+
+要点：
+
+- **训练与推理保持同一套**：`inference.model_config` 缺省继承 `training.model_config`，所以训练选了加速版，推理会自动用加速版（反之亦然）。建议两边始终一致：虽然两版数学等价、ckpt 可互载（见下条），混用时数值路径不同，会在 conf 与最终指标上引入微小差异，影响实验对比口径。
+- **权重互通**：两版只差匹配计算路径，没有可学习参数差异，ckpt 可直接互用；推理时也可用加速版加载原版训练的权重。
+- 加速版推理只对给定锚点关键点（query 行）计算相似度，与追踪任务需求的输出完全一致，不会丢失信息。
+- 同步生效的模块：coarse/fine matcher、coarse/fine supervision、loss 的稀疏切片；`SPARSE_QUERY` 是唯一开关，不要只改其中一处。
+- 稀疏版在 `K` 远小于 `L` 时收益最大（6worm：K≈18–168 vs L=10816），实测同显存预算下吞吐约 2×。
+- 空间约束推理会自动选用配套实现（`*_constrained_sparse.py`），无需额外配置。
+
 ## 关键配置（inference 段）
 
 | 字段 | 默认 | 说明 |
