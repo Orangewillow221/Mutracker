@@ -486,6 +486,35 @@ def sample_keypoints_from_mask(
     keypoints = [(float(x_coords[i]), float(y_coords[i]), 0.0, 1.0) for i in indices]
     return keypoints
 
+def mask_endpoint_xy(mask: np.ndarray, end: str = "bottom", band_px: int = 3):
+    """Return (x, y) of one extreme end of a binary mask (whisker root / tip)."""
+    if mask is None:
+        return None
+    m = mask if mask.ndim == 2 else mask[:, :, 0]
+    ys, xs = np.nonzero(m > 0)
+    if len(xs) == 0:
+        return None
+    end = (end or "bottom").lower()
+    band_px = max(1, int(band_px))
+    if end == "bottom":
+        y_ext = int(ys.max())
+        sel = ys >= (y_ext - band_px + 1)
+        return float(xs[sel].mean()), float(y_ext)
+    if end == "top":
+        y_ext = int(ys.min())
+        sel = ys <= (y_ext + band_px - 1)
+        return float(xs[sel].mean()), float(y_ext)
+    if end == "left":
+        x_ext = int(xs.min())
+        sel = xs <= (x_ext + band_px - 1)
+        return float(x_ext), float(ys[sel].mean())
+    if end == "right":
+        x_ext = int(xs.max())
+        sel = xs >= (x_ext - band_px + 1)
+        return float(x_ext), float(ys[sel].mean())
+    raise ValueError(f"Unknown FIXED_BASE_END={end!r}; use bottom|top|left|right")
+
+
 def create_augmentation_pipeline(aug_config=None, apply_to_mask=True):
     """
     创建支持关键点同步变换的数据增强管道。
@@ -737,7 +766,12 @@ class AugmentedObjectDataset(Dataset):
                  num_views: int = 2,
                  subsample_size: Optional[int] = None,
                  subsample_seed: int = 66,
-                 subsample_per_epoch: bool = False):
+                 subsample_per_epoch: bool = False,
+                 fixed_base_aug: bool = False,
+                 fixed_base_end: str = "bottom",
+                 fixed_base_anchor_x: float = 0.55,
+                 fixed_base_anchor_y: float = 0.65,
+                 fixed_base_anchor_jitter: float = 0.04):
         """
         初始化数据集
         
@@ -755,6 +789,9 @@ class AugmentedObjectDataset(Dataset):
                 3 -> triplet 模式（额外返回 image2/keypoints2）
             subsample_size: 若设为整数 N 且有效帧数 > N，则无放回随机抽 N 帧训练（可复现）。
             subsample_seed: 与 subsample_size 配合使用的随机种子。
+            fixed_base_aug: 若 True，几何增广后把 mask 指定一端（须根）对齐到背景上的固定画布点。
+            fixed_base_end: 对齐哪一端（bottom/top/left/right）。
+            fixed_base_anchor_*: 画布锚点（相对背景宽高的比例）及抖动。
         """
         super().__init__()
         assert num_views in (2, 3), f"num_views must be 2 or 3, got {num_views}"
@@ -786,10 +823,21 @@ class AugmentedObjectDataset(Dataset):
         if not self.mask_dir.exists():
             self.mask_dir = None
         self.background_scale = background_scale
+        self.fixed_base_aug = bool(fixed_base_aug)
+        self.fixed_base_end = str(fixed_base_end or "bottom")
+        self.fixed_base_anchor_x = float(fixed_base_anchor_x)
+        self.fixed_base_anchor_y = float(fixed_base_anchor_y)
+        self.fixed_base_anchor_jitter = float(fixed_base_anchor_jitter)
         
         # 创建增强管道
         self.aug_config = aug_config or {}
         self.aug_pipeline = create_augmentation_pipeline(self.aug_config, apply_to_mask=True)
+        if self.fixed_base_aug:
+            logging.info(
+                f"[fixed_base] 启用须根对齐粘贴: end={self.fixed_base_end} "
+                f"anchor=({self.fixed_base_anchor_x:.3f},{self.fixed_base_anchor_y:.3f}) "
+                f"jitter={self.fixed_base_anchor_jitter:.3f}"
+            )
         
         # 查找所有物体图片
         self.obj_files = self._find_object_files()
@@ -1023,6 +1071,63 @@ class AugmentedObjectDataset(Dataset):
         # 4th value: object mask on the background canvas (pre-resize), so callers
         # can locate the pasted object (e.g. centroid-dot drawing on final image).
         return result, bbox, scale_factor, final_obj_mask
+
+    def _paste_object_align_base(
+        self,
+        obj_img,
+        obj_mask,
+        background,
+        base_xy,
+        anchor_xy,
+    ):
+        """Paste so that mask base (base_xy in crop) lands on canvas anchor_xy.
+
+        Allows the crop to partially leave the background; only the overlap is written.
+        Keypoints use the same unclamped top-left offset as the conceptual paste.
+        """
+        bg_h, bg_w = background.shape[:2]
+        obj_h, obj_w = obj_img.shape[:2]
+        bx, by = float(base_xy[0]), float(base_xy[1])
+        ax, ay = float(anchor_xy[0]), float(anchor_xy[1])
+        pos_x = int(round(ax - bx))
+        pos_y = int(round(ay - by))
+        scale_factor = 1.0
+
+        result = background.copy()
+        final_obj_mask = np.zeros((bg_h, bg_w), dtype=np.uint8)
+
+        src_x0 = max(0, -pos_x)
+        src_y0 = max(0, -pos_y)
+        src_x1 = min(obj_w, bg_w - pos_x)
+        src_y1 = min(obj_h, bg_h - pos_y)
+        if src_x1 > src_x0 and src_y1 > src_y0:
+            dst_x0 = pos_x + src_x0
+            dst_y0 = pos_y + src_y0
+            dst_x1 = pos_x + src_x1
+            dst_y1 = pos_y + src_y1
+            roi = result[dst_y0:dst_y1, dst_x0:dst_x1]
+            patch = obj_img[src_y0:src_y1, src_x0:src_x1]
+            patch_mask = obj_mask[src_y0:src_y1, src_x0:src_x1]
+            if len(patch_mask.shape) == 2:
+                mask_3ch = np.stack([patch_mask, patch_mask, patch_mask], axis=2)
+            else:
+                mask_3ch = patch_mask
+            if mask_3ch.shape[:2] != roi.shape[:2]:
+                mask_3ch = cv2.resize(mask_3ch, (roi.shape[1], roi.shape[0]))
+                _, m0 = cv2.threshold(mask_3ch[:, :, 0], 127, 255, cv2.THRESH_BINARY)
+                mask_3ch = np.stack([m0, m0, m0], axis=2)
+                patch_mask = m0
+            mask_n = mask_3ch.astype(np.float32) / 255.0
+            result[dst_y0:dst_y1, dst_x0:dst_x1] = (
+                patch.astype(np.float32) * mask_n + roi.astype(np.float32) * (1.0 - mask_n)
+            ).astype(np.uint8)
+            final_obj_mask[dst_y0:dst_y1, dst_x0:dst_x1] = patch_mask
+
+        if self.outline_object:
+            result = draw_object_outline(result, final_obj_mask)
+
+        bbox = (pos_x, pos_y, pos_x + obj_w, pos_y + obj_h)
+        return result, bbox, scale_factor, final_obj_mask
     
     def _adjust_keypoints_for_background(self, keypoints, bbox, scale_factor=1.0):
         """
@@ -1140,9 +1245,24 @@ class AugmentedObjectDataset(Dataset):
                 obj_img, mask, original_keypoints, self.aug_pipeline
             )
             if self.use_background:
-                final_img, bbox, scale, obj_mask_on_bg = self._paste_object_on_background(
-                    aug_img, aug_mask, background, position='random'
-                )
+                used_fixed = False
+                if self.fixed_base_aug:
+                    base_xy = mask_endpoint_xy(aug_mask, self.fixed_base_end)
+                    if base_xy is not None:
+                        bg_h, bg_w = background.shape[:2]
+                        j = self.fixed_base_anchor_jitter
+                        ax = (self.fixed_base_anchor_x + random.uniform(-j, j)) * bg_w
+                        ay = (self.fixed_base_anchor_y + random.uniform(-j, j)) * bg_h
+                        ax = float(np.clip(ax, 0, bg_w - 1))
+                        ay = float(np.clip(ay, 0, bg_h - 1))
+                        final_img, bbox, scale, obj_mask_on_bg = self._paste_object_align_base(
+                            aug_img, aug_mask, background, base_xy, (ax, ay)
+                        )
+                        used_fixed = True
+                if not used_fixed:
+                    final_img, bbox, scale, obj_mask_on_bg = self._paste_object_on_background(
+                        aug_img, aug_mask, background, position='random'
+                    )
                 final_kpts = self._adjust_keypoints_for_background(aug_kpts, bbox, scale)
             else:
                 final_img = aug_img

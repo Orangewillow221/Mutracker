@@ -8,53 +8,53 @@ dataset:
   train_videos:
     - &seq1
       name: seq1
-      frames: /mnt/vdc1/zichen_liu/Eloftr_mice_new_centroid_dot/data/ourdataset/zzzworm_fullvideo_frames/seq1/frames
+      frames: data/zzzworm_fullvideo_frames/seq1/frames
       prompt_points: ./zzzworm_inputs/seq1_prompt.json
     - &seq2
       name: seq2
-      frames: /mnt/vdc1/zichen_liu/Eloftr_mice_new_centroid_dot/data/ourdataset/zzzworm_fullvideo_frames/seq2/frames
+      frames: data/zzzworm_fullvideo_frames/seq2/frames
       prompt_points: ./zzzworm_inputs/seq2_prompt.json
     - &seq3
       name: seq3
-      frames: /mnt/vdc1/zichen_liu/Eloftr_mice_new_centroid_dot/data/ourdataset/zzzworm_fullvideo_frames/seq3/frames
+      frames: data/zzzworm_fullvideo_frames/seq3/frames
       prompt_points: ./zzzworm_inputs/seq3_prompt.json
     - &seq4
       name: seq4
-      frames: /mnt/vdc1/zichen_liu/Eloftr_mice_new_centroid_dot/data/ourdataset/zzzworm_fullvideo_frames/seq4/frames
+      frames: data/zzzworm_fullvideo_frames/seq4/frames
       prompt_points: ./zzzworm_inputs/seq4_prompt.json
     - &seq5
       name: seq5
-      frames: /mnt/vdc1/zichen_liu/Eloftr_mice_new_centroid_dot/data/ourdataset/zzzworm_fullvideo_frames/seq5/frames
+      frames: data/zzzworm_fullvideo_frames/seq5/frames
       prompt_points: ./zzzworm_inputs/seq5_prompt.json
   test_videos:
     - name: seq1
-      frames: /mnt/vdc1/zichen_liu/Eloftr_mice_new_centroid_dot/data/ourdataset/zzzworm_fullvideo_frames/seq1/frames
+      frames: data/zzzworm_fullvideo_frames/seq1/frames
       anchor_points: ./zzzworm_inputs/seq1_anchor.json
       anchor_frame: 0
       gt: ./zzzworm_inputs/seq1_gt.csv
     - name: seq2
-      frames: /mnt/vdc1/zichen_liu/Eloftr_mice_new_centroid_dot/data/ourdataset/zzzworm_fullvideo_frames/seq2/frames
+      frames: data/zzzworm_fullvideo_frames/seq2/frames
       anchor_points: ./zzzworm_inputs/seq2_anchor.json
       anchor_frame: 0
       gt: ./zzzworm_inputs/seq2_gt.csv
     - name: seq3
-      frames: /mnt/vdc1/zichen_liu/Eloftr_mice_new_centroid_dot/data/ourdataset/zzzworm_fullvideo_frames/seq3/frames
+      frames: data/zzzworm_fullvideo_frames/seq3/frames
       anchor_points: ./zzzworm_inputs/seq3_anchor.json
       anchor_frame: 0
       gt: ./zzzworm_inputs/seq3_gt.csv
     - name: seq4
-      frames: /mnt/vdc1/zichen_liu/Eloftr_mice_new_centroid_dot/data/ourdataset/zzzworm_fullvideo_frames/seq4/frames
+      frames: data/zzzworm_fullvideo_frames/seq4/frames
       anchor_points: ./zzzworm_inputs/seq4_anchor.json
       anchor_frame: 0
       gt: ./zzzworm_inputs/seq4_gt.csv
     - name: seq5
-      frames: /mnt/vdc1/zichen_liu/Eloftr_mice_new_centroid_dot/data/ourdataset/zzzworm_fullvideo_frames/seq5/frames
+      frames: data/zzzworm_fullvideo_frames/seq5/frames
       anchor_points: ./zzzworm_inputs/seq5_anchor.json
       anchor_frame: 0
       gt: ./zzzworm_inputs/seq5_gt.csv
 
 segmentation:
-  sam3_ckpt: /mnt/vdc1/zichen_liu/sam3/sam3.pt
+  sam3_ckpt: checkpoints/sam3.pt
   near_iou: 0.35
   bidir: true
 

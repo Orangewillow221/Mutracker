@@ -29,17 +29,20 @@ preparation:
   val_seed: 12345
   pad: 30                        # 方形裁剪外扩像素
   keep_masked_only: false
+  workers: 8                     # prepare 裁剪导出的帧级并行进程数（1 = 串行）
 
 training:
   epochs: 400
   batch_size: 4     # per-GPU batch；单卡 48GB 显存可跑 bs4（峰值约 42GB）
   seed: 42
-  # 模型 backbone 变体（configs/loftr/ 下文件名，不含 .py）：
-  #   eloftr_full             = RepVGG（默认，发布方法）
-  #   eloftr_hrnet_pretrained = ImageNet 预训练 HRNet-W32
-  # 变体的 ckpt 存 logs/<数据集名>_<变体名>/，推理时自动匹配同一变体。
-  # HRNet ImageNet 权重查找：环境变量 ELOFTR_HRNET_CKPT > HF 缓存 > timm 自动下载。
+  # 匹配方式（configs/loftr/ 下文件名，不含 .py）：
+  #   eloftr_full        = 原版（稠密 coarse matching）
+  #   eloftr_full_sparse = 加速版（稀疏 query，结果等价但更快）
   model_config: eloftr_full
+  # backbone 变体：repvgg（默认，发布方法）| hrnet（ImageNet 预训练 HRNet-W32）
+  # 与匹配方式正交组合；变体的 ckpt 存 logs/<数据集名>_<变体名>/，推理时自动匹配同一变体。
+  # HRNet ImageNet 权重查找：环境变量 ELOFTR_HRNET_CKPT > HF 缓存 > timm 自动下载。
+  backbone: repvgg
 
 inference:
   # auto(默认/缺省) = 相邻帧质心位移 p99.9 × search_radius_auto_multiplier(默认2，可用环境变量
@@ -56,6 +59,11 @@ inference:
   step: 1
   always_return: true
   ckpt: best                     # best（自动选最低 val_loss）或 .ckpt 路径
+  # 循环一致性遮挡检测（run_pipeline.py --stage cycle，或 Web「运行」页单独跑）。
+  # 反向匹配回锚点，回投距离 > cycle_thr（832 像素空间）判为遮挡，可视化画空心点。
+  # 耗时约等于一次推理，所以不在 --stage all 里。
+  cycle_thr: 8
+  cycle_masks_dir: null          # null = 跟推理用同一版 mask；推理后重跑过分割时显式指定
   centroid_dot:
     enabled: false               # 质心点分支，发布方法默认关闭
 

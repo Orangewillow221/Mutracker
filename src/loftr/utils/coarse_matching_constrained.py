@@ -1,4 +1,4 @@
-"""CoarseMatching with spatial constraint (ported from /mnt/vdc1/zichen_liu/zzzfine).
+"""CoarseMatching with spatial constraint (ported from zzzfine).
 
 限制 image1 中的搜索范围：每个查询关键点的匹配结果必须落在
 constraint_keypoints0（上一帧同 ID 结果，缺省回退 keypoints0）周围

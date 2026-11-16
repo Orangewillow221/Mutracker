@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import os
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -304,7 +305,7 @@ def main() -> int:
     ap.add_argument(
         "--eloftr-stage",
         type=Path,
-        default=Path("/mnt/vdc1/zichen_liu/Eloftr_mice_new_centroid_dot/data/ourdataset/zzzworm_global100"),
+        default=Path(os.environ.get("TAP_EVAL_DATA", "data/ourdataset/zzzworm_global100")),
     )
     ap.add_argument("--eloftr-tag", default=None, help="match 目录时间戳（默认取最新）")
     ap.add_argument("--eloftr-dot-tag", default="nodot",

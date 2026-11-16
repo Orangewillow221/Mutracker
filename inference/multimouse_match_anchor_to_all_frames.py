@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -303,6 +304,16 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--masks_dir", type=str, required=True)
     p.add_argument("--frame_index_offset", type=int, default=0)
     p.add_argument(
+        "--output_frame_offset",
+        type=int,
+        default=0,
+        help=(
+            "Offset from physical frame number to logical frame number; only affects frameA_/frameB_ "
+            "output naming. Set to 1 when the frame directory starts at 00001.png (1-based) but SAM3 "
+            "masks/GT start at 0, so predicted filenames stay aligned with mask/GT frame numbers."
+        ),
+    )
+    p.add_argument(
         "--mask_index_scale",
         type=int,
         default=1,
@@ -318,6 +329,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--step", type=int, default=1)
     p.add_argument("--ids", type=str, default="1,2")
     p.add_argument("--id_points", type=str, required=True, help="Explicit keypoints on anchor frame per id.")
+    p.add_argument(
+        "--auto_align_ids", type=int, default=1,
+        help="1 (default): auto-align anchor point IDs to the anchor frame mask IDs; 0: disable.",
+    )
 
     p.add_argument("--ckpt_path", type=str, required=True)
     p.add_argument("--config_path", type=str, required=True)
@@ -330,10 +345,11 @@ def parse_args() -> argparse.Namespace:
         "--always_return",
         action="store_true",
         help=(
-            "必返回：每个输入关键点都输出匹配，不做任何后置过滤（mconf 阈值、maskB 内外、"
-            "geom 一致性、maskB_post_clip 原始坐标裁剪全部跳过）。模型层保证 fine 输出 "
-            "行数 == 输入关键点数；这里保证 pred 永不出现 NaN。注意：confidence 文件仍写 "
-            "原始 mconf 供调试分析，不受此 flag 影响。"
+            "Always return: every input keypoint gets a match, with no post-filtering (mconf threshold, "
+            "inside/outside maskB, geom consistency, and maskB_post_clip original-coordinate clipping "
+            "are all skipped). The model guarantees the number of fine output rows == the number of "
+            "input keypoints; here we guarantee pred never contains NaN. Note: the confidence file "
+            "still writes the raw mconf for debugging and is unaffected by this flag."
         ),
     )
     p.add_argument(
@@ -341,13 +357,22 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=None,
         help=(
-            "空间约束（832 空间像素）：frameB 中每个关键点的匹配结果必须落在上一处理帧同 ID "
-            "结果周围该半径的方窗内（链式；首帧用 anchor 关键点作中心）。不设或 <=0 则无约束，"
-            "行为与原版完全一致。--step>1 时半径需覆盖 step 帧间隔的运动量。"
+            "Spatial constraint (in 832-space pixels): the match of each keypoint in frameB must fall "
+            "inside a square window of this radius around the same-ID result in the previously processed "
+            "frame (chained; the first frame uses the anchor keypoints as centers). Unset or <=0 means no "
+            "constraint, identical to the original behavior. With --step>1 the radius must cover the "
+            "motion over the step interval."
         ),
     )
 
     p.add_argument("--masked_only", action="store_true")
+    p.add_argument(
+        "--shared_template",
+        action="store_true",
+        help="Single-template mode: --id_points supplies points for only 1 animal and matches them "
+             "against every instance in each frame; outputs are still named by instance mask ID. "
+             "Useful when animals of the same class look alike and per-animal annotation is unnecessary.",
+    )
     p.add_argument(
         "--blackout_other_ids",
         action="store_true",
@@ -491,35 +516,39 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--draw_centroid_dot",
         action="store_true",
-        help="在推理输入图（anchor + frameB）的当前 id mask 质心上画固定大小的实心红点（默认 3px，灰图用 255）"
-             "，需与训练 ELOFTR_DRAW_CENTROID_DOT=1 开关和 val --draw_centroid_dot 同步开。"
-             "当前 id 的 mask 若坍塌（与其他 id IoU>0.85 或面积 < 坍塌帧阈值）时会跳过硬画，"
-             "以免引入错误锚点。",
+        help="Draw a fixed-size solid red dot on the current id mask centroid of the inference input images "
+             "(anchor + frameB) (default 3px, 255 on gray images). Must be enabled in sync with training "
+             "ELOFTR_DRAW_CENTROID_DOT=1 and val --draw_centroid_dot. If the current id mask has collapsed "
+             "(IoU>0.85 with another id or area below the collapse-frame threshold), the dot is skipped to "
+             "avoid introducing a wrong anchor.",
     )
     p.add_argument(
         "--centroid_dot_radius_px",
         type=int,
         default=_DOT_RADIUS,
-        help=f"质心点像素半径（默认 {_DOT_RADIUS}）。必须与训练 / val 一致。",
+        help=f"Centroid dot radius in pixels (default {_DOT_RADIUS}). Must match training / val.",
     )
     p.add_argument(
         "--centroid_dot_marker",
         type=str,
         default="circle",
         choices=["circle", "cross", "star", "diamond", "square", "tilted_cross"],
-        help="质心标记形状（默认 circle）。必须与训练 ELOFTR_CENTROID_DOT_MARKER / val --centroid_dot_marker 一致。",
+        help="Centroid marker shape (default: circle). Must match training ELOFTR_CENTROID_DOT_MARKER / "
+             "val --centroid_dot_marker.",
     )
     p.add_argument(
         "--centroid_dot_skip_collapse_iou",
         type=float,
         default=0.85,
-        help="若当前 id 的 mask 与任一其他 id 的 mask 的 IoU ≥ 此值，判定为坍塌帧，跳过硬画红点（默认 0.85）。",
+        help="If the current id mask has IoU >= this value with any other id mask, the frame is treated as "
+             "collapsed and the dot is skipped (default 0.85).",
     )
     p.add_argument(
         "--centroid_dot_skip_min_area",
         type=float,
         default=200,
-        help="若当前 id 的 mask（输入分辨率）面积 < 此值，判定为消失帧，跳过硬画红点（默认 200）。",
+        help="If the current id mask area (input resolution) is < this value, the frame is treated as "
+             "disappeared and the dot is skipped (default 200).",
     )
     args = p.parse_args()
     if bool(args.draw_edge_input) and bool(args.no_draw_edge_input):
@@ -536,11 +565,130 @@ def mask_file_index(frame_num: int, offset: int, scale: int) -> int:
     return int(frame_num) // int(scale) - int(offset)
 
 
-def output_frame_tag(frame_num: int, scale: int) -> int:
-    """Logical DLC frame index for frameA_/frameB_ output names (matches GT csv when scale>1)."""
+def output_frame_tag(frame_num: int, scale: int, offset: int = 0) -> int:
+    """Logical DLC frame index for frameA_/frameB_ output names (matches GT csv when scale>1).
+
+    offset: 物理帧号 → 逻辑帧号的偏移（帧文件从 00001 起时 offset=1）。
+    """
     if int(scale) <= 1:
-        return int(frame_num)
-    return int(frame_num) // int(scale)
+        return int(frame_num) - int(offset)
+    return int(frame_num) // int(scale) - int(offset)
+
+
+def align_ids_to_mask_ids(
+    kpts_by_id: Dict[int, np.ndarray],
+    ids: List[int],
+    masks_dir: Path,
+    mask_idx: int,
+) -> tuple[Dict[int, np.ndarray], Dict[int, int]]:
+    """把 anchor 点的 ID 对齐到 anchor 帧 mask 的 ID。
+
+    分割 mask 与推理 anchor 点是两次独立标注，ID 编号可能对不上（例如 2 和 4 画反了）。
+    以 mask 为准：某 ID 的点落在哪个 mask 里最多，就认为它属于该 mask 的 ID，
+    再做一对一（贪心）匹配。判定不可靠时原样返回，不做任何改动。
+    """
+    masks: Dict[int, np.ndarray] = {}
+    for oid in ids:
+        p = masks_dir / f"frame_{mask_idx:06d}_id_{oid}.png"
+        if not p.is_file():
+            print(f"[id-align] missing anchor frame mask: {p.name}; skipping auto-align")
+            return kpts_by_id, {}
+        masks[oid] = read_mask_bin(p) > 0
+
+    hits: Dict[int, Dict[int, int]] = {}
+    for uid in ids:
+        pts = kpts_by_id.get(uid)
+        row = {oid: 0 for oid in ids}
+        if pts is not None:
+            for oid, m in masks.items():
+                h, w = m.shape[:2]
+                n = 0
+                for x, y in pts:
+                    xi, yi = int(round(float(x))), int(round(float(y)))
+                    if 0 <= yi < h and 0 <= xi < w and m[yi, xi]:
+                        n += 1
+                row[oid] = n
+        hits[uid] = row
+
+    print("[id-align] anchor point hits per mask (rows = anchor ID, columns = mask ID):")
+    print("           " + "  ".join(f"m{o}" for o in ids))
+    for uid in ids:
+        print(f"    id{uid}:   " + "   ".join(f"{hits[uid][o]:2d}" for o in ids))
+
+    pairs = sorted(
+        ((hits[u][o], u, o) for u in ids for o in ids),
+        key=lambda t: (-t[0], t[1], t[2]),
+    )
+    mapping: Dict[int, int] = {}
+    used_u: set = set()
+    used_o: set = set()
+    for n, u, o in pairs:
+        if n <= 0 or u in used_u or o in used_o:
+            continue
+        mapping[u] = o
+        used_u.add(u)
+        used_o.add(o)
+
+    # 一一映射才算可靠，否则保持原样
+    remap: Dict[int, int] = {}
+    taken: set = set()
+    for u in ids:
+        t = mapping.get(u, u)
+        if t in taken:
+            print(f"[id-align] cannot find a unique mask for id{u}; abandoning auto-align")
+            return kpts_by_id, {}
+        taken.add(t)
+        remap[u] = t
+
+    changed = {u: t for u, t in remap.items() if u != t}
+    if not changed:
+        print("[id-align] anchor IDs already match mask IDs; no adjustment needed")
+        return kpts_by_id, remap
+
+    print("[id-align] anchor IDs differ from mask IDs; remapped automatically: "
+          + ", ".join(f"{u} -> {t}" for u, t in sorted(changed.items())))
+    return {remap.get(u, u): pts for u, pts in kpts_by_id.items()}, remap
+
+
+def align_shared_template_id(
+    kpts_by_id: Dict[int, np.ndarray],
+    ids: List[int],
+    masks_dir: Path,
+    mask_idx: int,
+) -> Dict[int, np.ndarray]:
+    """单模板模式的 ID 对齐：只有一份点，取锚点帧包含这些点最多的 mask ID 当模板。
+
+    不能复用 align_ids_to_mask_ids：那里未标注的 ID 会默认映射到自己，
+    与已对齐的 ID 撞车后整体放弃对齐（曾导致模板 mask 与模板点不是同一只动物）。
+    """
+    if len(kpts_by_id) != 1:
+        return kpts_by_id
+    uid = next(iter(kpts_by_id))
+    pts = kpts_by_id[uid]
+    best, best_n, n_pts = None, 0, len(pts)
+    for oid in ids:
+        p = masks_dir / f"frame_{mask_idx:06d}_id_{oid}.png"
+        if not p.is_file():
+            continue
+        m = read_mask_bin(p) > 0
+        h, w = m.shape[:2]
+        n = 0
+        for x, y in pts:
+            xi, yi = int(round(float(x))), int(round(float(y)))
+            if 0 <= yi < h and 0 <= xi < w and m[yi, xi]:
+                n += 1
+        if n > best_n:
+            best, best_n = oid, n
+    if best is None:
+        print("[id-align] single template: no mask in the anchor frame contains the template points; "
+              "keeping original ID")
+        return kpts_by_id
+    if best != uid:
+        print(f"[id-align] single template: annotation ID {uid} -> mask ID {best}"
+              f" ({best_n}/{n_pts} points inside that mask)")
+    else:
+        print(f"[id-align] single template: annotation ID {uid} matches mask ID ({best_n}/{n_pts} points)")
+    return {best: pts}
 
 
 def main() -> None:
@@ -558,9 +706,21 @@ def main() -> None:
 
     ids: List[int] = [int(x.strip()) for x in args.ids.split(",") if x.strip()]
     kpts_by_id = parse_id_points(args.id_points)
-    for obj_id in ids:
-        if obj_id not in kpts_by_id:
-            raise ValueError(f"Missing explicit points for id={obj_id} in --id_points")
+    if not args.shared_template:
+        # 单模板模式只需 1 只动物的点，其余实例共用，不做逐 ID 校验
+        for obj_id in ids:
+            if obj_id not in kpts_by_id:
+                raise ValueError(f"Missing explicit points for id={obj_id} in --id_points")
+
+    if int(args.auto_align_ids):
+        _anchor_mask_idx = mask_file_index(
+            int(args.anchor_frame), int(args.frame_index_offset), int(args.mask_index_scale)
+        )
+        if args.shared_template:
+            # 单模板只有一份点，按「点落在哪个 mask 最多」定模板 ID
+            kpts_by_id = align_shared_template_id(kpts_by_id, ids, masks_dir, _anchor_mask_idx)
+        else:
+            kpts_by_id, _id_map = align_ids_to_mask_ids(kpts_by_id, ids, masks_dir, _anchor_mask_idx)
 
     # Config + model
     config = get_cfg_defaults()
@@ -628,12 +788,14 @@ def main() -> None:
     original_size = (imgA_orig.shape[1], imgA_orig.shape[0])  # W,H
 
     # Pre-save anchor kpts per id
+    # 单模板模式下 kpts_by_id 只有模板那一只的键，其余实例沿用同一套模板点
     mask_scale = int(args.mask_index_scale)
-    out_anchor_tag = output_frame_tag(anchor_frame, mask_scale)
+    out_anchor_tag = output_frame_tag(anchor_frame, mask_scale, int(args.output_frame_offset))
+    _any_kpts = kpts_by_id[next(iter(kpts_by_id))]
     for obj_id in ids:
         save_xy_txt(
             out_root / f"id_{obj_id:02d}" / f"frameA_{out_anchor_tag:06d}_id_{obj_id:02d}_kpts0.txt",
-            kpts_by_id[obj_id],
+            kpts_by_id.get(obj_id, _any_kpts),
         )
 
     # Precompute anchor masks per id and anchor input images per id
@@ -655,10 +817,27 @@ def main() -> None:
             f"min_area={args.centroid_dot_skip_min_area}"
         )
 
+    # ---- 单模板模式（--shared_template）----
+    # 形态相同的动物不必逐只打点：只用其中一只的锚点当模板，跟每一帧的
+    # 每一个实例分别做匹配，输出仍按实例的 mask ID 命名。
+    shared_template = bool(args.shared_template)
+    if shared_template:
+        if len(kpts_by_id) != 1:
+            raise SystemExit(
+                f"--shared_template requires exactly 1 ID in --id_points, got {len(kpts_by_id)}"
+            )
+        anchor_ids: List[int] = [next(iter(kpts_by_id))]
+        print(f"[shared_template] template ID = {anchor_ids[0]}, "
+              f"will match against all frame instances {ids}", flush=True)
+    else:
+        anchor_ids = list(ids)
+    # 每个实例用哪个模板的锚点/参考几何
+    tmpl_of: Dict[int, int] = {i: (anchor_ids[0] if shared_template else i) for i in ids}
+
     anchor_masks: Dict[int, np.ndarray] = {}
     anchor_inputs: Dict[int, np.ndarray] = {}
     anchor_vis_unmasked: Dict[int, np.ndarray] = {}
-    for obj_id in ids:
+    for obj_id in anchor_ids:
         mp = masks_dir / f"frame_{anchor_mask_idx:06d}_id_{obj_id}.png"
         maskA = read_mask_bin(mp)
         if maskA.shape[:2] != imgA_orig.shape[:2]:
@@ -667,7 +846,7 @@ def main() -> None:
 
     # Anchor: precompute "other masks" list per id for the collapse skip check above.
     anchor_other_masks_per_id: Dict[int, List[np.ndarray]] = {}
-    for obj_id in ids:
+    for obj_id in anchor_ids:
         other_masks: List[np.ndarray] = []
         for oid in ids:
             if oid == obj_id:
@@ -677,7 +856,7 @@ def main() -> None:
                 other_masks.append(read_mask_bin(mp_o))
         anchor_other_masks_per_id[obj_id] = other_masks
 
-    for obj_id in ids:
+    for obj_id in anchor_ids:
         maskA = anchor_masks[obj_id]
         imgA_used = imgA_orig.copy()
         if args.blackout_other_ids:
@@ -723,7 +902,7 @@ def main() -> None:
         anchor_inputs[obj_id] = imgA_r
 
     anchor_geom_u: Dict[int, np.ndarray] = {}
-    for obj_id in ids:
+    for obj_id in anchor_ids:
         m_r = cv2.resize((anchor_masks[obj_id] > 0).astype(np.uint8), target_size, interpolation=cv2.INTER_NEAREST)
         kpr = resize_points(kpts_by_id[obj_id], original_size, target_size)
         anchor_geom_u[obj_id] = normalized_offsets_xy(m_r, kpr).astype(np.float32)
@@ -731,81 +910,100 @@ def main() -> None:
     mconf_min_warned = False
     mask_geom_warned = False
 
-    # 链式约束状态：每个 id 上一帧逐关键点结果（832 空间）；首帧用 anchor 关键点作中心
+    # 链式约束状态：每个实例上一帧逐关键点结果（832 空间）；首帧用模板的锚点关键点作中心
+    # （单模板模式下所有实例共享同一个模板点集作为初值）
     prev_kpts_832: Dict[int, np.ndarray] = {}
     if use_constraint:
+        _init = resize_points(kpts_by_id[anchor_ids[0]], original_size, target_size).astype(np.float32)
         for obj_id in ids:
-            prev_kpts_832[obj_id] = resize_points(
-                kpts_by_id[obj_id], original_size, target_size
-            ).astype(np.float32)
+            prev_kpts_832[obj_id] = _init.copy()
 
-    # Loop over frames B
-    for frameB in range(start_frame, end_frame + 1, int(args.step)):
-        if frameB not in available:
-            continue
-
-        imgB_path = None
-        for fmt in (f"{frameB:06d}", f"{frameB:05d}", str(frameB)):
+    # 后台预取：读下一帧原图 + 该帧所有 ID 的 mask，与当前帧的匹配计算重叠。
+    # mouse 2048×1536 实测读帧 27 ms + 5 个 mask 60 ms，可完全藏进 GPU 时间里。
+    def load_frame_bundle(frame_num: int):
+        img_path = None
+        for fmt in (f"{frame_num:06d}", f"{frame_num:05d}", str(frame_num)):
             for ext in (".jpg", ".png", ".jpeg"):
                 cand = frames_dir / f"{fmt}{ext}"
                 if cand.exists():
-                    imgB_path = cand
+                    img_path = cand
                     break
-            if imgB_path:
+            if img_path:
                 break
-        if imgB_path is None:
-            cand = list(frames_dir.glob(f"{frameB:06d}.*"))
-            cand += list(frames_dir.glob(f"{frameB:05d}.*"))
-            cand += list(frames_dir.glob(f"{frameB}.*"))
+        if img_path is None:
+            cand = list(frames_dir.glob(f"{frame_num:06d}.*"))
+            cand += list(frames_dir.glob(f"{frame_num:05d}.*"))
+            cand += list(frames_dir.glob(f"{frame_num}.*"))
             if not cand:
+                return None, {}, -1
+            img_path = cand[0]
+        img = read_gray(img_path)
+        if img.shape[:2] != imgA_orig.shape[:2]:
+            return None, {}, -1
+        idx = mask_file_index(frame_num, int(args.frame_index_offset), mask_scale)
+        masks: Dict[int, np.ndarray] = {}
+        for oid in ids:
+            mp = masks_dir / f"frame_{idx:06d}_id_{oid}.png"
+            if not mp.exists():
                 continue
-            imgB_path = cand[0]
-        imgB_orig = read_gray(imgB_path)
-        if imgB_orig.shape[:2] != imgA_orig.shape[:2]:
-            # skip unexpected size
+            mm = read_mask_bin(mp)
+            if mm.shape[:2] == img.shape[:2]:
+                masks[oid] = mm
+        return img, masks, idx
+
+    # 锚点图上的描边是常量（整个视频共用一张锚点图），循环外算一次
+    anchor_vis_base = imgA_orig
+    if (args.save_vis or args.save_vis_combined) and args.draw_edge_input:
+        anchor_vis_base = imgA_orig.copy()
+        for obj_id in ids:
+            maskA = anchor_masks.get(obj_id)
+            if maskA is not None:
+                anchor_vis_base = draw_edge_on_gray(
+                    anchor_vis_base, maskA,
+                    edge_value=int(args.edge_value), edge_width=int(args.edge_width))
+
+    # Loop over frames B
+    frame_seq = [f for f in range(start_frame, end_frame + 1, int(args.step)) if f in available]
+    prefetch = ThreadPoolExecutor(max_workers=1)
+    pending = prefetch.submit(load_frame_bundle, frame_seq[0]) if frame_seq else None
+
+    for k, frameB in enumerate(frame_seq):
+        imgB_orig, masks_B_orig_by_id, frameB_mask_idx = pending.result()
+        following = frame_seq[k + 1] if k + 1 < len(frame_seq) else None
+        pending = prefetch.submit(load_frame_bundle, following) if following is not None else None
+        if imgB_orig is None:
             continue
 
-        frameB_mask_idx = mask_file_index(frameB, int(args.frame_index_offset), mask_scale)
-        out_b_tag = output_frame_tag(frameB, mask_scale)
+        out_b_tag = output_frame_tag(frameB, mask_scale, int(args.output_frame_offset))
 
         fill_b = 0.0
         if args.blackout_other_ids and args.other_id_fill == "bg_mean":
             ub = union_masks_for_ids(masks_dir, frameB_mask_idx, ids)
             fill_b = bg_mean_outside_union(imgB_orig, ub)
 
+        masks_B_r_by_id: Dict[int, np.ndarray] = {
+            oid: cv2.resize((mm > 0).astype(np.uint8), target_size, interpolation=cv2.INTER_NEAREST)
+            for oid, mm in masks_B_orig_by_id.items()
+        }
+
         combined_mk0 = []
         combined_mk1 = []
         combined_color = []
 
-        # For combined visualization base: draw edges of ALL ids on the original images
-        # so the combined image also uses the "描边图" style.
-        if args.draw_edge_input:
-            visA_base = imgA_orig.copy()
+        # visA/visB 只是 --save_vis / --save_vis_combined 的画图底图。默认两个开关都关，
+        # 这段以前每帧无条件执行（2 次全图拷贝 + 10 次描边 + 5 次 mask 重读，
+        # mouse 2048×1536 实测 118 ms/帧），现在只在真要存图时构造。
+        visA_base = anchor_vis_base if args.draw_edge_input else imgA_orig
+        visB_base = imgB_orig
+        if (args.save_vis or args.save_vis_combined) and args.draw_edge_input:
             visB_base = imgB_orig.copy()
             for obj_id in ids:
-                maskA = anchor_masks.get(obj_id)
-                maskB_path = masks_dir / f"frame_{frameB_mask_idx:06d}_id_{obj_id}.png"
-                if maskA is None or not maskB_path.exists():
+                maskB = masks_B_orig_by_id.get(obj_id)
+                if maskB is None:
                     continue
-                maskB = read_mask_bin(maskB_path)
-                visA_base = draw_edge_on_gray(visA_base, maskA, edge_value=int(args.edge_value), edge_width=int(args.edge_width))
-                visB_base = draw_edge_on_gray(visB_base, maskB, edge_value=int(args.edge_value), edge_width=int(args.edge_width))
-        else:
-            visA_base = imgA_orig
-            visB_base = imgB_orig
-
-        # Preload all id masks on frameB at orig-resolution and 832 resolution.
-        masks_B_orig_by_id: Dict[int, np.ndarray] = {}
-        masks_B_r_by_id: Dict[int, np.ndarray] = {}
-        for oid in ids:
-            mp = masks_dir / f"frame_{frameB_mask_idx:06d}_id_{oid}.png"
-            if not mp.exists():
-                continue
-            mm = read_mask_bin(mp)
-            if mm.shape[:2] != imgB_orig.shape[:2]:
-                continue
-            masks_B_orig_by_id[oid] = mm
-            masks_B_r_by_id[oid] = cv2.resize((mm > 0).astype(np.uint8), target_size, interpolation=cv2.INTER_NEAREST)
+                visB_base = draw_edge_on_gray(
+                    visB_base, maskB,
+                    edge_value=int(args.edge_value), edge_width=int(args.edge_width))
 
         for obj_id in ids:
             maskB = masks_B_orig_by_id.get(obj_id)
@@ -853,10 +1051,12 @@ def main() -> None:
             if cdot_enabled and not frameB_skip_dot:
                 draw_centroid_dot_on_gray(imgB_r, maskB_r, radius_px=cdot_radius, marker_type=args.centroid_dot_marker)
 
-            kptsA = kpts_by_id[obj_id]
+            # 单模板模式下所有实例共用同一个模板（anchor 输入、关键点、参考几何）
+            _tmpl = tmpl_of[obj_id]
+            kptsA = kpts_by_id[_tmpl]
             kptsA_r = resize_points(kptsA, original_size, target_size)
 
-            img0_t = torch.from_numpy(anchor_inputs[obj_id]).unsqueeze(0).unsqueeze(0).float().to(device) / 255.0
+            img0_t = torch.from_numpy(anchor_inputs[_tmpl]).unsqueeze(0).unsqueeze(0).float().to(device) / 255.0
             img1_t = torch.from_numpy(imgB_r).unsqueeze(0).unsqueeze(0).float().to(device) / 255.0
             kpts0_t = torch.from_numpy(kptsA_r).float().to(device)
             batch = {"image0": img0_t, "image1": img1_t, "keypoints0": [kpts0_t], "keypoints1": [kpts0_t]}
@@ -949,7 +1149,7 @@ def main() -> None:
                         keep &= (~low) | (~occluded_like)
 
             if not args.always_return and args.mask_geom_consistency:
-                u_ref = anchor_geom_u.get(obj_id)
+                u_ref = anchor_geom_u.get(_tmpl)
                 m_self = masks_B_r_by_id.get(obj_id)
                 if u_ref is None or u_ref.shape[0] != n:
                     if not mask_geom_warned:
@@ -1059,6 +1259,8 @@ def main() -> None:
             )
 
         print(f"[ok] processed frameB={frameB:06d}")
+
+    prefetch.shutdown(wait=False)
 
 
 if __name__ == "__main__":

@@ -108,6 +108,16 @@ _CN.DATASET.MIN_OVERLAP_SCORE_TRAIN = 0.4  # discard data with overlap_score < m
 _CN.DATASET.MIN_OVERLAP_SCORE_TEST = 0.0
 _CN.DATASET.AUGMENTATION_TYPE = None  # options: [None, 'dark', 'mobile']
 
+# Whisker / elongated-object: pin one mask end (base) to a fixed canvas point while rotating/bending.
+# False = legacy random paste + full rotate (previous multimouse-style aug).
+_CN.DATASET.FIXED_BASE_AUG = False
+_CN.DATASET.FIXED_BASE_END = "bottom"  # bottom|top|left|right
+_CN.DATASET.FIXED_BASE_ROTATE_LIMIT = 50
+_CN.DATASET.FIXED_BASE_BEND_FACTOR = 0.3
+_CN.DATASET.FIXED_BASE_ANCHOR_X = 0.55  # fraction of background width
+_CN.DATASET.FIXED_BASE_ANCHOR_Y = 0.65  # fraction of background height
+_CN.DATASET.FIXED_BASE_ANCHOR_JITTER = 0.04
+
 # scanNet options
 _CN.DATASET.SCAN_IMG_RESIZEX = 640  # resize the longer side, zero-pad bottom-right to square.
 _CN.DATASET.SCAN_IMG_RESIZEY = 480  # resize the shorter side, zero-pad bottom-right to square.

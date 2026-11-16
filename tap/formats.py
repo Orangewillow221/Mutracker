@@ -77,11 +77,11 @@ def parse_legacy_anchor_spec(spec: str) -> Dict[int, np.ndarray]:
             continue
         m = re.match(r"^(\d+)\s*:(.*)$", chunk)
         if not m:
-            raise ValueError(f"无法解析锚点段: {chunk!r}")
+            raise ValueError(f"cannot parse anchor segment: {chunk!r}")
         oid = int(m.group(1))
         pts = [(float(x), float(y)) for x, y in re.findall(r"\(\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\)", m.group(2))]
         if not pts:
-            raise ValueError(f"id {oid} 没有解析到点")
+            raise ValueError(f"no points parsed for id {oid}")
         out[oid] = np.asarray(pts, dtype=float)
     return out
 
@@ -129,7 +129,7 @@ def convert_dlc_multianimal_csv(csv_path: Path, out_path: Path,
     for j in range((len(header) - 1) // 2):
         m = re.match(r"^point(\d+)/(\d+)$", header[1 + 2 * j].strip())
         if not m:
-            raise ValueError(f"无法解析列名 {header[1 + 2 * j]!r}（期望 pointK/ID）")
+            raise ValueError(f"cannot parse column name {header[1 + 2 * j]!r} (expected pointK/ID)")
         col_map.append((int(m.group(1)), int(m.group(2))))
 
     rows: List[Tuple[int, int, int, float, float]] = []

@@ -1,0 +1,118 @@
+"""Stage 5: 循环一致性检测（遮挡标记）。
+
+推理走的是 anchor → frameB 的单向匹配；这里补一次 frameB → anchor 的反向匹配，
+用回投距离判断每个点是否"回不到锚点"——典型原因是被遮挡或匹配到了错误的个体。
+
+产物是 sidecar `frameB_<L>_id_XX_cycle.txt`，**不修改任何 pred**：
+可视化时 `cycle > cycle_thr` 的点画成空心，其余实心。
+
+代价与一次推理同量级（每帧每 ID 一次 forward），所以单独成阶段而不是默认并进 infer。
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+from ..config import ProjectConfig
+from ..formats import load_point_json, points_to_anchor_spec
+from ..util import log, run_cmd, parse_only
+from .infer import _as_bool, _model_cfg
+from .prepare import masks_for
+from .train import resolve_ckpt
+
+REPO = Path(__file__).resolve().parents[2]
+CYCLE = REPO / "inference" / "compute_cycle_consistency.py"
+
+
+def _cycle_thr(cfg: ProjectConfig) -> float:
+    """遮挡阈值（832 像素空间）：cycle 大于它就算遮挡。
+
+    插件推荐值 8；可在 project.yaml 的 inference.cycle_thr 覆盖。
+    """
+    ic = cfg.sec("inference")
+    try:
+        return float(ic.get("cycle_thr", 8))
+    except (TypeError, ValueError):
+        return 8.0
+
+
+def _cycle_masks_dir(cfg: ProjectConfig, vname: str, pred_dir: Path) -> Path:
+    """选用来做反向匹配的 mask 目录。
+
+    必须与推理时用的是同一版 mask，否则回投距离会把「ID 对照错位」误判成遮挡。
+    默认沿用推理的选择（masks_for），但若该目录比 pred 更新，说明推理之后
+    mask 被重跑过，此时给出警告；可用 inference.cycle_masks_dir 显式指定。
+    """
+    ic = cfg.sec("inference")
+    override = ic.get("cycle_masks_dir")
+    if override:
+        d = Path(str(override))
+        return d if d.is_absolute() else cfg.out_root() / str(override)
+
+    chosen = masks_for(cfg.out_root(), vname)
+    preds = list(pred_dir.glob("id_*/frameB_*_pred.txt"))
+    if preds and chosen.is_dir():
+        newest_pred = max(p.stat().st_mtime for p in preds)
+        if chosen.stat().st_mtime > newest_pred:
+            log("cycle", f"[{vname}] WARNING: mask directory {chosen.name} is newer than the predictions, "
+                        f"so it may not be the version used during inference; if occlusion results look "
+                        f"wrong, set inference.cycle_masks_dir in project.yaml to pick one explicitly (e.g. masks)")
+    return chosen
+
+
+def run(cfg: ProjectConfig, gpus: str = "0", only: str | None = None) -> None:
+    ic = cfg.sec("inference")
+    ckpt = resolve_ckpt(cfg, ic["ckpt"], _model_cfg(cfg))
+    out_root = cfg.match_dir()
+    gpu_list = [g.strip() for g in gpus.split(",") if g.strip()]
+    thr = _cycle_thr(cfg)
+    log("cycle", f"ckpt = {ckpt.name}; occlusion threshold cycle_thr = {thr:g} (832 px space)")
+    only_names = parse_only(only)
+    shared_tmpl = _as_bool(ic.get("shared_template", False))
+
+    for i, v in enumerate(cfg.videos):
+        if only_names and v.name not in only_names:
+            continue
+        pred_dir = out_root / v.name
+        if not pred_dir.is_dir() or not any(pred_dir.glob("id_*/frameB_*_pred.txt")):
+            log("cycle", f"[{v.name}] no predictions found, skipping (run infer first)")
+            continue
+
+        if shared_tmpl:
+            if not v.shared_template_points:
+                log("cycle", f"[{v.name}] shared-template mode but shared_template_points is not configured, skipping")
+                continue
+            anchor_frame, anchor_pts = load_point_json(v.shared_template_points)
+        else:
+            anchor_frame, anchor_pts = load_point_json(v.anchor_points)
+        model_cfg_path = REPO / "configs" / "loftr" / f"{_model_cfg(cfg)}.py"
+        if not model_cfg_path.is_file():
+            raise FileNotFoundError(f"model config not found: {model_cfg_path}")
+
+        cmd = [
+            sys.executable, str(CYCLE),
+            "--frames_dir", str(v.frames),
+            "--masks_dir", str(_cycle_masks_dir(cfg, v.name, pred_dir)),
+            "--pred_root", str(pred_dir),
+            "--anchor_frame", str(anchor_frame),
+            "--ids", ",".join(str(x) for x in cfg.ids),
+            "--id_points", points_to_anchor_spec(anchor_pts),
+            "--ckpt_path", str(ckpt),
+            "--config_path", str(model_cfg_path),
+            "--gpu_id", gpu_list[i % len(gpu_list)],
+        ]
+        if ic.get("blackout_other_ids"):
+            cmd += ["--blackout_other_ids", "--other_id_fill", str(ic["other_id_fill"])]
+        # 与推理一致：anchor 点 ID 自动对齐到 mask ID，否则反向匹配的基准点会错位
+        _align = ic.get("auto_align_ids", True)
+        if isinstance(_align, str):
+            _align = _align.strip().lower() not in ("0", "false", "no", "off")
+        cmd += ["--auto_align_ids", "1" if _align else "0"]
+        if shared_tmpl:
+            cmd.append("--shared_template")
+        if not ic.get("draw_edge", True):
+            cmd.append("--no_draw_edge_input")
+        else:
+            cmd += ["--edge_width", str(ic["edge_width"])]
+        run_cmd(cmd, log_path=out_root / f"{v.name}.cycle.log", cwd=REPO)
+        log("cycle", f"[{v.name}] -> {pred_dir}/*_cycle.txt (threshold {thr:g})")

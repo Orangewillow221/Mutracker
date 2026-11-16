@@ -74,6 +74,45 @@ def _read_frame_by_index(input_video_path: str, frame_files, frame_idx: int):
         cap.release()
 
 
+MEMORY_KEEP_FRAMES = int(os.environ.get("SAM3_MEMORY_KEEP_FRAMES", "1024"))
+
+
+def _trim_old_memory(inference_state, outputs_per_frame, frame_idx: int,
+                     keep: int = MEMORY_KEEP_FRAMES) -> None:
+    """滑动窗口：丢弃 keep 帧之前的记忆缓存。
+
+    两处都随帧数线性增长，是长视频吃光主机内存的主因：
+    - outputs_per_frame：bidir 自存的全分辨率 uint8 mask（约 10MB/帧），
+      mask 已由 _save_frame_masks 落盘，这份仅 recovery 时 prune 用，历史值从不读取；
+    - non_cond_frame_outputs：SAM3 记忆，但推理只读最近 num_maskmem-1(=6) 帧特征、
+      object pointer 最多 16 帧，更老的帧无用。
+    keep=1024 远大于上述需求与 recovery 回退距离。
+    """
+    old = int(frame_idx) - keep
+    if old < 0:
+        return
+    if outputs_per_frame is not None:
+        outputs_per_frame.pop(old, None)
+    out = inference_state.get("output_dict")
+    if out is not None:
+        out["non_cond_frame_outputs"].pop(old, None)
+    per_obj = inference_state.get("output_dict_per_obj")
+    if per_obj is not None:
+        # output_dict_per_obj 可能是 dict（键为 obj_idx）或 list
+        items = per_obj.values() if isinstance(per_obj, dict) else per_obj
+        for obj_out in items:
+            if isinstance(obj_out, dict):
+                non_cond = obj_out.get("non_cond_frame_outputs")
+                if non_cond is not None:
+                    non_cond.pop(old, None)
+    inds = inference_state.get("consolidated_frame_inds")
+    if inds is not None:
+        inds["non_cond_frame_outputs"].discard(old)
+    tracked = inference_state.get("frames_already_tracked")
+    if isinstance(tracked, dict):
+        tracked.pop(old, None)
+
+
 def _run_fused_pass(
     predictor, inference_state, frame_files, input_video_path,
     width, height, motion, init_areas, outputs_per_frame,
@@ -122,6 +161,8 @@ def _run_fused_pass(
                     obj_id_to_mask[int(out_obj_id)] = mask_uint8
             outputs_per_frame[frame_idx] = obj_id_to_mask
             ar._save_frame_masks(frame_idx, obj_id_to_mask)
+            # 滑动窗口裁剪，避免 mask 缓存与 non_cond 记忆随帧数线性增长
+            _trim_old_memory(inference_state, outputs_per_frame, frame_idx)
 
             rgb = ar._read_rgb(frame_files, frame_idx) if frame_files is not None \
                 else _read_frame_by_index(input_video_path, None, frame_idx)
@@ -181,7 +222,9 @@ def _run_fused_pass(
 
             if frame_idx % 50 == 0:
                 print(
-                    f"  frame {frame_idx}: IDs {sorted(obj_id_to_mask)} "
+                    f"  frame {frame_idx}: mem={torch.cuda.memory_allocated() / 2**30:.2f}GiB"
+                    f"/rsv={torch.cuda.memory_reserved() / 2**30:.2f}GiB "
+                    f"IDs {sorted(obj_id_to_mask)} "
                     f"maxIoU={max_iou:.3f} vanish={vanished} oversize={oversized}"
                     f"{' COLLAPSE' + str(collapse_pair[:2]) if collapsed else ''}"
                     f"{' EARLY' + str(early_pair[:2]) if early_pair else ''}"
@@ -339,16 +382,15 @@ def main() -> None:
     print(f"Mid-seed frame index: {seed_idx}")
 
     frame_files = None
-    temp_input_video_path = None
     if os.path.isdir(input_source_path):
         print(f"Input: frame directory {input_source_path}")
         frame_files = ar.collect_frame_files(Path(input_source_path))
         if seed_idx >= len(frame_files):
             raise RuntimeError(
                 f"ann_frame_idx={seed_idx} out of range (n={len(frame_files)})")
-        temp_input_video_path = ar.build_temp_video_from_frames(
-            Path(input_source_path), ar.fps)
-        input_video_path = temp_input_video_path
+        # 直接让 SAM3 吃帧目录（其 loader 已支持纯整数命名的 PNG/JPEG 帧），
+        # 省掉把数万帧逐帧编码成临时 mp4 的纯 CPU 耗时步骤。
+        input_video_path = str(input_source_path)
     else:
         input_video_path = input_source_path
 
@@ -361,12 +403,18 @@ def main() -> None:
         gpus_to_use = [0]
     print(f"GPU: {gpus_to_use}")
 
-    cap = cv2.VideoCapture(input_video_path)
-    ret, first_frame = cap.read()
-    if not ret:
-        print("Failed to read first frame")
-        sys.exit(1)
-    cap.release()
+    if frame_files is not None:
+        first_frame = cv2.imread(str(frame_files[0]))
+        if first_frame is None:
+            print(f"Failed to read first frame: {frame_files[0]}")
+            sys.exit(1)
+    else:
+        cap = cv2.VideoCapture(input_video_path)
+        ret, first_frame = cap.read()
+        if not ret:
+            print("Failed to read first frame")
+            sys.exit(1)
+        cap.release()
     height, width = first_frame.shape[:2]
     print(f"Size: {width}x{height}")
 
@@ -375,9 +423,10 @@ def main() -> None:
     inference_state = predictor.init_state(
         video_path=input_video_path,
         offload_video_to_cpu=True,
+        offload_state_to_cpu=True,
         async_loading_frames=True,
     )
-    print("Inference state ready")
+    print(f"Inference state ready (storage_device={inference_state['storage_device']})")
     predictor.clear_all_points_in_video(inference_state)
 
     n_frames = int(inference_state["num_frames"])
@@ -443,35 +492,59 @@ def main() -> None:
 
     # ── 反向 fused 矫正传播 seed_idx-1 → 0 ──
     bw_rec, bw_early = (0, 0)
-    if seed_idx > 0:
-        bw_rec, bw_early = _run_fused_pass(
+    try:
+        if seed_idx > 0:
+            bw_rec, bw_early = _run_fused_pass(
+                predictor, inference_state, frame_files, input_video_path,
+                width, height, motion, init_areas, outputs_per_frame,
+                seg_start=seed_idx, n_frames=seed_idx + 1, reverse=True,
+                pass_tag="BWD",
+            )
+
+        # ── 正向 fused 矫正传播 seed_idx → 末帧 ──
+        fw_rec, fw_early = _run_fused_pass(
             predictor, inference_state, frame_files, input_video_path,
             width, height, motion, init_areas, outputs_per_frame,
-            seg_start=seed_idx, n_frames=seed_idx + 1, reverse=True,
-            pass_tag="BWD",
+            seg_start=seed_idx, n_frames=n_frames, reverse=False,
+            pass_tag="FWD",
         )
-
-    # ── 正向 fused 矫正传播 seed_idx → 末帧 ──
-    fw_rec, fw_early = _run_fused_pass(
-        predictor, inference_state, frame_files, input_video_path,
-        width, height, motion, init_areas, outputs_per_frame,
-        seg_start=seed_idx, n_frames=n_frames, reverse=False,
-        pass_tag="FWD",
-    )
+    except RuntimeError:
+        # 崩溃瞬间的完整证据：分配器状态 + 整卡占用，便于区分
+        # 自身增长 / 碎片化 / 外部抢占三种 OOM 成因
+        print("\n" + "!" * 60)
+        print("! CRASH: dumping CUDA memory summary")
+        print("!" * 60)
+        try:
+            print(torch.cuda.memory_summary())
+        except Exception as e:
+            print(f"memory_summary failed: {e}")
+        try:
+            import subprocess as _sp
+            print(_sp.check_output(["nvidia-smi"], text=True))
+        except Exception as e:
+            print(f"nvidia-smi failed: {e}")
+        sys.stdout.flush()
+        raise
 
     print(
-        f"\nDone: seed@{seed_idx}, {len(outputs_per_frame)} frames, "
+        f"\nDone: seed@{seed_idx}, {n_frames} frames (video total), "
         f"backward recoveries={bw_rec} (early={bw_early}), "
         f"forward recoveries={fw_rec} (early={fw_early}) "
         f"-> {ar.per_frame_id_masks_dir}")
-    if temp_input_video_path and os.path.exists(temp_input_video_path):
-        try:
-            os.remove(temp_input_video_path)
-        except OSError:
-            pass
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    gc.collect()
+    try:
+        del predictor
+    except Exception:
+        pass
+    try:
+        del inference_state
+    except Exception:
+        pass
+    gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
-    gc.collect()
 
 
 if __name__ == "__main__":

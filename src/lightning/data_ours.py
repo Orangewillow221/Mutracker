@@ -210,30 +210,59 @@ class OurDataModule(pl.LightningDataModule):
                        mode='train'):
         """ Setup train / val / test set"""
 
-        aug_config = {
-            'rotate_limit': 360,  # 旋转角度限制
-            'scale_limit': 0,   # 缩放限制
-            'shear_limit': 0.0,    # 剪切限制
-            'shift_limit': 0,   # 平移限制
-            'radial_distortion': True,
-            'radial_distortion_p': 0.5,  # 总是应用径向畸变
-            'radial_distortion_k1': 0.5,  # 径向畸变强度
-            'radial_distortion_k2': 0.25,  # 切向畸变强度
-            'brightness_contrast': False,  # 是否调整亮度和对比度
-            'blur_limit': 0,      # 模糊限制
-            'grid_distortion': True,  # 是否启用网格扭曲
-            'grid_distortion_steps': 5,  # 网格扭曲步数
-            'grid_distortion_limit': 0.3,  # 网格扭曲限制
-            'color_jitter': True,  # 是否启用颜色抖动
-            'color_jitter_brightness': 0.3,  # 亮度抖动范围
-            'color_jitter_contrast': 0.3,    # 对比度抖动范围
-            'color_jitter_saturation': 0.4,  # 饱和度抖动范围
-            'color_jitter_hue': 0.3,         # 色调抖动范围
-            'noise_limit': 0.02,  # 噪声限制
-            'cutout': False,       # 使用CutOut增强
-            'cutout_max_holes': 8,  # CutOut最大孔洞数
-            'uniform_bend':True,
-        }
+        fixed_base = bool(getattr(self.cfg.DATASET, 'FIXED_BASE_AUG', False))
+        if fixed_base:
+            # 固定须根：小角度旋转 + 弯曲；关闭会大幅挪动须根的 grid/radial
+            rot_lim = int(getattr(self.cfg.DATASET, 'FIXED_BASE_ROTATE_LIMIT', 50))
+            bend = float(getattr(self.cfg.DATASET, 'FIXED_BASE_BEND_FACTOR', 0.3))
+            aug_config = {
+                'rotate_limit': rot_lim,
+                'scale_limit': 0,
+                'shear_limit': 0.0,
+                'shift_limit': 0,
+                'radial_distortion': False,
+                'brightness_contrast': False,
+                'blur_limit': 0,
+                'grid_distortion': False,
+                'color_jitter': True,
+                'color_jitter_brightness': 0.3,
+                'color_jitter_contrast': 0.3,
+                'color_jitter_saturation': 0.4,
+                'color_jitter_hue': 0.3,
+                'noise_limit': 0.02,
+                'cutout': False,
+                'cutout_max_holes': 8,
+                'uniform_bend': True,
+                'bend_factor': bend,
+                'bend_direction': 'horizontal',
+                'bend_type': 'quadratic',
+            }
+        else:
+            # 与以往 multimouse 增广一致：全角度旋转 + 随机粘贴 + grid/radial/bend
+            aug_config = {
+                'rotate_limit': 360,  # 旋转角度限制
+                'scale_limit': 0,   # 缩放限制
+                'shear_limit': 0.0,    # 剪切限制
+                'shift_limit': 0,   # 平移限制
+                'radial_distortion': True,
+                'radial_distortion_p': 0.5,  # 总是应用径向畸变
+                'radial_distortion_k1': 0.5,  # 径向畸变强度
+                'radial_distortion_k2': 0.25,  # 切向畸变强度
+                'brightness_contrast': False,  # 是否调整亮度和对比度
+                'blur_limit': 0,      # 模糊限制
+                'grid_distortion': True,  # 是否启用网格扭曲
+                'grid_distortion_steps': 5,  # 网格扭曲步数
+                'grid_distortion_limit': 0.3,  # 网格扭曲限制
+                'color_jitter': True,  # 是否启用颜色抖动
+                'color_jitter_brightness': 0.3,  # 亮度抖动范围
+                'color_jitter_contrast': 0.3,    # 对比度抖动范围
+                'color_jitter_saturation': 0.4,  # 饱和度抖动范围
+                'color_jitter_hue': 0.3,         # 色调抖动范围
+                'noise_limit': 0.02,  # 噪声限制
+                'cutout': False,       # 使用CutOut增强
+                'cutout_max_holes': 8,  # CutOut最大孔洞数
+                'uniform_bend':True,
+            }
         
         if mode == 'train':
             sub_n = getattr(self.cfg.DATASET, 'TRAIN_SUBSAMPLE_SIZE', None)
@@ -250,6 +279,11 @@ class OurDataModule(pl.LightningDataModule):
                 subsample_size=sub_n,
                 subsample_seed=sub_seed,
                 subsample_per_epoch=sub_per_epoch,
+                fixed_base_aug=fixed_base,
+                fixed_base_end=str(getattr(self.cfg.DATASET, 'FIXED_BASE_END', 'bottom')),
+                fixed_base_anchor_x=float(getattr(self.cfg.DATASET, 'FIXED_BASE_ANCHOR_X', 0.55)),
+                fixed_base_anchor_y=float(getattr(self.cfg.DATASET, 'FIXED_BASE_ANCHOR_Y', 0.65)),
+                fixed_base_anchor_jitter=float(getattr(self.cfg.DATASET, 'FIXED_BASE_ANCHOR_JITTER', 0.04)),
             )
         elif mode == 'val':
             # val 集由 scripts/generate_val_set.py 离线生成。

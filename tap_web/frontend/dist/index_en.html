@@ -1,0 +1,3045 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>trackanypoint Web</title>
+<!-- Language preference: jump back to the Chinese UI if it was chosen last time -->
+<script>try{if(localStorage.getItem('tap_lang')==='zh')location.replace('/index.html')}catch(e){}</script>
+<!-- 本地化第三方依赖（vendor/ 目录），离线可用；与原 CDN 内容完全一致 -->
+<script src="/vendor/tailwindcss.js"></script>
+<script src="/vendor/vue.global.prod.js"></script>
+<script src="/vendor/chart.umd.min.js"></script>
+<style>
+  /* 只作用于标注画布；Chart.js 的曲线画布必须保留平滑渲染，否则线会发虚 */
+  canvas.anno-canvas { image-rendering: pixelated; cursor: crosshair; display:block; }
+  .selected-id { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #000; }
+  .frame-nav button:disabled { opacity: 0.3; }
+  .badge { display:inline-block; padding:1px 7px; border-radius:10px; font-size:11px; font-weight:600; }
+  .fadein { animation: fade .3s; }
+  @keyframes fade { from{opacity:.2} to{opacity:1} }
+</style>
+</head>
+<body class="bg-slate-900 text-slate-100 font-sans h-screen overflow-hidden">
+<div id="app" class="flex h-screen">
+
+  <!-- 全局 toast（右上角，非阻塞提示） -->
+  <div class="fixed top-3 right-3 z-[70] w-80 space-y-2 pointer-events-none">
+    <div v-for="t in toasts" :key="t.id"
+         :class="['rounded px-3 py-2 text-sm shadow-lg border pointer-events-auto',
+                  t.type==='error' ? 'bg-red-900/95 border-red-700 text-red-100' :
+                  t.type==='ok' ? 'bg-emerald-900/95 border-emerald-700 text-emerald-100' :
+                  'bg-slate-800/95 border-slate-700 text-slate-100']">
+      {{ t.msg }}
+    </div>
+  </div>
+
+  <!-- 左侧：项目列表 -->
+  <aside class="w-72 bg-slate-800 border-r border-slate-700 flex flex-col shrink-0">
+    <div class="p-3 border-b border-slate-700 flex items-center gap-2">
+      <h1 class="text-lg font-bold tracking-tight">trackanypoint</h1>
+      <span class="text-xs text-slate-400">Web</span>
+    </div>
+    <div class="p-3 border-b border-slate-700">
+      <button @click="showCreate = true" class="w-full bg-emerald-600 hover:bg-emerald-500 rounded py-1.5 text-sm font-medium">+ New project</button>
+    </div>
+    <div class="flex-1 overflow-y-auto">
+      <div v-if="!projects.length" class="text-slate-500 text-sm p-4 text-center">No projects</div>
+      <div v-for="p in projects" :key="p.name"
+           @click="openProject(p.name)"
+           :class="['px-3 py-2 border-b border-slate-700/50 cursor-pointer hover:bg-slate-700', curProject===p.name?'bg-slate-700':'']">
+        <div class="font-medium text-sm">{{ p.name }}</div>
+        <div class="text-xs text-slate-400 mt-0.5">videos {{ p.videos }} · ids {{ p.ids.length }}</div>
+      </div>
+    </div>
+    <div class="p-2 border-t border-slate-700 text-xs text-slate-500">
+      <div v-if="curProject">Current: {{ curProject }}</div>
+      <div>repo: {{ repoPath }}</div>
+    </div>
+  </aside>
+
+  <!-- 主区 -->
+  <main class="flex-1 flex flex-col overflow-hidden" v-if="curProject">
+    <!-- 顶部页签 -->
+    <div class="bg-slate-900 border-b border-slate-700 px-3 flex items-center gap-1 shrink-0">
+      <button v-for="t in tabs" :key="t.key" @click="switchTab(t.key)"
+              :class="['px-4 py-2 text-sm font-medium border-b-2',
+                       tab===t.key ? 'border-sky-500 text-sky-400' : 'border-transparent text-slate-400 hover:text-slate-200']">
+        {{ t.label }}
+      </button>
+      <span class="ml-auto text-xs text-slate-500 font-mono">{{ curProject }}</span>
+    </div>
+
+    <!-- ===== 标注 ===== -->
+    <div v-show="tab==='annotate'" class="flex-1 flex flex-col overflow-hidden">
+    <div class="bg-slate-800 border-b border-slate-700 px-4 py-2 flex items-center gap-3 flex-wrap">
+      <span class="text-xs text-slate-400">Video</span>
+      <select v-model="curVideo" @change="onVideoChange()" class="bg-slate-700 rounded px-2 py-1 text-sm">
+        <option v-for="v in videos" :key="v.name" :value="v.name">{{ v.name }}</option>
+        <option value="">—</option>
+      </select>
+      <span class="mx-2 text-slate-600">|</span>
+      <div class="flex rounded overflow-hidden border border-slate-600">
+        <button @click="switchKind('prompt_points')" :class="['px-3 py-1 text-sm', kind==='prompt_points'?'bg-sky-600':'bg-slate-700 hover:bg-slate-600']">Prompt (SAM3)</button>
+        <button @click="switchKind('anchor_points')" :class="['px-3 py-1 text-sm', kind==='anchor_points'?'bg-sky-600':'bg-slate-700 hover:bg-slate-600']">Anchor (EloFTR)</button>
+        <button @click="switchKind('shared_template_points')" :class="['px-3 py-1 text-sm', kind==='shared_template_points'?'bg-amber-600':'bg-slate-700 hover:bg-slate-600']"
+                title="Label one animal only: animals with the same shape share this point set, and each instance is matched per frame at inference">
+          Shared template (one animal)
+        </button>
+        <button @click="switchKind('correct_points')" :class="['px-3 py-1 text-sm', kind==='correct_points'?'bg-violet-600':'bg-slate-700 hover:bg-slate-600']">Correct (extra prompt)</button>
+      </div>
+      <button v-if="kind==='prompt_points' && videoSelected" @click="applyPromptToAnchor"
+              class="ml-2 bg-indigo-600 hover:bg-indigo-500 rounded px-3 py-1 text-sm"
+              title="Copy this video's Prompt points as Anchor points unchanged (for cases where both share one point set)">
+        Apply to Anchor
+      </button>
+      <button v-if="kind==='prompt_points' && videoSelected" @click="runDiscover"
+              :disabled="discoverBusy"
+              class="ml-2 bg-teal-600 hover:bg-teal-500 disabled:opacity-50 rounded px-3 py-1 text-sm"
+              title="Use one labeled animal in this frame as the example and let SAM3 find every same-class individual here; suggestions only, accepted points are saved automatically">
+        {{ discoverBusy ? 'Searching…' : 'Auto-discover' }}
+      </button>
+      <span v-if="kind==='shared_template_points' && videoSelected"
+            class="ml-2 text-xs text-amber-300 bg-slate-900 rounded px-2 py-1"
+            title="Animals with the same shape share this single point set; at inference it is matched per instance each frame">
+        Label only 1 animal (the selected ID is the template); points on other IDs are ignored after saving
+      </span>
+    </div>
+
+    <!-- 自动发现：候选实例确认条（候选只画在画布上，采纳后才进当前帧标注） -->
+    <div v-if="discoverCands.length || discoverMsg"
+         class="bg-slate-800 border-b border-slate-700 px-3 py-1.5 flex items-center gap-3 text-xs flex-wrap">
+      <span class="text-teal-300">{{ discoverMsg }}</span>
+      <a v-if="discoverPreview" :href="discoverPreview" target="_blank" class="text-sky-400 underline">Show overlay</a>
+      <template v-if="discoverCands.length">
+        <button @click="acceptDiscover"
+                class="bg-teal-600 hover:bg-teal-500 rounded px-3 py-1 font-medium">
+          Accept selected ({{ discoverSelCount }} / {{ discoverCands.length }})
+        </button>
+        <button @click="setAllCands(true)" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1">Select all</button>
+        <button @click="setAllCands(false)" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1">Select none</button>
+        <span class="text-slate-500">Click a candidate ring on the canvas to exclude / restore it</span>
+      </template>
+      <button @click="clearDiscover" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1">Clear</button>
+    </div>
+
+    <!-- 修正模式：正/负点 + 已修正帧管理 + 重跑分割 -->
+    <div v-if="videoSelected && kind==='correct_points'"
+         class="bg-slate-800 border-b border-slate-700 px-3 py-1.5 flex items-center gap-3 text-xs flex-wrap">
+      <span class="text-slate-400">Point type</span>
+      <div class="flex rounded overflow-hidden border border-slate-600">
+        <button @click="fixLabel = 1" :class="['px-2 py-0.5', fixLabel===1?'bg-emerald-600':'bg-slate-700 hover:bg-slate-600']">Positive (on target)</button>
+        <button @click="fixLabel = 0" :class="['px-2 py-0.5', fixLabel===0?'bg-red-600':'bg-slate-700 hover:bg-slate-600']">Negative (false positive)</button>
+      </div>
+      <span class="text-slate-500">Points added this frame: {{ corrCountThisFrame }} · applied on save</span>
+      <span class="text-slate-500 ml-2">Corrected frames:</span>
+      <span v-if="!corrFrames.length" class="text-slate-600">None</span>
+      <button v-for="f in corrFrames" :key="f" @click="goFrame(f)"
+              class="px-2 py-0.5 rounded bg-slate-700 hover:bg-slate-600 font-mono">
+        {{ f + 1 }}<span @click.stop="delCorrection(f)" class="text-red-400 ml-1" title="Remove this frame's correction">✕</span>
+      </button>
+      <button v-if="unsavedCorrCount" @click="saveAllCorrections(false)"
+              class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 font-medium"
+              title="Write every modified but unsaved frame to the correction file at once">
+        💾 Save all ({{ unsavedCorrCount }} unsaved)
+      </button>
+      <span v-else class="text-slate-600">✔ All corrections saved</span>
+      <button @click="runCorrect(curVideoName)"
+              class="ml-auto bg-violet-600 hover:bg-violet-500 rounded px-3 py-1 font-medium">
+        ⚡ Rerun segmentation with corrections
+      </button>
+    </div>
+
+    <div class="flex-1 flex overflow-hidden">
+      <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden">
+        <div class="flex-1 flex items-center justify-center p-2 relative">
+          <div v-if="!videoSelected" class="text-slate-600 text-sm">Select a train or test video at the top</div>
+          <div v-else-if="!imgUrl" class="text-slate-500 text-sm">Waiting for video…</div>
+          <div v-else class="flex flex-col items-center gap-2 fadein relative">
+            <!-- 状态覆盖层：加载中 / 错误。注意 <img> 必须常驻 DOM，
+                 若用 v-if 随 frameLoading 销毁，浏览器会中止加载导致永远卡住 -->
+            <div v-if="frameError" class="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 text-red-400 bg-slate-950/85 min-w-64 min-h-40">
+              <div>{{ frameError }}</div>
+              <button @click="retryFrame" class="bg-slate-700 rounded px-2 py-1 text-xs">Retry</button>
+            </div>
+            <div v-else-if="frameLoading" class="absolute inset-0 z-10 flex items-center justify-center text-slate-500 text-sm bg-slate-950/60 min-w-64 min-h-40">Loading frame…</div>
+            <div class="text-xs text-slate-400">
+              <span>{{ curRoleLabel }}</span>
+              <span class="ml-2">{{ curVideoName }}</span>
+              <span class="ml-2 text-slate-500">·</span>
+              <span class="ml-2">Frame {{ frameIdx + 1 }} / {{ frameList.length }}</span>
+              <span class="ml-2 text-slate-500">·</span>
+              <span class="ml-2 font-mono text-slate-300">{{ frameList[frameIdx] }}</span>
+              <span v-if="savedThisFrame" class="ml-2 text-emerald-400 badge bg-emerald-900/50">Saved</span>
+            </div>
+            <div class="relative" :style="{ width: displayW+'px', height: displayH+'px', maxWidth:'100%', maxHeight:'calc(100% - 40px)' }">
+              <img :src="imgUrl"
+                   @load="onImgLoad" @error="onImgError"
+                   class="max-w-full max-h-full"
+                   style="object-fit: contain;" />
+              <canvas ref="cv"
+                      @click="onCanvasClick"
+                      @contextmenu.prevent="onCanvasRightClick"
+                      class="anno-canvas absolute top-0 left-0 pointer-events-auto"
+                      :width="canvasW" :height="canvasH"
+                      :style="{ width: displayW+'px', height: displayH+'px', cursor: selectMode ? 'default' : 'crosshair' }"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="videoSelected" class="bg-slate-800 border-t border-slate-700 p-3 flex items-center gap-2 frame-nav flex-wrap">
+          <button @click="goFrame(0)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«</button>
+          <button @click="goFrame(frameIdx-10)" :disabled="frameIdx<10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«10</button>
+          <button @click="goFrame(frameIdx-1)" :disabled="frameIdx<=0" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">←</button>
+          <input type="range" min="0" :max="Math.max(0,frameList.length-1)" v-model.number="frameIdx"
+                 class="flex-1 accent-sky-500">
+          <button @click="goFrame(frameIdx+1)" :disabled="frameIdx>=frameList.length-1" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">→</button>
+          <button @click="goFrame(frameIdx+10)" :disabled="frameIdx>=frameList.length-10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">10»</button>
+          <button @click="goFrame(frameList.length-1)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">»</button>
+          <span v-if="kind==='correct_points'" class="text-xs text-slate-400 ml-2">Corrected:
+            <span :class="corrFrames.length ? 'text-violet-300' : 'text-slate-500'">{{ corrFrames.length }} frames</span>
+          </span>
+          <span v-else class="text-xs text-slate-400 ml-2">Annotated frame:
+            <span :class="annFrame===null ? 'text-slate-500' : 'text-emerald-400'">{{ annFrame === null ? 'Not saved' : annFrame + 1 }}</span>
+          </span>
+          <button @click="savePoints" class="ml-2 bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 text-sm font-medium">💾 Save</button>
+          <!-- AI 推荐锚帧按钮 -->
+          <div class="ml-2 relative" v-if="kind==='prompt_points'">
+            <button @click="toggleAnchorSuggest"
+                    :class="['rounded px-3 py-1 text-sm font-medium',
+                             anchorSuggestLoading ? 'bg-slate-600' : 'bg-amber-600 hover:bg-amber-500']">
+              🎯 Suggest anchors
+              <span v-if="anchorSuggestLoading" class="ml-1">...</span>
+              <span v-if="anchorSuggestRows.length" class="ml-1 text-xs opacity-80">({{ anchorSuggestRows.length }})</span>
+            </button>
+            <div v-if="anchorSuggestShow"
+                 class="absolute right-0 mt-2 w-72 bg-slate-800 border border-slate-600 rounded-lg shadow-xl z-50 p-2">
+              <div class="flex gap-1 mb-2">
+                <button @click="runAnchorSuggest('geom')"
+                        :class="['flex-1 rounded px-2 py-1 text-xs font-medium',
+                                 anchorSuggestMethod==='geom' ? 'bg-amber-600 text-white' : 'bg-slate-700 hover:bg-slate-600 text-slate-300']">
+                  Geometry (seconds)
+                </button>
+                <button @click="runAnchorSuggest('dense')"
+                        :class="['flex-1 rounded px-2 py-1 text-xs font-medium',
+                                 anchorSuggestMethod==='dense' ? 'bg-amber-600 text-white' : 'bg-slate-700 hover:bg-slate-600 text-slate-300']">
+                  Dense (GPU)
+                </button>
+              </div>
+              <div v-if="anchorSuggestLoading" class="text-xs text-slate-400 text-center py-4">Analyzing...</div>
+              <div v-else-if="anchorSuggestError" class="text-xs text-rose-400 p-2">{{ anchorSuggestError }}</div>
+              <div v-else-if="!anchorSuggestRows.length" class="text-xs text-slate-500 text-center py-4">No suggestions (run segmentation first)</div>
+              <div v-else class="space-y-1 max-h-56 overflow-y-auto">
+                <button v-for="(r,i) in anchorSuggestRows" :key="r.frame_idx"
+                        @click="useAnchorSuggest(r.frame_idx)"
+                        class="w-full text-left px-2 py-1.5 rounded hover:bg-slate-700 transition">
+                  <div class="flex justify-between items-center">
+                    <span class="text-sm font-medium text-emerald-400">
+                      {{ i+1 }}. Frame {{ r.frame_idx + 1 }}
+                    </span>
+                    <span class="text-xs text-slate-400">{{ r.score.toFixed(2) }}</span>
+                  </div>
+                  <div class="text-xs text-slate-500 mt-0.5">
+                    elong {{ (r.elong||0).toFixed(2) }} · solidity {{ (r.solidity||0).toFixed(2) }} · ecc {{ (r.eccentricity||0).toFixed(3) }}
+                  </div>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <aside class="w-64 bg-slate-800 border-l border-slate-700 flex flex-col shrink-0">
+        <div class="p-3 border-b border-slate-700">
+         <div class="text-xs text-slate-400 mb-2">Select an ID (click the canvas to add points for it)</div>
+          <label class="flex items-start gap-1 text-[11px] text-slate-300 mb-2 cursor-pointer select-none"
+                 title="When on, clicking an existing point only selects it; when off, clicks always add a point so different IDs can share the same location">
+            <input type="checkbox" v-model="selectMode" class="accent-sky-500 mt-0.5">
+            <span>Select mode<span class="text-slate-500"> (pick, never add)</span></span>
+          </label>
+          <div class="grid grid-cols-4 gap-2" v-if="ids.length">
+            <button v-for="id in ids" :key="id"
+                    @click="curId=id; redraw()"
+                    :class="['rounded py-1 text-sm font-medium border-2', curId===id?'selected-id':'opacity-80 hover:opacity-100']"
+                    :style="{backgroundColor: idColor(id)}">{{ id }}</button>
+          </div>
+          <div v-else class="text-xs text-slate-500 mb-2">No IDs yet</div>
+          <div class="mt-2 flex gap-1 flex-wrap">
+            <button @click="addNewId()"
+                    class="bg-emerald-700 hover:bg-emerald-600 rounded px-2 py-1 text-xs font-medium">➕ Add ID</button>
+            <button @click="renameId()" :disabled="!curId"
+                    class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs font-medium disabled:opacity-40">✏️ Rename</button>
+            <button @click="removeId(curId)" :disabled="!curId"
+                    class="bg-slate-700 hover:bg-red-700 rounded px-2 py-1 text-xs font-medium disabled:opacity-40">➖ Delete ID</button>
+          </div>
+        </div>
+        <div class="p-3 border-b border-slate-700 text-xs overflow-y-auto">
+          <div class="text-slate-400 mb-2">Current points</div>
+          <div v-if="curId && (allPoints[curId]||[]).length">
+            <div v-for="(pt, i) in allPoints[curId]" :key="i"
+                 @click="selectPoint(curId, i)"
+                 :class="['flex items-center gap-1 rounded px-1.5 py-0.5 mb-0.5 font-mono text-[11px] cursor-pointer',
+                          isSelPt(curId, i) ? 'bg-sky-700' : 'bg-slate-900 hover:bg-slate-700']">
+              <span class="text-slate-500">#{{ i }}</span>
+              <span v-if="kind==='correct_points'" :class="pt.label===0?'text-red-400':'text-emerald-400'">{{ pt.label===0?'Neg':'Pos' }}</span>
+              <span>{{ pt.x.toFixed(1) }}, {{ pt.y.toFixed(1) }}</span>
+              <button @click.stop="removePointAt(curId, i)" class="ml-auto text-red-400 hover:text-red-300">✕</button>
+            </div>
+            <div class="mt-2 flex gap-1">
+              <button @click="removeLastOf(curId)" class="flex-1 bg-slate-700 hover:bg-red-700 rounded py-1">Remove last</button>
+              <button @click="deleteSelectedPoint()" :disabled="!selPt"
+                      class="flex-1 bg-slate-700 hover:bg-red-700 disabled:opacity-40 rounded py-1">Delete selected</button>
+              <button @click="clearId(curId)" class="flex-1 bg-slate-700 hover:bg-red-700 rounded py-1">Clear</button>
+            </div>
+          </div>
+          <div v-else-if="curId" class="text-slate-500">No points</div>
+          <div v-else class="text-slate-500">Select an ID first</div>
+        </div>
+        <div class="p-3 text-xs text-slate-400">
+          <div class="mb-2 font-semibold text-slate-300">Shortcuts</div>
+          <div>← / → Prev / next frame</div>
+          <div>Left click  Add point · click an existing point = select</div>
+          <div>Delete  Remove selected point</div>
+          <div>Right click  Remove last</div>
+          <div>1-9  Switch ID</div>
+          <div>Ctrl+S  Save</div>
+          <div>Ctrl+Z  Undo · Ctrl+Y  Redo</div>
+          <div v-if="kind==='correct_points'" class="mt-2 text-violet-300">
+            Correct mode: pick Positive/Negative, click the target (green solid) or a false-positive area (red cross), save, then click "Rerun segmentation with corrections" at the top.
+            The rerun corrects the original mask track; only the first corrected frame and later frames are affected.
+          </div>
+        </div>
+      </aside>
+    </div>
+    </div><!-- /标注 -->
+
+    <!-- ===== 运行 ===== -->
+    <div v-show="tab==='run'" class="flex-1 flex overflow-hidden">
+      <div class="flex-1 overflow-y-auto p-4 space-y-3">
+        <div class="bg-slate-800 rounded p-3 flex items-center gap-4 flex-wrap text-sm">
+          <button @click="refreshStatus" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1">↻ Refresh status</button>
+          <button @click="runAll" :disabled="!!activeJob"
+                  class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-30 disabled:cursor-not-allowed rounded px-3 py-1 font-medium">
+            ▶ Run all (segment→infer)
+          </button>
+          <gpu-select v-model="gpuInput" :gpus="gpuList" :loading="gpuLoading" :error="gpuError"
+                      label="GPU"></gpu-select>
+          <label class="flex items-center gap-1 text-slate-300 text-sm"
+                 title="Label one animal per shape: at inference its points are matched against each instance in every frame. Turns on Shared template annotation">
+            <input type="checkbox" :checked="sharedTemplate"
+                   @change="setSharedTemplate($event.target.checked)" class="accent-amber-500">
+            Shared template
+          </label>
+          <details class="relative">
+            <summary class="cursor-pointer select-none bg-slate-900 rounded px-2 py-1 text-slate-300 flex items-center gap-1">
+              Video scope: <span class="text-sky-400">{{ runVideoSummary }}</span>
+            </summary>
+            <div class="absolute z-40 mt-1 w-72 bg-slate-900 border border-slate-600 rounded p-2 shadow-xl">
+              <div class="flex items-center gap-2 mb-1">
+                <button @click="selectAllRunVideos" class="text-[11px] px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600">Select all</button>
+                <button @click="runVideos = []" class="text-[11px] px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600">Clear (= all)</button>
+              </div>
+              <label v-for="v in allVideoNames" :key="v" class="flex items-center gap-2 py-0.5 text-xs cursor-pointer">
+                <input type="checkbox" :checked="runVideos.includes(v)" @change="toggleRunVideo(v)" class="accent-sky-500">
+                <span class="font-mono">{{ v }}</span>
+                <span class="ml-auto text-[10px]"
+                      :class="trainVideoNames.includes(v) ? 'text-emerald-400' : 'text-amber-400'">
+                  {{ trainVideoNames.includes(v) ? 'Train + infer' : 'Infer only' }}
+                </span>
+              </label>
+              <div class="text-[10px] text-slate-500 pt-1 mt-1 border-t border-slate-700 leading-relaxed">
+                Applies to Segment / Inference / Occlusion check / Correct only; Prepare and Train always follow each video's
+                train / test role in the project config.
+              </div>
+            </div>
+          </details>
+          <span class="text-xs text-slate-500 ml-auto font-mono" :title="status.repo_root">repo: {{ shortPath(status.repo_root) }}</span>
+        </div>
+        <div class="text-[11px] font-mono text-slate-500 px-1 -mt-1">
+          <div>py: {{ status.python }}</div>
+        </div>
+
+        <!-- 进度条：有任务在跑时常驻显示，占满宽度更醒目 -->
+        <div v-if="activeJob && activeJob.status==='running'"
+             class="bg-slate-800 border border-sky-800 rounded p-3">
+          <div class="flex items-center gap-2 text-xs mb-1.5 flex-wrap">
+            <span class="font-semibold text-sky-300">{{ stageLabel(activeJob.stage) }}</span>
+            <span v-if="activeJob.progress && activeJob.progress.stage_index"
+                  class="badge bg-slate-700 text-slate-300">
+              Stage {{ activeJob.progress.stage_index }}/{{ activeJob.progress.n_stages }}
+              · {{ stageLabel(activeJob.progress.stage) }}
+            </span>
+            <span class="ml-auto font-mono text-sky-300">{{ pctText(activeJob.progress) }}</span>
+          </div>
+          <div class="h-2.5 bg-slate-900 rounded overflow-hidden">
+            <div class="h-full transition-all duration-500 rounded" :class="barClass(activeJob.progress)"
+                 :style="{width: barWidth(activeJob.progress)}"></div>
+          </div>
+          <div class="mt-1.5 text-[11px] text-slate-400 flex gap-3 flex-wrap">
+            <span>{{ progressLabel(activeJob.progress) }}</span>
+            <span class="ml-auto font-mono">Elapsed {{ elapsed(activeJob) }}</span>
+          </div>
+        </div>
+
+        <div v-if="!status.stages.length" class="text-slate-500 text-sm p-6 text-center">Loading…</div>
+
+        <div v-for="s in status.stages" :key="s.key"
+             class="bg-slate-800 border border-slate-700 rounded p-3">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="font-semibold text-sm">{{ s.label }}</span>
+            <span v-if="s.done" class="badge bg-emerald-900/60 text-emerald-300">Done</span>
+            <span v-if="s.active_job" class="badge bg-sky-900/60 text-sky-300">Running</span>
+            <span v-if="!s.ready && !s.active_job" class="badge bg-amber-900/60 text-amber-300">Not ready</span>
+            <span v-if="s.ready && !s.done && !s.active_job" class="badge bg-slate-700 text-slate-300">Ready</span>
+            <div class="ml-auto flex gap-2 items-center">
+              <span v-if="s.key === 'segment'" class="text-[10px] text-slate-500">First GPU only</span>
+              <gpu-select v-model="stageGpus[s.key]" :gpus="gpuList" :loading="gpuLoading" :error="gpuError"
+                          label="GPU" compact></gpu-select>
+              <button v-if="s.done && s.key === 'segment'" @click="openSegPreview()"
+                      class="bg-violet-600 hover:bg-violet-500 rounded px-3 py-1 text-xs font-medium">
+                🔍 View segmentation preview
+              </button>
+              <select v-if="!s.active_job && ['segment','infer','cycle'].includes(s.key)"
+                      v-model="clearVideo[s.key]"
+                      class="bg-slate-900 border border-slate-600 rounded px-1 py-1 text-[11px] text-slate-300"
+                      title="Clear scope: all videos of this stage by default; pick one video to delete only its outputs and leave the others untouched">
+                <option value="">All videos</option>
+                <option v-for="v in allVideoNames" :key="v" :value="v">{{ v }}</option>
+              </select>
+              <button v-if="(s.done || stageHasAny(s)) && !s.active_job" @click="clearStage(s.key, clearVideo[s.key] || '')"
+                      class="bg-slate-700 hover:bg-red-600 rounded px-2 py-1 text-xs"
+                      title="Delete this stage's outputs so it can be rerun">Clear</button>
+              <button v-if="!s.active_job" @click="runStage(s.key)"
+                      :class="s.ready
+                        ? 'bg-sky-600 hover:bg-sky-500'
+                        : 'bg-amber-700 hover:bg-amber-600'"
+                      class="rounded px-3 py-1 text-xs font-medium"
+                      :title="s.ready ? '' : 'Not ready — you can still submit; errors appear in the log'">
+                ▶ Run
+              </button>
+              <button v-else @click="cancelJob(s.active_job)"
+                      class="bg-red-700 hover:bg-red-600 rounded px-3 py-1 text-xs font-medium">■ Cancel</button>
+            </div>
+          </div>
+          <div class="mt-2 text-xs text-slate-400">{{ s.hint }}</div>
+          <div v-if="s.key === 'train' && batchSuggestion" class="mt-1 text-xs text-slate-400">
+            GPU memory: smallest free among the {{ batchSuggestion.nCards }} selected GPU(s) is ~{{ batchSuggestion.minAvailGb.toFixed(0) }} GB;
+            suggested <span class="text-sky-300 font-semibold">batch_size ≈ {{ batchSuggestion.suggest }}</span>
+            <span v-if="batchSuggestion.over" class="text-amber-300 font-semibold">(current batch_size={{ batchSuggestion.current }} may exceed memory — consider lowering it)</span>
+            <span v-else-if="batchSuggestion.current" class="text-slate-500">(current batch_size={{ batchSuggestion.current }})</span>
+            <span class="text-slate-500">; rule of thumb is 12 GB/batch for eloftr_full, sparse/fast variants can go higher — OOM is the final check</span>
+          </div>
+          <div class="mt-1 text-xs font-mono text-slate-500 break-all">{{ detailText(s.detail) }}</div>
+          <div v-if="s.active_job && activeJob && activeJob.id === s.active_job" class="mt-2">
+            <div class="h-1.5 bg-slate-900 rounded overflow-hidden">
+              <div class="h-full transition-all duration-500" :class="barClass(activeJob.progress)"
+                   :style="{width: barWidth(activeJob.progress)}"></div>
+            </div>
+            <div class="mt-1 text-[11px] text-slate-400 flex gap-2">
+              <span>{{ progressLabel(activeJob.progress) }}</span>
+              <span class="ml-auto font-mono">{{ pctText(activeJob.progress) }}</span>
+            </div>
+          </div>
+          <ul v-if="s.blockers.length" class="mt-2 text-xs text-amber-400 space-y-0.5 list-disc list-inside">
+            <li v-for="(b, i) in s.blockers" :key="i">{{ b }}</li>
+          </ul>
+          <div v-if="s.blockers.some(b => b.includes('annotation'))" class="mt-2">
+            <button @click="switchTab('annotate')"
+                    class="text-xs bg-amber-900/40 hover:bg-amber-800/50 text-amber-300 rounded px-2 py-0.5">
+              → Complete it on the Annotate tab
+            </button>
+          </div>
+        </div>
+
+        <div v-if="jobs.length" class="bg-slate-800 border border-slate-700 rounded p-3">
+          <h3 class="text-sm font-semibold mb-2">Recent jobs</h3>
+          <div class="text-xs divide-y divide-slate-800 max-h-48 overflow-y-auto">
+            <div v-for="j in jobs" :key="j.id" @click="connectJob(j.id)"
+                 class="flex items-center gap-2 py-1 cursor-pointer hover:bg-slate-700/40 px-1 rounded">
+              <span class="font-mono text-slate-500 w-10">{{ j.id }}</span>
+              <span class="w-16">{{ j.stage }}</span>
+              <span class="badge"
+                    :class="j.status==='running' ? 'bg-sky-900/60 text-sky-300'
+                           : j.status==='done' ? 'bg-emerald-900/60 text-emerald-300'
+                           : j.status==='pending' ? 'bg-slate-700 text-slate-300'
+                           : 'bg-red-900/60 text-red-300'">{{ j.status }}</span>
+              <span class="ml-auto text-slate-500 truncate max-w-[50%]" :title="j.last_line || j.error">{{ j.error || j.last_line || '' }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <aside class="w-[42%] border-l border-slate-700 flex flex-col shrink-0 bg-slate-950">
+        <div class="p-2 border-b border-slate-700 flex items-center gap-2 text-xs">
+          <span class="font-semibold text-slate-300">Job log</span>
+          <button @click="loadJobs" class="text-slate-500 hover:text-slate-300">↻</button>
+          <span v-if="activeJob" class="badge"
+                :class="activeJob.status==='running' ? 'bg-sky-900/60 text-sky-300'
+                       : activeJob.status==='done' ? 'bg-emerald-900/60 text-emerald-300'
+                       : 'bg-red-900/60 text-red-300'">{{ activeJob.id }} · {{ activeJob.status }}</span>
+          <button v-if="activeJob" @click="cancelJob(activeJob.id)" class="ml-auto text-red-400 hover:text-red-300">Cancel</button>
+        </div>
+        <pre ref="logBox" class="flex-1 overflow-auto p-2 text-[11px] leading-5 text-slate-300 font-mono whitespace-pre-wrap">{{ jobLog || '(No log yet — run a stage and check back here)' }}</pre>
+      </aside>
+    </div>
+
+    <!-- ===== 结果 ===== -->
+    <div v-show="tab==='results'" class="flex-1 overflow-y-auto p-4 space-y-4">
+      <div class="flex items-center gap-2">
+        <button @click="loadResults" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1 text-sm">↻ Refresh</button>
+        <span class="text-xs text-slate-500 font-mono">{{ results.artifacts ? results.artifacts.outputs_root : '' }}</span>
+      </div>
+
+      <section class="bg-slate-800 border border-slate-700 rounded p-3">
+        <h3 class="text-sm font-semibold mb-2">Outputs</h3>
+        <div class="grid grid-cols-5 gap-2 text-xs">
+          <div v-for="(a, k) in (results.artifacts ? results.artifacts.artifacts : {})" :key="k"
+               class="bg-slate-900 rounded p-2">
+            <div class="font-medium text-slate-300">{{ k }}</div>
+            <div :class="a.exists ? 'text-emerald-400' : 'text-slate-600'">
+              {{ a.exists ? a.n_files + ' files · ' + a.size_mb + ' MB' : 'Not generated' }}
+            </div>
+            <button v-if="a.exists" @click="downloadZip(k)"
+                    class="mt-1 text-sky-400 hover:text-sky-300">Download zip</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="bg-slate-800 border border-slate-700 rounded p-3">
+        <h3 class="text-sm font-semibold mb-2">Predicted tracks</h3>
+        <div v-if="!results.trajectories || !results.trajectories.videos.length" class="text-xs text-slate-500">None</div>
+        <div v-for="v in (results.trajectories ? results.trajectories.videos : [])" :key="v.video"
+             class="flex items-center gap-3 text-xs py-1 border-b border-slate-800">
+          <span class="font-medium w-24">{{ v.video }}</span>
+          <span :class="v.exists ? 'text-emerald-400' : 'text-slate-600'">
+            {{ v.exists ? v.n_pred_files + ' predicted files' : 'Not generated' }}
+          </span>
+          <span class="text-slate-500">IDs: {{ v.ids.join(', ') || '—' }}</span>
+        </div>
+      </section>
+
+      <section class="bg-slate-800 border border-slate-700 rounded p-3">
+        <h3 class="text-sm font-semibold mb-2">Prediction preview</h3>
+        <div class="flex items-center gap-3 text-xs flex-wrap">
+          <label class="text-slate-400">Video
+            <select v-model="pv.video" @change="loadPredVideos" class="bg-slate-900 rounded px-2 py-1">
+              <option v-for="v in pvVideoOptions" :key="v.video" :value="v.video">{{ v.video }}</option>
+            </select>
+          </label>
+          <label class="text-slate-400 flex items-center gap-1">
+            <input type="checkbox" v-model="pv.allIds" @change="loadPredFrames" class="accent-sky-500">
+            All IDs
+          </label>
+          <label class="text-slate-400">ID
+            <select v-model="pv.id" @change="loadPredFrames" :disabled="pv.allIds"
+                    class="bg-slate-900 rounded px-2 py-1 disabled:opacity-40">
+              <option v-for="id in pv.ids" :key="id" :value="id">{{ id }}</option>
+            </select>
+          </label>
+          <label class="text-slate-400 flex items-center gap-1" title="Use the cycle-consistency sidecar to detect occlusion: draw hollow points when the reprojection distance exceeds the threshold">
+            <input type="checkbox" v-model="pvHollow" @change="loadPredFrames" class="accent-sky-500">
+            Occluded hollow
+          </label>
+          <label class="text-slate-400" title="Cycle distance threshold (832 px space)">Threshold
+            <input type="number" step="0.5" min="0" v-model.number="pvCycleThr" @change="loadPredFrames"
+                   class="bg-slate-900 rounded px-2 py-1 w-16">
+          </label>
+          <template v-if="pv.frames.length">
+            <button @click="pv.idx--" :disabled="pv.idx<=0" class="bg-slate-700 rounded px-2 py-1">←</button>
+            <input type="range" min="0" :max="pv.frames.length-1" v-model.number="pv.idx"
+                   class="w-64 accent-sky-500">
+            <button @click="pv.idx++" :disabled="pv.idx>=pv.frames.length-1" class="bg-slate-700 rounded px-2 py-1">→</button>
+            <span class="text-slate-400 font-mono">
+              pred frame {{ pv.frames[pv.idx] ? pv.frames[pv.idx].index : '-' }} ·
+              {{ pv.allIds ? ('All ' + pv.pointsById.length + ' IDs') : (pvPoints.length + ' pts') }}
+            </span>
+          </template>
+        </div>
+        <div v-if="pv.error" class="text-xs text-amber-400 mt-2">{{ pv.error }}</div>
+        <div v-else-if="!pv.video" class="text-xs text-slate-500 mt-2">No test video to preview (run inference first)</div>
+        <div v-else class="mt-2 relative inline-block bg-slate-950">
+          <img :src="pv.imgUrl" @load="onPvImgLoad" @error="pv.error='Failed to load prediction frame'" class="max-w-full block" style="max-height:420px;">
+          <canvas ref="pvCv" class="absolute top-0 left-0 pointer-events-none"
+                  :width="pvNatural.w" :height="pvNatural.h"
+                  :style="{width: pvDisplay.w+'px', height: pvDisplay.h+'px'}"></canvas>
+        </div>
+      </section>
+
+      <section class="bg-slate-800 border border-slate-700 rounded p-3">
+        <h3 class="text-sm font-semibold mb-2">Track video (all IDs)</h3>
+        <div v-if="!results.trajectories || !results.trajectories.videos.length"
+             class="text-xs text-slate-500">No test video (run inference first)</div>
+        <div v-else class="flex items-center gap-3 text-xs flex-wrap">
+          <label class="text-slate-400">Video
+            <select v-model="rv.video" class="bg-slate-900 rounded px-2 py-1" style="min-width:140px">
+              <option v-for="v in (results.trajectories ? results.trajectories.videos : [])"
+                      :key="v.video" :value="v.video">{{ v.video }}{{v.exists?'':' (no predictions)'}}</option>
+            </select>
+          </label>
+          <label class="text-slate-400">Trail length
+            <select v-model.number="rv.trail" class="bg-slate-900 rounded px-2 py-1">
+              <option :value="0">Current point only</option>
+              <option :value="10">10 frames</option>
+              <option :value="15">15 frames</option>
+              <option :value="30">30 frames</option>
+              <option :value="60">60 frames</option>
+            </select>
+          </label>
+          <label class="text-slate-400">fps
+            <select v-model.number="rv.fps" class="bg-slate-900 rounded px-2 py-1">
+              <option :value="10">10</option>
+              <option :value="15">15</option>
+              <option :value="20">20</option>
+              <option :value="30">30</option>
+            </select>
+          </label>
+          <button @click="renderVideo" :disabled="rv.busy"
+                  class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 rounded px-3 py-1 text-sm font-medium">
+            {{ rv.busy ? 'Rendering…' : 'Generate video' }}
+          </button>
+          <span v-if="rv.msg" class="text-xs"
+                :class="rv.ok ? 'text-emerald-400' : 'text-amber-400'">{{ rv.msg }}</span>
+          <a v-if="rv.ok && rv.video"
+             :href="`/api/results/${curProject}/rendered/${encodeURIComponent(rv.video)}`"
+             download :target="'_blank'"
+             class="text-sky-400 hover:text-sky-300">Download mp4</a>
+        </div>
+        <div v-if="rv.ok && rv.video" class="mt-3">
+          <video :src="`/api/results/${curProject}/rendered/${encodeURIComponent(rv.video)}#t=0.1`"
+                 preload="auto" controls class="max-w-full border border-slate-700 rounded" style="max-height:420px"></video>
+          <div class="text-[11px] text-slate-500 mt-1">{{ rv.msg }}</div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ===== 训练曲线 ===== -->
+    <div v-show="tab==='curves'" class="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-900">
+      <div class="flex items-center gap-3 flex-wrap">
+        <h2 class="text-sm font-semibold">Training curves</h2>
+        <button @click="loadCurves(true)" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1 text-xs">↻ Refresh</button>
+        <label class="text-xs text-slate-400 flex items-center gap-1">
+          Metric:
+          <select v-model="curveTag" @change="renderChart" class="bg-slate-700 rounded px-2 py-1 text-xs">
+            <option v-for="t in curveTags" :key="t" :value="t">{{ t }}</option>
+          </select>
+        </label>
+        <label class="text-xs text-slate-400 flex items-center gap-1">
+          Run:
+          <select v-model="curveRun" @change="renderChart" class="bg-slate-700 rounded px-2 py-1 text-xs">
+            <option value="">Overlay all</option>
+            <option v-for="r in curveRunNames" :key="r" :value="r">{{ r }}</option>
+          </select>
+        </label>
+        <span class="ml-auto text-xs text-slate-500 font-mono">{{ curveLogDir }}</span>
+      </div>
+      <div v-if="curveError" class="bg-red-900/30 border border-red-700 text-red-300 rounded p-3 text-xs">{{ curveError }}</div>
+      <div v-else-if="!curveTags.length" class="text-slate-500 text-sm p-6 text-center">
+        No training logs yet. Run the Train stage on the Run tab first.
+      </div>
+      <div v-else class="bg-slate-800 border border-slate-700 rounded p-3" style="height:60vh;">
+        <canvas ref="curveCanvas" class="w-full h-full"></canvas>
+      </div>
+      <div v-if="curveTags.length" class="text-xs text-slate-500">
+        {{ curveRuns.length }} runs, {{ curveTags.length }} tags available.
+        Data comes from tensorboard event files, sampled to at most 1000 points.
+      </div>
+    </div>
+
+    <!-- ===== 设置 ===== -->
+    <div v-show="tab==='settings'" class="flex-1 overflow-y-auto p-4 space-y-4">
+      <section class="bg-slate-800 border border-slate-700 rounded p-3">
+        <div v-for="grp in videoGroups" :key="grp.role" class="mb-4 last:mb-0">
+          <h3 class="text-sm font-semibold mb-2">Data: {{ grp.label }}</h3>
+          <div v-if="!grp.videos.length" class="text-xs text-slate-500">No videos</div>
+          <table v-else class="w-full text-xs">
+            <thead class="text-slate-400 border-b border-slate-700">
+              <tr>
+                <th class="text-left px-2 py-1 font-medium">Name</th>
+                <th class="text-left px-2 py-1 font-medium">Frame directory</th>
+                <th class="text-left px-2 py-1 font-medium">prompt</th>
+                <th class="text-left px-2 py-1 font-medium">anchor</th>
+                <th class="text-left px-2 py-1 font-medium">GT</th>
+                <th class="text-right px-2 py-1 font-medium">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="v in grp.videos" :key="v.name" class="border-b border-slate-800">
+                <td class="px-2 py-1 font-medium">{{ v.name }}</td>
+                <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ v.frames }}</td>
+                <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ short(v.prompt_points) }}</td>
+                <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ short(v.anchor_points) }}</td>
+                <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ short(v.gt) }}</td>
+                <td class="px-2 py-1 text-right">
+                  <button @click="removeVideo(grp.role, v.name)" class="text-red-400 hover:text-red-300">Delete</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="bg-slate-800 border border-slate-700 rounded p-3">
+        <h3 class="text-sm font-semibold mb-2">Add video</h3>
+        <div class="flex items-end gap-2 flex-wrap text-sm">
+          <label class="text-slate-400 text-xs">Role
+            <select v-model="newVideo.role" class="block bg-slate-900 rounded px-2 py-1 mt-1">
+              <option value="train">train</option>
+              <option value="test">test</option>
+            </select>
+          </label>
+          <label class="text-slate-400 text-xs flex-1 min-w-64">Frame directory (absolute path)
+            <input v-model="newVideo.frames" class="block w-full bg-slate-900 rounded px-2 py-1 mt-1 font-mono" placeholder="/path/to/frames">
+          </label>
+          <label class="text-slate-400 text-xs">Short name
+            <input v-model="newVideo.name" class="block bg-slate-900 rounded px-2 py-1 mt-1" placeholder="optional">
+          </label>
+          <button @click="addVideo" class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1">Add</button>
+        </div>
+        <div v-if="newVideoError" class="text-xs text-red-400 mt-2">{{ newVideoError }}</div>
+      </section>
+
+      <section class="bg-slate-800 border border-slate-700 rounded p-3">
+        <h3 class="text-sm font-semibold mb-2">Import from a video file (auto-extract frames)</h3>
+        <div class="flex items-end gap-2 flex-wrap text-sm">
+          <label class="text-slate-400 text-xs">Role
+            <select v-model="newVidFile.role" class="block bg-slate-900 rounded px-2 py-1 mt-1">
+              <option value="train">train</option>
+              <option value="test">test</option>
+            </select>
+          </label>
+          <label class="text-slate-400 text-xs flex-1 min-w-64">Video file (absolute path)
+            <input v-model="newVidFile.path" class="block w-full bg-slate-900 rounded px-2 py-1 mt-1 font-mono" placeholder="/path/to/video.mp4">
+          </label>
+          <label class="text-slate-400 text-xs">Short name
+            <input v-model="newVidFile.name" class="block bg-slate-900 rounded px-2 py-1 mt-1" placeholder="optional">
+          </label>
+          <label class="text-slate-400 text-xs">fps
+            <input v-model="newVidFile.fps" class="block w-16 bg-slate-900 rounded px-2 py-1 mt-1" placeholder="source">
+          </label>
+          <label class="text-slate-400 text-xs" title="Encode in parallel time slices — about 5x faster on long videos. Empty = auto">
+            Workers
+            <input v-model="newVidFile.workers" class="block w-16 bg-slate-900 rounded px-2 py-1 mt-1" placeholder="auto">
+          </label>
+          <button @click="importVidFile" :disabled="vidFileBusy"
+                  class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 disabled:opacity-40">
+            {{ vidFileBusy ? 'Extracting…' : 'Import & extract' }}
+          </button>
+        </div>
+        <div class="text-xs text-slate-500 mt-1">Long videos are split into parallel slices when extracting frames (adjust Workers; empty = auto). Frames land in the project's data/&lt;short name&gt;/frames/</div>
+        <div v-if="vidFileMsg" class="text-xs mt-2" :class="vidFileOk ? 'text-emerald-400' : 'text-red-400'">{{ vidFileMsg }}</div>
+      </section>
+
+      <section class="bg-slate-800 border border-slate-700 rounded p-3">
+        <h3 class="text-sm font-semibold mb-2">Pipeline settings</h3>
+        <div v-if="curProjectCfg" class="grid grid-cols-3 gap-3 text-xs">
+          <label v-for="f in paramFields" :key="f.key" class="text-slate-400" :title="f.hint || ''">
+            {{ f.label }}
+            <template v-if="f.type==='select' || f.type==='select_empty'">
+              <select v-model="paramValues[f.key]"
+                      class="block mt-1 bg-slate-900 rounded px-2 py-1 font-mono text-slate-100 w-full">
+                <option v-for="o in f.options" :key="o.value" :value="o.value">{{ o.label }}</option>
+              </select>
+            </template>
+            <input v-else v-model="paramValues[f.key]" :type="f.type"
+                   :class="['block mt-1 bg-slate-900 rounded px-2 py-1 font-mono text-slate-100',
+                            f.type==='checkbox' ? 'w-5 h-5' : 'w-full']">
+          </label>
+        </div>
+        <div class="mt-3 flex items-center gap-2">
+          <button @click="saveConfig" class="bg-sky-600 hover:bg-sky-500 rounded px-3 py-1 text-sm">Save config</button>
+          <span v-if="configSaved" class="text-xs text-emerald-400">Saved</span>
+          <span v-if="configError" class="text-xs text-red-400">{{ configError }}</span>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <main v-else class="flex-1 flex items-center justify-center text-slate-600">
+    <div class="text-center">
+      <div class="text-5xl mb-4">🎯</div>
+      <div class="text-lg">Create or select a project on the left to start annotating</div>
+    </div>
+  </main>
+
+  <div v-if="showCreate" class="fixed inset-0 bg-black/60 flex items-center justify-center z-50" @click.self="showCreate=false">
+    <div class="bg-slate-800 rounded-lg p-5 w-96 border border-slate-600">
+      <h2 class="text-lg font-bold mb-4">New project</h2>
+      <label class="text-xs text-slate-400">Project name</label>
+      <input v-model="newProj.name" class="w-full bg-slate-900 rounded px-2 py-1 mb-3">
+      <label class="text-xs text-slate-400">Number of IDs</label>
+      <input v-model.number="newProj.idCount" type="number" min="1" placeholder="6" class="w-full bg-slate-900 rounded px-2 py-1 mb-1">
+      <div class="text-xs text-slate-500 mb-4">IDs 1 … {{ newProj.idCount || 0 }} will be created automatically; add, remove, or rename them later in Settings or Annotate</div>
+      <div class="flex justify-end gap-2">
+        <button @click="showCreate=false" class="bg-slate-700 rounded px-3 py-1">Cancel</button>
+        <button @click="doCreate" class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1">Create</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 分割预览 Modal -->
+  <div v-if="seg.open" class="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+       @click.self="closeSeg">
+    <div class="bg-slate-900 border border-slate-700 rounded-lg max-w-[90vw] max-h-[90vh] flex flex-col overflow-hidden">
+      <div class="px-4 py-2 border-b border-slate-700 flex items-center gap-3 text-sm">
+        <span class="font-semibold">Segmentation preview</span>
+        <label class="text-slate-400 text-xs">Video
+          <select v-model="seg.video" @change="onSegVideoChange" class="bg-slate-800 rounded px-2 py-0.5">
+            <option v-for="(v, i) in seg.videoList" :key="v" :value="v">{{ v }}</option>
+          </select>
+        </label>
+        <label class="text-slate-400 text-xs">Frame
+          <input type="number" v-model.number="seg.idx" min="0" :max="seg.n-1"
+                 @change="segSeek" @keydown.enter="segSeek"
+                 class="w-20 bg-slate-800 rounded px-1 py-0.5 text-center">
+          / {{ seg.n ? seg.n-1 : '–' }}
+        </label>
+        <label class="text-slate-400 text-xs">Opacity
+          <select v-model.number="seg.alpha" @change="updateSegImg" class="bg-slate-800 rounded px-2 py-0.5">
+            <option :value="0.3">0.3</option>
+            <option :value="0.5">0.5</option>
+            <option :value="0.7">0.7</option>
+            <option :value="1.0">Solid</option>
+          </select>
+        </label>
+        <input type="range" :min="0" :max="seg.n > 0 ? seg.n - 1 : 0" step="1"
+               v-model.number="seg.idx" @change="segSeek"
+               class="w-44 align-middle" title="Drag to jump frames; release to load that frame">
+        <button @click="prevSeg" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-0.5" title="Previous frame (Shift+Space)">◀</button>
+        <button @click="nextSeg" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-0.5" title="Next frame (Space)">▶</button>
+        <button @click="toggleSegPlay" class="rounded px-2 py-0.5 font-medium"
+                :class="seg.playing ? 'bg-red-600 hover:bg-red-500' : 'bg-emerald-600 hover:bg-emerald-500'"
+                :title="seg.playing ? 'Pause' : 'Loop playback (auto-advance)'">{{ seg.playing ? '⏸ Pause' : '▶▶ Play' }}</button>
+        <label class="text-slate-400 text-xs">Speed
+          <select v-model.number="seg.fps" class="bg-slate-800 rounded px-1 py-0.5">
+            <option :value="1">1 fps</option>
+            <option :value="2">2 fps</option>
+            <option :value="4">4 fps</option>
+            <option :value="8">8 fps</option>
+          </select>
+        </label>
+        <span v-if="seg.corrFrames.length" class="badge bg-violet-900/60 text-violet-300"
+              :title="'Corrected frames: ' + seg.corrFrames.map(f=>f+1).join(', ')">{{ seg.corrFrames.length }} corrected</span>
+        <button @click="fixFromSeg"
+                class="bg-violet-600 hover:bg-violet-500 rounded px-2 py-0.5 text-xs font-medium"
+                title="Jump to Correct mode on the Annotate tab and add positive/negative points on this frame">🔧 Correct this frame</button>
+        <button @click="runCorrect(seg.video)"
+                class="bg-amber-600 hover:bg-amber-500 rounded px-2 py-0.5 text-xs font-medium"
+                title="Rerun the whole segment in both directions using all corrected frames as anchors">⚡ Rerun with corrections</button>
+        <span class="text-slate-500 text-xs ml-auto">Space: ▶  Shift+Space: ◀  Esc: Close</span>
+        <button @click="closeSeg" class="bg-slate-700 hover:bg-red-600 rounded px-2 py-0.5">✕</button>
+      </div>
+      <div class="flex-1 overflow-auto flex items-center justify-center bg-black p-3 min-h-[400px]">
+        <div v-if="seg.loading" class="text-slate-500">Loading…</div>
+        <div v-else-if="seg.error" class="text-red-400 text-sm">{{ seg.error }}</div>
+        <img v-else-if="seg.imgUrl" :src="seg.imgUrl" @load="onSegImgLoad" class="max-w-full max-h-[80vh] rounded shadow-2xl" alt="seg overlay">
+        <div v-else class="text-slate-600">Select a video and a frame</div>
+      </div>
+      <div class="px-4 py-1 border-t border-slate-700 text-[11px] text-slate-500 font-mono">
+        {{ seg.n ? seg.filenames[seg.idx] : '–' }} · role={{ seg.role }} · alpha={{ seg.alpha }}
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Language switch (bottom-right, outside the Vue app) -->
+<a href="/index.html" onclick="try{localStorage.setItem('tap_lang','zh')}catch(e){}"
+   title="切换到中文界面"
+   style="position:fixed;right:16px;bottom:16px;z-index:80;display:inline-flex;align-items:center;gap:6px;padding:6px 13px;border-radius:9999px;background:#1e293b;color:#e2e8f0;border:1px solid #475569;font-size:12px;font-weight:600;letter-spacing:.02em;text-decoration:none;box-shadow:0 4px 14px rgba(0,0,0,.4)">🌐 中文</a>
+
+<script>
+const { createApp, ref, computed, watch, onMounted, onUnmounted, nextTick } = Vue;
+
+const API = (p, opt = {}) => {
+  console.log('[API]', opt && opt.method || 'GET', p);
+  return fetch('/api' + p, { headers: {'Content-Type':'application/json'}, ...opt })
+    .then(async r => {
+      const text = await r.text();
+      let data = {};
+      try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { raw: text }; }
+      if (!r.ok) throw new Error(data.detail || (r.status + ' ' + r.statusText));
+      return data;
+    });
+};
+
+const ID_COLORS = [
+  '#ef4444','#3b82f6','#22c55e','#eab308','#a855f7',
+  '#f97316','#14b8a6','#ec4899','#6366f1','#84cc16'
+];
+
+// GPU 下拉选择器：多选，实时显示每张卡「空闲（绿）/占用（红）」+ 显存/利用率
+// 全局只允许一个下拉展开（_gpuOpen 存当前展开实例的 uid）
+const _gpuOpen = ref(null);
+let _gpuUidSeq = 0;
+const GpuSelect = {
+  name: 'GpuSelect',
+  props: {
+    modelValue: { type: Array, default: () => [] },
+    gpus: { type: Array, default: () => [] },
+    loading: { type: Boolean, default: false },
+    error: { type: String, default: '' },
+    label: { type: String, default: 'GPU' },
+    compact: { type: Boolean, default: false },
+  },
+  emits: ['update:modelValue'],
+  created() { this.uid = ++_gpuUidSeq; },
+  computed: {
+    open: {
+      get() { return _gpuOpen.value === this.uid; },
+      set(v) { _gpuOpen.value = v ? this.uid : null; },
+    },
+    sel() { return this.modelValue || []; },
+    text() {
+      if (this.loading) return 'Detecting…';
+      if (!this.sel.length) return this.compact ? 'Default' : 'None';
+      return this.sel.join(',');
+    },
+  },
+  methods: {
+    memText(g) {
+      const used = (g.memory_used_mb / 1024).toFixed(1);
+      const total = (g.memory_total_mb / 1024).toFixed(0);
+      return used + '/' + total + 'G';
+    },
+    toggle(g) {
+      const cur = [...this.sel];
+      const key = String(g.index);
+      const i = cur.indexOf(key);
+      if (i >= 0) cur.splice(i, 1); else cur.push(key);
+      cur.sort((a, b) => Number(a) - Number(b));
+      this.$emit('update:modelValue', cur);
+    },
+    pickFree() {
+      this.$emit('update:modelValue', this.gpus.filter(g => g.free).map(g => String(g.index)));
+    },
+    clearSel() { this.$emit('update:modelValue', []); },
+    onDocClick(e) { if (this.$el && !this.$el.contains(e.target)) this.open = false; },
+  },
+  mounted() { document.addEventListener('click', this.onDocClick); },
+  unmounted() { document.removeEventListener('click', this.onDocClick); },
+  template: `
+    <div class="relative inline-block">
+      <button type="button" @click.stop="open = !open"
+              class="bg-slate-900 hover:bg-slate-700 rounded px-2 py-1 font-mono flex items-center gap-1"
+              :class="compact ? 'text-[11px]' : 'text-sm'">
+        <span class="text-slate-400">{{ label }}</span>
+        <span :class="sel.length ? 'text-emerald-300' : 'text-slate-500'">{{ text }}</span>
+        <span class="text-slate-500 text-[10px]">▾</span>
+      </button>
+      <div v-if="open" @click.stop
+           class="absolute right-0 z-40 mt-1 w-72 bg-slate-900 border border-slate-600 rounded-lg shadow-xl p-2">
+        <div class="flex items-center justify-between px-1 pb-1 mb-1 border-b border-slate-700">
+          <span class="text-[11px] text-slate-400">Select GPUs (multi-select)</span>
+          <button @click="open = false" class="text-[11px] text-slate-500 hover:text-slate-300">✕</button>
+        </div>
+        <div v-if="loading" class="text-slate-400 text-xs px-1 py-2">Detecting…</div>
+        <div v-else-if="error" class="text-amber-400 text-xs px-1 py-2">{{ error }}</div>
+        <div v-else-if="!gpus.length" class="text-amber-400 text-xs px-1 py-2">No GPU detected</div>
+        <label v-for="g in gpus" :key="g.index"
+               class="flex items-start gap-2 px-1 py-1 rounded hover:bg-slate-800 cursor-pointer">
+          <input type="checkbox" class="mt-1 accent-sky-500"
+                 :checked="sel.includes(String(g.index))" @change="toggle(g)">
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center gap-2">
+              <span class="font-mono text-xs text-slate-100">GPU {{ g.index }}</span>
+              <span class="text-[10px] font-medium" :class="g.free ? 'text-emerald-400' : 'text-red-400'">
+                {{ g.free ? 'Free' : 'In use' }}
+              </span>
+            </div>
+            <div class="text-[10px] text-slate-500 font-mono truncate">
+              {{ memText(g) }} · {{ g.utilization_pct }}% · {{ g.name }}
+            </div>
+          </div>
+        </label>
+        <div class="flex gap-1 pt-1 mt-1 border-t border-slate-700">
+          <button @click="pickFree" class="flex-1 bg-emerald-700/80 hover:bg-emerald-600 rounded px-2 py-1 text-[11px]">Pick free GPUs</button>
+          <button @click="clearSel" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-[11px]">Clear</button>
+          <button @click="open = false" class="bg-sky-700 hover:bg-sky-600 rounded px-2 py-1 text-[11px]">OK</button>
+        </div>
+      </div>
+    </div>`,
+};
+
+window.__tapApp = createApp({
+  setup() {
+    const repoPath = ref('');
+    const projects = ref([]);
+    const curProject = ref('');
+    const curProjectCfg = ref(null);
+    const showCreate = ref(false);
+    const newProj = ref({ name: '', idCount: 6 });
+
+    const curVideo = ref('');
+    const role = ref('video');  // URL 路径占位：统一 video（不再区分 train/test）
+    const kind = ref('prompt_points');
+
+    // 标注存储：store[videoKey][kind][frameIdx][id] = [{x,y}...]
+    // 切帧 / 切 prompt-anchor 模式 / 切视频互不影响，内存中的标注始终保留
+    const store = ref({});
+    const savedFrame = ref({});  // videoKey -> { prompt_points: n|null, anchor_points: n|null }，已保存的标注帧号
+    const dirty = ref({});       // `${videoKey}|${kind}` -> true 表示有未保存修改
+    const loadedAnn = ref({});   // `${videoKey}|${kind}` -> true 表示已从文件加载过
+
+    // 修正模式（额外 prompt）：1=正点（目标身上）0=负点（误检区域）
+    const fixLabel = ref(1);
+    // 当前视频已保存修正点的帧号（升序）
+    const corrFrames = ref([]);
+    // 内存里有改动但还没落盘的帧：{ [akey()]: [frameIdx, ...] }
+    // 修正模式常要来回跳帧加多个点，容易忘记逐帧保存，这里记下来供「保存全部」兜底。
+    const unsavedFrames = ref({});
+
+    // AI 推荐锚帧
+    const anchorSuggestShow = ref(false);
+    const anchorSuggestLoading = ref(false);
+    const anchorSuggestError = ref('');
+    const anchorSuggestRows = ref([]);
+    const anchorSuggestMethod = ref('geom');
+
+    function vkey() { return `${curRole.value}/${curVideoName.value}`; }
+    function akey() { return `${vkey()}|${kind.value}`; }
+
+    // 当前帧的标注袋（不存在时按需创建）
+    function curFrameAnn(create = true) {
+      const vk = vkey(), k = kind.value, f = frameIdx.value;
+      if (!store.value[vk]) store.value[vk] = { prompt_points: {}, anchor_points: {}, correct_points: {} };
+      if (!store.value[vk][k]) store.value[vk][k] = {};
+      const bag = store.value[vk][k];
+      if (create && !bag[f]) bag[f] = {};
+      return bag[f] || {};
+    }
+
+    // 当前帧的标注（模板沿用 allPoints 这个名字）
+    const allPoints = computed(() => curFrameAnn(false));
+    // 当前模式已保存的标注帧号（null = 未保存过）
+    const annFrame = computed(() => savedFrame.value[vkey()]?.[kind.value] ?? null);
+    // 修正模式下当前帧已加的点数（正+负，所有 ID 合计）
+    const corrCountThisFrame = computed(() => {
+      const bag = curFrameAnn(false) || {};
+      return Object.values(bag).reduce((s, a) => s + ((a && a.length) || 0), 0);
+    });
+    // 当前视频有多少帧改了但没保存
+    const unsavedCorrCount = computed(
+      () => (unsavedFrames.value[akey()] || []).length);
+
+    // 帧相关 —— 完全解耦：imgUrl 给 <img> 渲染，canvas 单独画点
+    const frameList = ref([]);
+    const frameIdx = ref(0);
+    const frameLoading = ref(false);
+    const frameError = ref('');
+    // 帧加载看门狗：<img> 挂起（pending）时 load/error 都不会触发，需要超时兜底
+    const FRAME_TIMEOUT_MS = 10000;
+    let frameTimer = null;
+    const imgUrl = ref('');         // 当前帧的 URL，给 <img src>
+    const frameFallbackRaw = ref(''); // 修正模式 overlay 失败时回退用的原始帧 URL
+    const imgNaturalW = ref(0);
+    const imgNaturalH = ref(0);
+    const cv = ref(null);
+    const canvasW = ref(614), canvasH = ref(612);
+    const displayW = ref(614), displayH = ref(612);
+
+    const curId = ref(1);
+
+    // ===== 自动发现同类（SAM3 visual prompt）：候选点，采纳前不写入标注 =====
+    const discoverBusy = ref(false);
+    const discoverCands = ref([]);      // [{x, y, score, area, bbox}]
+    const discoverSel = ref([]);        // whether each candidate is accepted (click ring to toggle)
+    const discoverMsg = ref('');
+    const discoverPreview = ref('');
+    const selPt = ref(null);            // point selected on canvas {id, idx}
+    const selectMode = ref(false);      // select mode: only pick points; when off, clicks always add (so IDs can share a location)
+    const discoverSelCount = computed(() => discoverSel.value.filter(Boolean).length);
+    const savedThisFrame = ref(false);
+
+    // ===== 全局 toast =====
+    const toasts = ref([]);
+    let _toastSeq = 0;
+    function notify(msg, type = 'info') {
+      const item = { id: ++_toastSeq, msg: String(msg), type };
+      toasts.value.push(item);
+      setTimeout(() => { toasts.value = toasts.value.filter(t => t.id !== item.id); }, 4200);
+    }
+
+    // ===== 当前帧标注 undo/redo 栈（切帧/切模式/切视频即清空）=====
+    const undoStack = [];
+    const redoStack = [];
+    const _histKey = () => `${akey()}|${frameIdx.value}`;
+    const _bagSnapshot = () => JSON.parse(JSON.stringify(curFrameAnn(false) || {}));
+    function _pushHist() {
+      undoStack.push({ k: _histKey(), snap: _bagSnapshot() });
+      if (undoStack.length > 200) undoStack.shift();
+      redoStack.length = 0;
+    }
+    function _applySnap(entry) {
+      if (!entry || entry.k !== _histKey()) return false;
+      const vk = vkey(), k = kind.value, f = frameIdx.value;
+      store.value[vk] = store.value[vk] || { prompt_points: {}, anchor_points: {}, correct_points: {} };
+      store.value[vk][k] = store.value[vk][k] || {};
+      store.value[vk][k][f] = entry.snap;
+      selPt.value = null;   // indexes may be stale after replacing the snapshot
+      touch(); redraw();
+      return true;
+    }
+    function undoPoints() {
+      const e = undoStack.pop();
+      if (!e) { notify('Nothing to undo'); return; }
+      redoStack.push({ k: _histKey(), snap: _bagSnapshot() });
+      _applySnap(e);
+    }
+    function redoPoints() {
+      const e = redoStack.pop();
+      if (!e) { notify('Nothing to redo'); return; }
+      undoStack.push({ k: _histKey(), snap: _bagSnapshot() });
+      _applySnap(e);
+    }
+
+    // ===== 页签 =====
+    const tabs = [
+      { key: 'annotate', label: 'Annotate' },
+      { key: 'run', label: 'Run' },
+      { key: 'results', label: 'Results' },
+      { key: 'curves', label: 'Curves' },
+      { key: 'settings', label: 'Settings' },
+    ];
+    const tab = ref('annotate');
+
+    // ===== 训练曲线 =====
+    const curveCanvas = ref(null);
+    const curveRuns = ref([]);          // 后端返回的 runs 数组
+    const curveTag = ref('');           // 当前选中的 tag
+    const curveRun = ref('');           // 当前选中的 run 名（''=全部叠加）
+    const curveLogDir = ref('');
+    const curveError = ref('');
+    let curveChart = null;              // Chart.js 实例
+
+    const curveTags = computed(() => {
+      const s = new Set();
+      for (const r of curveRuns.value) {
+        for (const t of Object.keys(r.scalars || {})) s.add(t);
+      }
+      // 把最常用的 tag 排前面：train/loss, val_loss, val_0/avg_loss
+      const arr = Array.from(s).sort();
+      const hot = ['train/loss', 'val_loss', 'train/avg_loss_on_epoch'];
+      arr.sort((a, b) => {
+        const ia = hot.indexOf(a), ib = hot.indexOf(b);
+        if (ia === -1 && ib === -1) return a.localeCompare(b);
+        if (ia === -1) return 1;
+        if (ib === -1) return -1;
+        return ia - ib;
+      });
+      return arr;
+    });
+    const curveRunNames = computed(() => curveRuns.value.map(r => r.run));
+
+    // ===== 运行 =====
+    const status = ref({ stages: [], python: '' });
+    // GPU 列表（nvidia-smi 实时状态：free ? 空闲绿字 : 占用红字）
+    const gpuList = ref([]);
+    const gpuLoading = ref(false);
+    const gpuError = ref('');
+    // 全局 GPU（"运行全部"按钮 + 各阶段卡片未选择时的 fallback）；数组 = 支持多卡
+    const gpuInput = ref(['0']);
+    // 每阶段独立 GPU：空数组 = 用全局 gpuInput
+    const STAGE_KEYS = ['segment','prepare','train','infer','cycle'];
+    const stageGpus = ref(Object.fromEntries(STAGE_KEYS.map(k => [k, []])));
+
+    async function loadGpus() {
+      if (gpuLoading.value) return;
+      gpuLoading.value = true;
+      try {
+        const r = await API('/gpus/status');
+        gpuList.value = r.gpus || [];
+        gpuError.value = r.available ? '' : 'No GPU detected (nvidia-smi unavailable)';
+      } catch (e) {
+        gpuError.value = 'GPU detection failed: ' + (e.message || e);
+      } finally {
+        gpuLoading.value = false;
+      }
+    }
+
+    // 阶段 GPU → "0,1"：阶段自己的选择优先，空则全局，全局也空则兜底 "0"
+    function _gpuStr(stage) {
+      const sel = stageGpus.value[stage] || [];
+      if (sel.length) return sel.join(',');
+      return (gpuInput.value || []).join(',') || '0';
+    }
+    const runVideos = ref([]);          // videos selected for this run; empty = all
+    const clearVideo = ref({});         // clear scope per stage: '' = all videos, else one video
+    const runVideoSummary = computed(() => {
+      const total = allVideoNames.value.length;
+      const n = runVideos.value.length;
+      if (!total || !n || n === total) return `All (${total})`;
+      if (n === 1) return runVideos.value[0];
+      return `${n}/${total} selected`;
+    });
+    function toggleRunVideo(name) {
+      const s = new Set(runVideos.value);
+      s.has(name) ? s.delete(name) : s.add(name);
+      runVideos.value = [...s];
+      refreshStatus();
+    }
+    function selectAllRunVideos() {
+      runVideos.value = allVideoNames.value.slice();
+      refreshStatus();
+    }
+    // 只有「部分选择」才传 --only；全选/清空都表示处理全部视频
+    function onlyPayload() {
+      const total = allVideoNames.value.length;
+      const sel = runVideos.value;
+      if (!sel.length || sel.length >= total) return null;
+      return sel.slice();
+    }
+    // 依据训练卡选中的 GPU 可用显存给出经验 batch_size 建议
+    // 系数：eloftr_full 实测 batch=4 在 48GB 卡跑通（约 12GB/batch）；稀疏/加速版可更大
+    const ELOFTR_GB_PER_BATCH = 12;
+    const batchSuggestion = computed(() => {
+      const sel = (stageGpus.value['train'] && stageGpus.value['train'].length)
+        ? stageGpus.value['train'] : gpuInput.value;
+      const ids = (sel || []).map(String);
+      const cards = gpuList.value.filter(g => ids.includes(String(g.index)));
+      if (!cards.length) return null;
+      // 多卡 DDP 每卡都要装下 batch，取可用显存最小的那张
+      const minAvailMb = Math.min(...cards.map(g => g.memory_total_mb - g.memory_used_mb));
+      const minAvailGb = minAvailMb / 1024;
+      // +1GB 缓冲：补偿 nvidia-smi 的驱动保留（48GB 卡报 49140MB），避免整卡边界少算 1
+      const suggest = Math.max(1, Math.min(8, Math.floor((minAvailMb + 1024) / (ELOFTR_GB_PER_BATCH * 1024))));
+      const current = Number(curProjectCfg.value?.training?.batch_size);
+      return { minAvailGb, suggest, nCards: cards.length, current,
+               over: Number.isFinite(current) && current > suggest };
+    });
+    const activeJob = ref(null);
+    const jobs = ref([]);
+    const jobLogLines = ref([]);
+    // 日志只保留最近 N 行：长任务（尤其分割）会输出海量进度行，
+    // 无上限累积会让字符串与 <pre> DOM 无限膨胀，网页越跑越卡。
+    const JOB_LOG_MAX = 2000;
+    const jobLog = computed(() => jobLogLines.value.join('\n'));
+    const logBox = ref(null);
+    let evtSource = null;
+
+    // ===== 结果 =====
+    const results = ref({ artifacts: null, metrics: null, trajectories: null });
+    const pv = ref({ video: '', id: '', ids: [], allIds: false, frames: [], byFrame: {},
+                     idx: 0, imgUrl: '', error: '', pointsById: [] });
+    const rv = ref({ video: '', trail: 15, fps: 10, busy: false, ok: false, msg: '' });
+    // 分割预览
+    const seg = ref({
+      open: false, video: '', role: 'video', roleIdx: 0,
+      videoList: [], videoRoles: [], idx: 0, n: 0,
+      frameNumbers: [], filenames: [], corrFrames: [],
+      alpha: 0.5, imgUrl: '', loading: false, error: '',
+      playing: false, fps: 2,
+    });
+    const pvPoints = ref([]);
+    const pvCv = ref(null);
+    const pvNatural = ref({ w: 0, h: 0 });
+    const pvDisplay = ref({ w: 0, h: 0 });
+    const pvFrameNames = ref([]);
+    // 循环一致性遮挡：cycle > 阈值 → 空心点
+    const pvHollow = ref(true);
+    const pvCycleThr = ref(8);
+    const pvVideoOptions = computed(() =>
+      (results.value.trajectories?.videos || []).filter(v => v.exists));
+
+    // ===== 设置 =====
+    const newVideo = ref({ role: 'train', frames: '', name: '' });
+    const newVideoError = ref('');
+    const newVidFile = ref({ role: 'train', path: '', name: '', fps: '', workers: '' });
+    const vidFileBusy = ref(false);
+    const vidFileMsg = ref('');
+    const vidFileOk = ref(false);
+    const configSaved = ref(false);
+    const configError = ref('');
+    const paramValues = ref({});
+    const paramFields = [
+      { key: 'dataset_name', label: 'Dataset name (outputs subdirectory)', path: 'dataset.name', type: 'text',
+        hint: 'Sets the outputs/<name> subdirectory; inference and evaluation results are isolated by it' },
+      { key: 'ids', label: 'ID list (comma-separated)', path: 'dataset.ids', type: 'ids',
+        hint: 'Target individual IDs to track, comma-separated, e.g. 1,2,3,4,5,6' },
+      { key: 'repo_root', label: 'Workspace repo root (web.repo_root)', path: 'web.repo_root', type: 'text',
+        hint: 'Bind an external workspace repo; outputs, training logs, and config paths resolve against it. Empty = bundled repo' },
+      { key: 'web_python', label: 'Pipeline interpreter (web.python)', path: 'web.python', type: 'text',
+        hint: 'Absolute path to the Python interpreter used for segmentation/training/inference. Empty = default' },
+      { key: 'sam3_ckpt', label: 'Segment: SAM3 weights', path: 'segmentation.sam3_ckpt', type: 'text',
+        hint: 'SAM3 checkpoint path (.pt); needed only for Segment and Correct' },
+      { key: 'near_iou', label: 'Segment: near_iou', path: 'segmentation.near_iou', type: 'number',
+        hint: 'IoU threshold for negative-point repair near seed frames; null = off; higher is looser' },
+      { key: 'bidir', label: 'Segment: bidirectional propagation', path: 'segmentation.bidir', type: 'checkbox',
+        hint: 'Propagate forward and backward from seed frames; otherwise forward only' },
+      { key: 'swapfix_on_correct', label: 'Rerun ID swap check on correct', path: 'segmentation.swapfix_on_correct', type: 'checkbox',
+        hint: 'Off by default: after correcting, stale masks_swapfix is deleted and prepare uses the corrected masks. When on, fix_id_swaps reruns after every correction' },
+      { key: 'epochs', label: 'Train: epochs', path: 'training.epochs', type: 'number',
+        hint: 'Total EloFTR training epochs (default 400)' },
+      { key: 'batch_size', label: 'Train: batch_size', path: 'training.batch_size', type: 'number',
+        hint: 'Samples per GPU per step; lower it if memory is tight (e.g. 1-2 on a 24 GB card)' },
+      { key: 'prep_workers', label: 'Prepare: worker processes (0 or unset = auto)', path: 'preparation.workers', type: 'number',
+        hint: 'Frame-level worker count for prepare; 0/unset = auto (half the CPU cores, max 8). Affects speed only' },
+      { key: 'model_config', label: 'Train: model_config (full/fast)', path: 'training.model_config',
+        type: 'select', options: [
+          { value: 'eloftr_full', label: 'Full eloftr_full (dense coarse matching)' },
+          { value: 'eloftr_full_sparse', label: 'Fast eloftr_full_sparse (sparse query)' },
+        ],
+        hint: 'Matching mode: the fast variant only evaluates query rows with GT — same results, faster. Backbone is chosen separately below' },
+      { key: 'backbone', label: 'Train: backbone (RepVGG/HRNet)', path: 'training.backbone',
+        type: 'select', options: [
+          { value: 'repvgg', label: 'RepVGG (default, released method)' },
+          { value: 'hrnet', label: 'HRNet-W32 (ImageNet pretrained)' },
+        ],
+        hint: 'Combines orthogonally with the matching mode; each backbone gets its own ckpt/prediction/metrics directory suffix, so existing results are not overwritten' },
+      { key: 'infer_model_config', label: 'Inference: model_config (empty = follow training)', path: 'inference.model_config',
+        type: 'select_empty', options: [
+          { value: '', label: '(Follow training config)' },
+          { value: 'eloftr_full', label: 'Full eloftr_full' },
+          { value: 'eloftr_full_sparse', label: 'Fast eloftr_full_sparse' },
+        ],
+        hint: 'Inference matching mode (backbone always follows training). Empty inherits training.model_config' },
+      { key: 'use_search_radius', label: 'Inference: distance limit', path: 'inference.search_radius_px',
+        type: 'select',
+        cast: (v) => (v === 'auto' ? 'auto' : Number(v)),
+        options: [
+          { value: 'auto', label: 'On (auto: adjacent-frame displacement p99.9 × 2)' },
+          { value: '0', label: 'Off (no limit)' },
+        ],
+        hint: 'Limits the search radius for adjacent-frame matching to reduce jumps and mismatches; auto uses adjacent-frame displacement p99.9×2' },
+      { key: 'ckpt', label: 'Inference: ckpt', path: 'inference.ckpt', type: 'text',
+        hint: 'Inference weights: best = auto-select snapshot-best, or a specific .ckpt path' },
+    ];
+
+    const trainVideoNames = computed(() => {
+      const ds = curProjectCfg.value?.dataset || {};
+      if (Array.isArray(ds.videos) && ds.videos.length) {
+        const t = ds.videos.filter(v => String(v.role || 'train').toLowerCase() === 'train').map(v => v.name);
+        return t.length ? t : ds.videos.map(v => v.name);
+      }
+      const t = (ds.train_videos || []).map(v => v.name);
+      return t.length ? t : videos.value.map(v => v.name);
+    });
+    const videoGroups = computed(() => {
+      const ds = curProjectCfg.value?.dataset || {};
+      if (Array.isArray(ds.videos) && ds.videos.length) {
+        return [{ role: '', label: 'Videos (unified list)', videos: ds.videos }];
+      }
+      const train = ds.train_videos || [];
+      const test = ds.test_videos || [];
+      return [
+        { role: 'train', label: 'Train videos (training set)', videos: train },
+        { role: 'test', label: 'Inference videos (segment + infer only)', videos: test },
+      ];
+    });
+    const allVideoNames = computed(() => videos.value.map(v => v.name));
+
+    function short(p) {
+      if (!p) return '—';
+      const parts = String(p).split('/');
+      return parts.slice(-2).join('/');
+    }
+    function shortPath(p) {
+      if (!p) return '—';
+      const parts = String(p).replace(/\/+$/, '').split('/');
+      return parts.slice(-2).join('/') || p;
+    }
+    function pretty(o) { return JSON.stringify(o, null, 2); }
+    function detailText(d) {
+      if (!d) return '';
+      const s = JSON.stringify(d);
+      return s.length > 180 ? s.slice(0, 180) + '…' : s;
+    }
+    const STAGE_LABELS = { segment: 'Segment (SAM3)', prepare: 'Prepare dataset', train: 'Train (EloFTR)',
+                           infer: 'Inference (keypoint propagation)', correct: 'Correct', all: 'All stages' };
+    function stageLabel(k) { return STAGE_LABELS[k] || (k || ''); }
+    function barWidth(p) { return p && p.total ? Math.max(p.pct, 2) + '%' : '100%'; }
+    function barClass(p) { return p && p.total ? 'bg-sky-500' : 'bg-sky-700 animate-pulse'; }
+    function pctText(p) { return p && p.total ? p.pct.toFixed(1) + '%' : 'Calculating…'; }
+    function progressLabel(p) { return p && p.label ? p.label : 'Scanning outputs…'; }
+    function elapsed(j) {
+      if (!j || !j.started_at) return '—';
+      let s = Math.max(0, Math.floor(Date.now() / 1000 - j.started_at));
+      const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+      s = s % 60;
+      return h ? `${h}h${m}m${s}s` : (m ? `${m}m${s}s` : `${s}s`);
+    }
+    function getPath(obj, path) {
+      return path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
+    }
+    function setPath(obj, path, val) {
+      const ks = path.split('.');
+      let o = obj;
+      ks.slice(0, -1).forEach(k => {
+        if (o[k] == null || typeof o[k] !== 'object') o[k] = {};
+        o = o[k];
+      });
+      o[ks[ks.length - 1]] = val;
+    }
+    function loadParams(raw) {
+      // 老配置迁移：backbone 变体名曾直接写在 model_config 里，拆成「匹配方式 + backbone」
+      const _t = raw.training || (raw.training = {});
+      if (_t.model_config === 'eloftr_hrnet_pretrained') {
+        _t.model_config = 'eloftr_full';
+        if (!_t.backbone) _t.backbone = 'hrnet';
+      } else if (_t.model_config === 'eloftr_optimized') {
+        _t.model_config = 'eloftr_full';   // 已下线的配置，回退原版
+      }
+      const o = {};
+      paramFields.forEach(f => {
+        let v = getPath(raw, f.path);
+        if (f.type === 'ids') v = Array.isArray(v) ? v.join(',') : '';
+        else if (f.type === 'select') {
+          // 兼容旧 yaml：值不在 options 里（例如历史上存了数字 16）就回退第一个 option（默认）
+          const optValues = (f.options || []).map(x => x.value);
+          if (optValues.length && !optValues.includes(v)) {
+            // yaml 里可能存成数字（如 search_radius_px: 0），而 option value 是字符串，
+            // 统一转成字符串再比较，否则会永远回退到第一个选项（表现为"关不掉"）
+            const s = (v === null || v === undefined) ? '' : String(v);
+            v = optValues.includes(s) ? s : optValues[0];
+          }
+        }
+        else if (v === null || v === undefined) v = '';
+        o[f.key] = v;
+      });
+      paramValues.value = o;
+    }
+
+    const ids = computed(() => curProjectCfg.value?.dataset?.ids || []);
+    // 统一视频列表（优先 videos；旧 yaml 只有 train+test 时自动合并）
+    const videos = computed(() => {
+      const ds = curProjectCfg.value?.dataset || {};
+      if (Array.isArray(ds.videos) && ds.videos.length) return ds.videos;
+      return [...(ds.train_videos || []), ...(ds.test_videos || [])];
+    });
+    const curRole = computed(() => role.value || "video");
+    const curVideoName = computed(() => curVideo.value);
+    const curRoleLabel = computed(() => role.value);
+    const videoSelected = computed(() => !!curVideoName.value);
+
+    // 切换帧/模式/视频时清空 undo/redo 历史（依赖的 curRole/curVideoName 已在上方声明）
+    watch([frameIdx, kind, curRole, curVideoName], () => { undoStack.length = 0; redoStack.length = 0; });
+
+    function idColor(id) { return ID_COLORS[(id-1) % ID_COLORS.length]; }
+
+    async function loadProjects() {
+      const r = await API('/projects');
+      projects.value = r.projects;
+    }
+
+    // ===== 主入口：点击左侧项目 =====
+    async function openProject(name) {
+      console.log('▶ openProject', name);
+      curProject.value = name;
+      // 换项目时清掉上一个项目的任务态，否则它的进度条/日志会串到当前项目
+      closeJobStream();
+      activeJob.value = null;
+      jobs.value = [];
+      jobLogLines.value = [];
+      const r = await API('/projects/' + name);
+      curProjectCfg.value = r.raw;
+      // 换项目时清空内存标注缓存（不同项目的视频可能同名）
+      store.value = {};
+      savedFrame.value = {};
+      dirty.value = {};
+      loadedAnn.value = {};
+      corrFrames.value = [];
+      const idsArr = curProjectCfg.value.dataset?.ids || [];
+      if (idsArr.length) curId.value = idsArr[0];
+      loadParams(curProjectCfg.value);
+      runVideos.value = videos.value.map(v => v.name);
+      curVideo.value = videos.value[0]?.name || '';
+      await loadAll();
+      refreshStatus();
+    }
+
+    // ===== 视频下拉变化 =====
+    async function onVideoChange(which) {
+      if (which) role.value = which;
+      console.log('▶ onVideoChange', role.value, curVideoName.value);
+      await loadAll();
+    }
+
+    // ===== 标注文件按需加载：仅该 (视频, 模式) 首次访问时读文件，不覆盖内存修改 =====
+    async function loadAnnotationIfNeeded() {
+      if (!videoSelected.value) return;
+      const vk = vkey(), key = akey();
+      if (!savedFrame.value[vk]) savedFrame.value[vk] = { prompt_points: null, anchor_points: null, correct_points: null };
+      if (loadedAnn.value[key]) return;
+      if (kind.value === 'correct_points') {
+        // 修正点走独立端点，整帧覆盖式载入内存
+        await loadCorrections();
+        loadedAnn.value[key] = true;
+        return;
+      }
+      const r = await API(`/annotate/${curProject.value}/${curRole.value}/${curVideoName.value}/${kind.value}`);
+      if (!store.value[vk]) store.value[vk] = { prompt_points: {}, anchor_points: {}, correct_points: {} };
+      if (!store.value[vk][kind.value]) store.value[vk][kind.value] = {};
+      if (r.exists && r.data) {
+        const f = (kind.value === 'prompt_points' ? r.data.ann_frame_idx : r.data.frame) || 0;
+        const idp = r.data.id_points || {};
+        const tgt = {};
+        ids.value.forEach(id => {
+          tgt[id] = (idp[String(id)] || []).map(p => ({ x: Number(p[0]), y: Number(p[1]) }));
+        });
+        store.value[vk][kind.value][f] = tgt;
+        savedFrame.value[vk][kind.value] = f;
+      } else {
+        savedFrame.value[vk][kind.value] = null;
+      }
+      loadedAnn.value[key] = true;
+      dirty.value[key] = false;
+    }
+
+    // ===== 修正点（额外 prompt）=====
+    // 从后端拉取当前视频的全部修正帧，重建内存 store 与帧号列表
+    async function loadCorrections() {
+      const vk = vkey();
+      const r = await API(`/correct/${curProject.value}/${curVideoName.value}`);
+      if (!store.value[vk]) store.value[vk] = { prompt_points: {}, anchor_points: {}, correct_points: {} };
+      const bag = {};
+      for (const it of (r.corrections || [])) {
+        const f = it.frame_idx;
+        bag[f] = {};
+        const put = (src, label) => {
+          for (const [id, pts] of Object.entries(src || {})) {
+            if (!bag[f][id]) bag[f][id] = [];
+            for (const p of pts) bag[f][id].push({ x: Number(p[0]), y: Number(p[1]), label });
+          }
+        };
+        put(it.id_points, 1);
+        put(it.neg_points, 0);
+      }
+      store.value[vk].correct_points = bag;
+      corrFrames.value = Object.keys(bag).map(Number).sort((a, b) => a - b);
+      dirty.value[`${vk}|correct_points`] = false;
+      // 刚从磁盘读回来的内容就是「已保存」状态，清空未保存帧记录
+      unsavedFrames.value[`${vk}|correct_points`] = [];
+    }
+
+    // 把内存中某一帧的修正点落盘（0 点 => 删除该帧的修正）；返回该帧点数
+    async function _saveCorrectionFrame(vk, f) {
+      const bag = (store.value[vk]?.correct_points || {})[f] || {};
+      const pos = {}, neg = {};
+      let total = 0;
+      Object.entries(bag).forEach(([id, pts]) => {
+        (pts || []).forEach(p => {
+          const dst = (p.label === 0) ? neg : pos;
+          if (!dst[id]) dst[id] = [];
+          dst[id].push([p.x, p.y]);
+          total += 1;
+        });
+      });
+      if (!total) {
+        await API(`/correct/${curProject.value}/${curVideoName.value}/${f}`, { method: 'DELETE' });
+        if (store.value[vk]?.correct_points) delete store.value[vk].correct_points[f];
+        corrFrames.value = corrFrames.value.filter(x => x !== f);
+        return 0;
+      }
+      await API(`/correct/${curProject.value}/${curVideoName.value}`, {
+        method: 'POST',
+        body: JSON.stringify({ frame_idx: f, id_points: pos, neg_points: neg }),
+      });
+      if (!corrFrames.value.includes(f))
+        corrFrames.value = [...corrFrames.value, f].sort((a, b) => a - b);
+      return total;
+    }
+
+    // 一键保存：把所有在内存里改过、或已有点的修正帧统一落盘
+    async function saveAllCorrections(silent = false) {
+      if (!videoSelected.value) return 0;
+      const vk = vkey(), k = `${vk}|correct_points`;
+      const bag = store.value[vk]?.correct_points || {};
+      const frames = Array.from(new Set([
+        ...Object.keys(bag).map(Number),
+        ...(unsavedFrames.value[k] || []),
+      ])).sort((a, b) => a - b);
+      if (!frames.length) {
+        if (!silent) notify('No corrections to save');
+        return 0;
+      }
+      let withPts = 0;
+      try {
+        for (const f of frames) {
+          if (await _saveCorrectionFrame(vk, f)) withPts += 1;
+        }
+      } catch (e) {
+        notify('Batch save failed: ' + (e.message || e), 'error');
+        return 0;
+      }
+      unsavedFrames.value[k] = [];
+      dirty.value[k] = false;
+      savedThisFrame.value = checkSaved();
+      if (!silent)
+        notify(`Saved ${frames.length} corrected frames (${withPts} with points, ${frames.length - withPts} cleared)`, 'ok');
+      return withPts;
+    }
+
+    async function delCorrection(f) {
+      if (!videoSelected.value) return;
+      await API(`/correct/${curProject.value}/${curVideoName.value}/${f}`, { method: 'DELETE' });
+      const vk = vkey(), k = `${vk}|correct_points`;
+      if (store.value[vk]?.correct_points) delete store.value[vk].correct_points[f];
+      corrFrames.value = corrFrames.value.filter(x => x !== f);
+      unsavedFrames.value[k] = (unsavedFrames.value[k] || []).filter(x => x !== f);
+      if (savedFrame.value[vk]) savedFrame.value[vk].correct_points = null;
+      savedThisFrame.value = checkSaved();
+      redraw();
+    }
+
+    // 用修正点重跑分割：以修正帧为锚点双向重跑整段，覆盖 masks
+    async function runCorrect(video) {
+      const v = video || curVideoName.value;
+      if (!v) return;
+      // 先把手上有改动但没保存的帧落盘，避免「加了点忘记保存」导致重跑用的是旧修正
+      if (unsavedCorrCount.value) await saveAllCorrections(true);
+      if (!corrFrames.value.length) { notify('No corrections yet — add positive/negative points on the canvas and save first', 'error'); return; }
+      if (!confirm(`Rerun segmentation for "${v}" using ${corrFrames.value.length} corrected frames?\n(Replays the original masks up to each corrected frame to rebuild the track, applies the positive/negative corrections there, then propagates both ways: frames before are rewritten backward to the start, frames after forward to the end)`)) return;
+      let j;
+      try {
+        j = await API('/jobs', {
+          method: 'POST',
+          body: JSON.stringify({
+            project: curProject.value, stage: 'correct',
+            gpus: _gpuStr('segment'), only: v,
+          }),
+        });
+      } catch (e) {
+        notify('Submit failed: ' + e.message, 'error');
+        return;
+      }
+      activeJob.value = j;
+      connectJob(j.id);
+      switchTab('run');
+      await refreshStatus();
+    }
+
+    // 从分割预览 Modal 跳到标注页的「修正」模式，并定位到当前帧
+    async function fixFromSeg() {
+      if (!seg.value.video) return;
+      const v = seg.value.video;
+      const targetIdx = seg.value.idx;
+      closeSeg();
+      switchTab('annotate');
+      curVideo.value = v;
+      // 先切到修正模式，再加载帧列表；loadAll 末尾会按新模式加载当前帧（mask 叠加图）
+      if (kind.value !== 'correct_points') switchKind('correct_points', false);
+      await loadAll();
+      if (frameList.value.length) goFrame(Math.max(0, Math.min(frameList.value.length - 1, targetIdx)));
+    }
+
+    // ===== 统一切换：帧列表 + 标注 + 当前帧 =====
+    async function loadAll() {
+      frameError.value = '';
+      imgUrl.value = '';
+      if (!videoSelected.value) { console.log('  → no video selected'); return; }
+
+      // 1. 帧列表
+      const r1 = await API(`/annotate/${curProject.value}/${curRole.value}/${curVideoName.value}/list_frames`);
+      frameList.value = r1.frames || [];
+      frameIdx.value = 0;
+      console.log('  → frames:', frameList.value.length);
+
+      // 2. 标注（按需加载，不清空内存）
+      await loadAnnotationIfNeeded();
+      savedThisFrame.value = false;
+
+      // 3. 当前帧 URL
+      await setFrame(0);
+    }
+
+    async function setFrame(idx) {
+      frameError.value = '';
+      // 换帧后旧的自动发现候选就失效了，直接丢掉
+      discoverCands.value = [];
+      discoverSel.value = [];
+      discoverMsg.value = '';
+      discoverPreview.value = '';
+      selPt.value = null;
+      frameIdx.value = idx;
+      if (!frameList.value[idx]) { console.log('  → no frame at idx', idx); return; }
+      // 用 URL + 时间戳破坏缓存，保证拿新帧
+      const fn = frameList.value[idx];
+      frameFallbackRaw.value = `/api/annotate/${curProject.value}/${curRole.value}/${curVideoName.value}/frame?filename=${encodeURIComponent(fn)}&_=${Date.now()}`;
+      // URL 保持稳定，交给服务端 ETag 校验：mask 没变时 304（不重渲染），
+      // correct/segment 改了产物则自动换新图，不会出现「跑完了还是旧图」。
+      imgUrl.value = (kind.value === 'correct_points')
+        ? `/api/results/${curProject.value}/seg_overlay/${encodeURIComponent(curVideoName.value)}/${encodeURIComponent(fn)}?role=${curRole.value}&alpha=0.5`
+        : frameFallbackRaw.value;
+      frameLoading.value = true;
+      console.log('  → setFrame', idx, 'url=', imgUrl.value);
+      // 等待 <img> 加载完成（由 onImgLoad 触发 redraw）
+      // 看门狗：请求挂起（如端口转发断开）时 load/error 都不会触发，超时后给出可重试的错误
+      clearTimeout(frameTimer);
+      frameTimer = setTimeout(() => {
+        if (frameLoading.value) {
+          frameLoading.value = false;
+          frameError.value = 'Frame load timed out (no response in 10 s). The network or port forward may have dropped — refresh the page or retry';
+          console.error('  ✗ frame load timeout:', imgUrl.value);
+        }
+      }, FRAME_TIMEOUT_MS);
+    }
+
+    function onImgLoad(e) {
+      clearTimeout(frameTimer);
+      const img = e.target;
+      imgNaturalW.value = img.naturalWidth;
+      imgNaturalH.value = img.naturalHeight;
+      canvasW.value = img.naturalWidth;
+      canvasH.value = img.naturalHeight;
+      // 计算显示尺寸（按容器最大 900x520 约束）
+      const maxW = 900, maxH = 520;
+      const ratio = Math.min(maxW / img.naturalWidth, maxH / img.naturalHeight, 1);
+      displayW.value = Math.round(img.naturalWidth * ratio);
+      displayH.value = Math.round(img.naturalHeight * ratio);
+      // 重绘 canvas
+      redraw();
+      savedThisFrame.value = checkSaved();
+      frameLoading.value = false;
+      frameError.value = '';
+      console.log('  ✓ onImgLoad', img.naturalWidth, 'x', img.naturalHeight);
+    }
+
+    function onImgError() {
+      clearTimeout(frameTimer);
+      // 修正模式下该帧可能还没产出 mask（overlay 404）→ 回退原始帧再试一次
+      if (kind.value === 'correct_points' && frameFallbackRaw.value && imgUrl.value !== frameFallbackRaw.value) {
+        imgUrl.value = frameFallbackRaw.value;
+        return;
+      }
+      frameLoading.value = false;
+      frameError.value = 'Failed to load frame image — check permissions on the frame directory';
+      console.error('  ✗ onImgError for', imgUrl.value);
+    }
+
+    async function retryFrame() { await setFrame(frameIdx.value); }
+
+    function goFrame(i) {
+      if (!frameList.value.length) return;
+      const target = Math.max(0, Math.min(frameList.value.length - 1, i));
+      setFrame(target);  // 不 await，点完按钮直接返回
+    }
+
+    function toggleAnchorSuggest() {
+      anchorSuggestShow.value = !anchorSuggestShow.value;
+    }
+
+    async function runAnchorSuggest(method) {
+      if (!curVideoName.value) return;
+      anchorSuggestMethod.value = method;
+      anchorSuggestLoading.value = true;
+      anchorSuggestError.value = '';
+      anchorSuggestRows.value = [];
+      try {
+        const r = await API(`/pipeline/${curProject.value}/suggest_anchor`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ video: curVideoName.value, method, top_n: 5 }),
+        });
+        anchorSuggestRows.value = r.recommendations || [];
+      } catch (e) {
+        anchorSuggestError.value = e.message || String(e);
+      } finally {
+        anchorSuggestLoading.value = false;
+      }
+    }
+
+    // ===== Auto-discover =====
+    // Use one animal in this frame as the example and let SAM3 find every same-class
+    // individual here. Candidates only — nothing is written to disk until accepted.
+    async function runDiscover() {
+      if (!curVideoName.value || discoverBusy.value) return;
+      const bag = curFrameAnn(false) || {};
+      let src = null;
+      if ((bag[curId.value] || []).length) src = curId.value;
+      else {
+        const withPts = Object.keys(bag).filter(k => (bag[k] || []).length);
+        if (withPts.length) src = withPts.sort((a, b) => bag[b].length - bag[a].length)[0];
+      }
+      const pts = src ? bag[src].map(p => [p.x, p.y]) : [];
+      discoverBusy.value = true;
+      discoverCands.value = [];
+      discoverSel.value = [];
+      discoverPreview.value = '';
+      discoverMsg.value = 'Searching for same-class instances with SAM3…';
+      try {
+        const r = await API(`/pipeline/${curProject.value}/discover_instances`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            video: curVideoName.value,
+            frame: frameIdx.value,
+            source_id: Number(src || curId.value),
+            points: pts,
+          }),
+        });
+        discoverCands.value = r.instances || [];
+        discoverSel.value = discoverCands.value.map(() => true);
+        discoverPreview.value = r.preview_url ? `${r.preview_url}?_=${Date.now()}` : '';
+        const srcTxt = r.source === 'mask' ? 'segmentation mask'
+                     : (r.source === 'points' ? 'segmented from annotation point' : 'given box');
+        discoverMsg.value = `Found ${r.n_instances} instances (example from: ${srcTxt})`;
+        redraw();
+      } catch (e) {
+        discoverMsg.value = 'Auto-discover failed: ' + (e.message || String(e));
+        notify(discoverMsg.value, 'error');
+      } finally {
+        discoverBusy.value = false;
+      }
+    }
+
+    function clearDiscover() {
+      discoverCands.value = [];
+      discoverSel.value = [];
+      discoverMsg.value = '';
+      discoverPreview.value = '';
+      redraw();
+    }
+
+    // Click a candidate ring on the canvas: toggle whether it is accepted
+    function toggleCand(i) {
+      const next = discoverSel.value.slice();
+      next[i] = !next[i];
+      discoverSel.value = next;
+      redraw();
+    }
+    function setAllCands(v) {
+      discoverSel.value = discoverCands.value.map(() => !!v);
+      redraw();
+    }
+
+    function isSelPt(id, idx) {
+      return !!selPt.value && selPt.value.id === id && selPt.value.idx === idx;
+    }
+    // Click an existing point: select it (click again to deselect); switch current ID
+    function selectPoint(id, idx) {
+      if (isSelPt(id, idx)) selPt.value = null;
+      else { selPt.value = { id, idx }; curId.value = id; }
+      redraw();
+    }
+    function deleteSelectedPoint() {
+      if (!selPt.value) return;
+      const { id, idx } = selPt.value;
+      selPt.value = null;
+      removePointAt(id, idx);
+    }
+    // Nearest point hit test (radius scaled to display so zoomed-out images stay clickable)
+    function hitTestPoint(x, y, radius) {
+      let best = null;
+      ids.value.forEach(id => {
+        (allPoints.value[id] || []).forEach((p, i) => {
+          const d = Math.hypot(p.x - x, p.y - y);
+          if (d <= radius && (!best || d < best.d)) best = { id, idx: i, d };
+        });
+      });
+      return best;
+    }
+
+    // Write candidates into this frame: only accepted ones; add IDs automatically when short
+    async function acceptDiscover() {
+      if (!discoverCands.value.length) return;
+      const bag = curFrameAnn(true);
+      const srcPtIds = Object.keys(bag).filter(k => (bag[k] || []).length);
+      const used = new Set(srcPtIds.map(Number));
+      let free = ids.value.filter(x => !used.has(Number(x)))
+                         .sort((a, b) => (Number(a) || 0) - (Number(b) || 0));
+      // Skip the candidate that is the example animal itself (its box contains all source points)
+      const srcPts = srcPtIds.flatMap(k => bag[k]);
+      const cands = discoverCands.value.filter((c, i) => {
+        if (discoverSel.value[i] === false) return false;
+        if (!srcPts.length || !c.bbox) return true;
+        return !srcPts.every(p => p.x >= c.bbox[0] - 2 && p.x <= c.bbox[2] + 2
+                               && p.y >= c.bbox[1] - 2 && p.y <= c.bbox[3] + 2);
+      });
+      if (!cands.length) {
+        notify('No accepted candidates to write', 'error');
+        return;
+      }
+      // Grow the ID list on demand instead of dropping extra instances
+      if (free.length < cands.length) {
+        const arr = [...ids.value];
+        while (free.length < cands.length) {
+          const nv = _idToStr(_nextAutoId(arr));
+          arr.push(nv);
+          free.push(nv);
+        }
+        try {
+          await _persistIds(arr);
+        } catch (e) {
+          notify('Failed to add IDs automatically: ' + (e.message || String(e)), 'error');
+          return;
+        }
+      }
+      _pushHist();
+      let n = 0;
+      for (const c of cands) {
+        bag[free[n]] = [{ x: Math.round(c.x * 10) / 10, y: Math.round(c.y * 10) / 10 }];
+        n++;
+      }
+      discoverCands.value = [];
+      discoverSel.value = [];
+      discoverPreview.value = '';
+      touch();
+      redraw();
+      // Accept writes straight to disk, no extra save click needed
+      try {
+        await savePoints();
+        discoverMsg.value = `Wrote and saved ${n} candidate points into this frame (ID ${free.slice(0, n).join(', ')})`;
+        notify(discoverMsg.value, 'success');
+      } catch (e) {
+        discoverMsg.value = `Wrote ${n} candidate points (ID ${free.slice(0, n).join(', ')}), but auto-save failed: `
+                          + (e.message || String(e));
+        notify(discoverMsg.value, 'error');
+      }
+    }
+
+    function useAnchorSuggest(frameIdx0Based) {
+      goFrame(frameIdx0Based);
+      anchorSuggestShow.value = false;
+      kind.value = 'anchor_points';  // 跳到锚帧标注模式
+      // 自动保存空帧，让后端创建 anchor 文件（可选；也可以让用户手动保存）
+      setTimeout(() => {
+        if (!savedFrame.value[vkey()] || savedFrame.value[vkey()].anchor_points !== frameIdx0Based) {
+          savePoints();
+        }
+      }, 300);
+    }
+
+    function redraw() {
+      const canvas = cv.value;
+      if (!canvas || !imgNaturalW.value) return;
+      const ctx = canvas.getContext('2d');
+      // 清屏并画点（图片由 <img> 渲染，canvas 只叠加标注点）
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      // 画所有 ID 的点
+      ids.value.forEach(id => {
+        const pts = allPoints.value[id] || [];
+        ctx.fillStyle = idColor(id);
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 2;
+        pts.forEach((p, i) => {
+          const neg = p.label === 0;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, curId.value === id ? 7 : 5, 0, Math.PI * 2);
+          if (neg) {
+            // 负点：红色空心圈 + 斜杠，表示"这里不是目标"
+            ctx.strokeStyle = '#ef4444';
+            ctx.lineWidth = 3;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(p.x - 4, p.y - 4);
+            ctx.lineTo(p.x + 4, p.y + 4);
+            ctx.moveTo(p.x + 4, p.y - 4);
+            ctx.lineTo(p.x - 4, p.y + 4);
+            ctx.stroke();
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 2;
+          } else {
+            ctx.fillStyle = idColor(id);
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 2;
+            ctx.fill();
+            ctx.stroke();
+          }
+          ctx.fillStyle = neg ? '#fca5a5' : '#000';
+          ctx.font = 'bold 11px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText((neg ? '-' : '') + i, p.x, p.y - 10);
+          // Selected point: white dashed ring
+          if (isSelPt(id, i)) {
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 12, 0, Math.PI * 2);
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 2;
+            ctx.setLineDash([4, 3]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+        });
+      });
+
+      // Candidates: cyan = accepted, grey = excluded; click a ring to toggle
+      discoverCands.value.forEach((c, i) => {
+        const on = discoverSel.value[i] !== false;
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, 9, 0, Math.PI * 2);
+        ctx.strokeStyle = on ? '#22d3ee' : '#64748b';
+        ctx.lineWidth = on ? 2.5 : 1.5;
+        ctx.stroke();
+        ctx.fillStyle = on ? 'rgba(34,211,238,0.18)' : 'rgba(100,116,139,0.12)';
+        ctx.fill();
+        ctx.fillStyle = on ? '#22d3ee' : '#94a3b8';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(String(i + 1), c.x, c.y - 14);
+        if (!on) {
+          ctx.beginPath();
+          ctx.moveTo(c.x - 4, c.y - 4); ctx.lineTo(c.x + 4, c.y + 4);
+          ctx.moveTo(c.x + 4, c.y - 4); ctx.lineTo(c.x - 4, c.y + 4);
+          ctx.stroke();
+        }
+      });
+    }
+
+    function checkSaved() {
+      if (!videoSelected.value) return false;
+      if (kind.value === 'correct_points') {
+        return !dirty.value[akey()] && corrFrames.value.includes(frameIdx.value);
+      }
+      // 当前帧即已保存帧、有点、且保存后未再修改
+      if (savedFrame.value[vkey()]?.[kind.value] !== frameIdx.value) return false;
+      if (dirty.value[akey()]) return false;
+      return Object.values(allPoints.value).some(ps => ps && ps.length);
+    }
+
+    function touch() {
+      dirty.value[akey()] = true;
+      const k = akey(), f = frameIdx.value;
+      const arr = unsavedFrames.value[k] || [];
+      if (!arr.includes(f)) unsavedFrames.value[k] = [...arr, f].sort((a, b) => a - b);
+      savedThisFrame.value = false;
+    }
+
+    // ===== canvas 点击：添加点 =====
+    function onCanvasClick(e) {
+      const canvas = cv.value;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      // 物理像素坐标
+      const x = ((e.clientX - rect.left) / rect.width) * canvas.width;
+      const y = ((e.clientY - rect.top) / rect.height) * canvas.height;
+      // screen px → image px, so hit testing uses ~12 screen px
+      const scale = canvas.width / Math.max(rect.width, 1);
+      const hitR = 12 * scale;
+
+      // 1) Click a candidate ring: toggle accept, do not add a point
+      const ci = discoverCands.value.findIndex(c => Math.hypot(c.x - x, c.y - y) <= hitR);
+      if (ci >= 0) { toggleCand(ci); return; }
+
+      // 2) Select mode: clicking a point only selects it; clicking empty space adds nothing
+      if (selectMode.value) {
+        const hit = hitTestPoint(x, y, hitR);
+        if (hit) selectPoint(hit.id, hit.idx); else selPt.value = null;
+        return;
+      }
+
+      const bag = curFrameAnn(true);
+      if (kind.value === 'shared_template_points') {
+        const other = Object.keys(bag).find(k => k !== String(curId.value) && (bag[k] || []).length);
+        if (other) {
+          notify(`Shared template allows only one animal: ID ${other} already has points — switch to that ID or clear it`, 'error');
+          return;
+        }
+      }
+      _pushHist();
+      if (!bag[curId.value]) bag[curId.value] = [];
+      const pt = { x: Math.round(x*10)/10, y: Math.round(y*10)/10 };
+      if (kind.value === 'correct_points') pt.label = fixLabel.value;   // 1=正点 0=负点
+      bag[curId.value].push(pt);
+      selPt.value = { id: curId.value, idx: bag[curId.value].length - 1 };
+      touch();
+      redraw();
+    }
+
+    function onCanvasRightClick() { removeLastOf(curId.value); }
+    function removeLastOf(id) {
+      const bag = curFrameAnn(false);
+      if (!bag[id] || !bag[id].length) return;
+      _pushHist();
+      bag[id].pop();
+      selPt.value = null;
+      touch();
+      redraw();
+    }
+    function removePointAt(id, idx) {
+      const bag = curFrameAnn(false);
+      if (!bag[id]) return;
+      _pushHist();
+      bag[id].splice(idx, 1);
+      selPt.value = null;
+      touch();
+      redraw();
+    }
+    function clearId(id) {
+      const bag = curFrameAnn(false);
+      if (bag[id] && bag[id].length) _pushHist();
+      curFrameAnn(true)[id] = [];
+      selPt.value = null;
+      touch(); redraw();
+    }
+
+    function switchKind(k, reloadImg = true) {
+      if (kind.value === k) return;
+      kind.value = k;
+      // 只按需加载新模式的标注文件，不重载帧列表、不重置当前帧，内存标注全部保留
+      loadAnnotationIfNeeded().then(() => {
+        redraw();
+        savedThisFrame.value = checkSaved();
+        // 底图来源随模式变化（修正模式=mask 叠加图），必须重载当前帧，否则看到的还是旧底图
+        if (reloadImg && frameList.value.length) setFrame(frameIdx.value);
+      });
+    }
+
+    async function applyPromptToAnchor() {
+      if (!videoSelected.value) return;
+      const base = `/annotate/${curProject.value}/${curRole.value}/${curVideoName.value}`;
+      try {
+        const cur = await API(`${base}/anchor_points`);
+        if (cur.exists && cur.data) {
+          const f = (cur.data.frame || 0) + 1;
+          if (!confirm(`Anchor points already exist (frame ${f}) and will be replaced by the current Prompt points. Continue?`)) return;
+        }
+        const r = await API(`${base}/apply_prompt_to_anchor`, { method: 'POST' });
+        const vk = vkey();
+        if (!savedFrame.value[vk]) savedFrame.value[vk] = { prompt_points: null, anchor_points: null, correct_points: null };
+        if (store.value[vk]) store.value[vk].anchor_points = {};
+        savedFrame.value[vk].anchor_points = r.frame;
+        loadedAnn.value[`${vk}|anchor_points`] = false;   // 下次进 anchor 页从文件重读
+        notify(`Applied: ${r.n_ids} IDs / ${r.n_points} points → Anchor (frame ${r.frame + 1})`, 'success');
+      } catch (e) {
+        notify('Apply failed: ' + (e.message || String(e)), 'error');
+      }
+    }
+
+    async function savePoints() {
+      if (!videoSelected.value) return;
+      const bag = curFrameAnn(false);
+
+      // 修正模式：按 label 拆成正/负点，提交到 /correct 端点
+      if (kind.value === 'correct_points') {
+        await _saveCorrectionFrame(vkey(), frameIdx.value);
+        const k = akey();
+        unsavedFrames.value[k] = (unsavedFrames.value[k] || []).filter(x => x !== frameIdx.value);
+        dirty.value[k] = false;
+        savedThisFrame.value = checkSaved();
+        return;
+      }
+
+      const payload = kind.value === 'prompt_points'
+        ? { ann_frame_idx: frameIdx.value, id_points: {} }
+        : { frame: frameIdx.value, id_points: {} };
+      if (kind.value === 'shared_template_points') {
+        // 只提交有点的那一只，后端也强制要求恰好 1 个 ID
+        const owner = ids.value.find(id => (bag[id] || []).length);
+        if (!owner) { notify('Shared template annotation needs points on at least one ID', 'error'); return; }
+        payload.id_points[String(owner)] = bag[owner].map(p => [p.x, p.y]);
+      } else {
+        ids.value.forEach(id => {
+          const pts = bag[id] || [];
+          payload.id_points[String(id)] = pts.map(p => [p.x, p.y]);
+        });
+      }
+      await API(`/annotate/${curProject.value}/${curRole.value}/${curVideoName.value}/${kind.value}`,
+                 { method: 'POST', body: JSON.stringify(payload) });
+      if (!savedFrame.value[vkey()]) savedFrame.value[vkey()] = { prompt_points: null, anchor_points: null };
+      savedFrame.value[vkey()][kind.value] = frameIdx.value;
+      dirty.value[akey()] = false;
+      savedThisFrame.value = true;
+      console.log('  ✓ saved');
+    }
+
+    async function doCreate() {
+      const n = parseInt(newProj.value.idCount) || 0;
+      if (!newProj.value.name || n < 1) return;
+      const ids = Array.from({ length: n }, (_, i) => i + 1);
+      const name = newProj.value.name;
+      await API('/projects', { method: 'POST', body: JSON.stringify({ name, ids }) });
+      showCreate.value = false;
+      newProj.value = { name: '', idCount: 6 };
+      await loadProjects();
+      await openProject(name);   // 建完直接进入项目，否则新项目没有页签可点
+      switchTab('settings');     // 空项目先引导去「设置」加视频
+    }
+
+    // ===== 页签切换 =====
+    let runTabTimer = null;
+    function switchTab(t) {
+      tab.value = t;
+      if (t === 'run') {
+        refreshStatus();
+        loadGpus();
+        if (runTabTimer) clearInterval(runTabTimer);
+        runTabTimer = setInterval(() => { refreshStatus(); loadJobs(); loadGpus(); }, 5000);
+      } else {
+        if (runTabTimer) { clearInterval(runTabTimer); runTabTimer = null; }
+        if (t === 'results') loadResults();
+        else if (t === 'curves') loadCurves();
+        else if (t === 'settings') { loadParams(curProjectCfg.value); configSaved.value = false; }
+        else if (t === 'annotate') nextTick(redraw);
+      }
+    }
+
+    // ===== 运行 =====
+    const sharedTemplate = ref(false);
+    async function setSharedTemplate(v) {
+      try {
+        await API(`/pipeline/${curProject.value}/shared_template`,
+                  { method: 'POST', body: JSON.stringify({ enabled: v }) });
+        sharedTemplate.value = v;
+        notify(v ? 'Shared template on: label one animal only'
+                 : 'Shared template off: every animal must be labeled', 'info');
+        await refreshStatus();
+      } catch (e) {
+        sharedTemplate.value = !v;   // 回滚勾选状态
+        notify('Toggle failed: ' + (e.message || e), 'error');
+      }
+    }
+
+    async function refreshStatus() {
+      if (!curProject.value) return;
+      try {
+        // When only some videos are picked, readiness only considers those videos
+        const pick = onlyPayload();
+        const q = pick ? `?videos=${encodeURIComponent(pick.join(','))}` : '';
+        const r = await API(`/pipeline/${curProject.value}/status${q}`);
+        status.value = r;
+        const inf = (r.stages || []).find(s => s.key === 'infer');
+        if (inf && inf.detail && 'shared_template' in inf.detail) {
+          sharedTemplate.value = !!inf.detail.shared_template;
+        }
+        if (r.active_job && (!activeJob.value || activeJob.value.id !== r.active_job.id)) {
+          activeJob.value = r.active_job;
+          connectJob(r.active_job.id);
+        }
+      } catch (e) { console.error('status failed', e); }
+      loadJobs();
+    }
+
+    async function loadJobs() {
+      try {
+        const r = await API('/jobs');
+        jobs.value = (r.jobs || []).filter(j => j.project === curProject.value).slice(0, 20);
+      } catch (e) { console.error('load jobs failed', e); }
+    }
+
+    async function runAll() {
+      if (!confirm('Run segment → prepare → train → infer in order? Completed stages are skipped.')) return;
+      await runStage('all');
+    }
+
+    function closeJobStream() {
+      if (evtSource) { evtSource.close(); evtSource = null; }
+    }
+
+    function connectJob(id) {
+      if (evtSource) { evtSource.close(); evtSource = null; }
+      jobLogLines.value = [];
+      // 日志批量刷新：jobLog 是整段 join + <pre> 全量重绘，
+      // 来一行刷一次会在大日志量下把主线程占满（表现为页面卡死）。
+      let logPending = [];
+      let logTimer = null;
+      const flushLog = () => {
+        logTimer = null;
+        if (!logPending.length) return;
+        const all = jobLogLines.value.concat(logPending);
+        logPending = [];
+        jobLogLines.value = all.length > JOB_LOG_MAX ? all.slice(-JOB_LOG_MAX) : all;
+        nextTick(() => { if (logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight; });
+      };
+      evtSource = new EventSource(`/api/jobs/${id}/stream`);
+      evtSource.addEventListener('log', e => {
+        const d = JSON.parse(e.data);
+        const arr = d.lines || (d.line != null ? [d.line] : []);
+        if (!arr.length) return;
+        logPending.push(...arr);
+        if (logPending.length > JOB_LOG_MAX) logPending = logPending.slice(-JOB_LOG_MAX);
+        if (!logTimer) logTimer = setTimeout(flushLog, 300);
+      });
+      evtSource.addEventListener('status', e => {
+        const d = JSON.parse(e.data);
+        if (d.project && d.project !== curProject.value) return;  // 只认当前项目的任务
+        activeJob.value = d;
+      });
+      evtSource.addEventListener('done', e => {
+        const finished = JSON.parse(e.data);
+        if (finished.project && finished.project !== curProject.value) return;
+        activeJob.value = finished;
+        if (evtSource) { evtSource.close(); evtSource = null; }
+        const st = (finished.status || '').toLowerCase();
+        const lbl = stageLabel(finished.stage);
+        if (st === 'done') notify(`${lbl} done`, 'ok');
+        else if (st === 'cancelled') notify(`${lbl} cancelled`);
+        else notify(`${lbl} failed${finished.error ? ': ' + finished.error : ''}`, 'error');
+        refreshStatus();
+        if (tab.value === 'results') loadResults();
+      });
+      evtSource.onerror = () => { console.warn('SSE connection lost; the browser will reconnect automatically'); };
+    }
+
+    async function runStage(stage) {
+      try {
+        // 每阶段独立 GPU，未选则 fallback 全局 gpuInput
+        const gpus = _gpuStr(stage);
+        const j = await API('/jobs', {
+          method: 'POST',
+          body: JSON.stringify({
+            project: curProject.value, stage,
+            gpus, only: onlyPayload(),
+          }),
+        });
+        activeJob.value = j;
+        connectJob(j.id);
+        await refreshStatus();
+      } catch (e) {
+        notify('Submit failed: ' + e.message, 'error');
+      }
+    }
+
+    async function cancelJob(id) {
+      try { await API(`/jobs/${id}/cancel`, { method: 'POST' }); }
+      catch (e) { notify('Cancel failed: ' + (e.message || String(e)), 'error'); }
+      await refreshStatus();
+    }
+
+    // Any artifacts yet? `done` is false for partial runs, but clearing should still be allowed
+    function stageHasAny(s) {
+      if (!s || !s.detail) return false;
+      if (s.key === 'segment') return Object.values(s.detail).some(d => (d.masks || 0) > 0);
+      if (s.key === 'infer') return Object.values(s.detail.pred_files || {}).some(n => n > 0);
+      if (s.key === 'cycle') return Object.values(s.detail).some(d => (d.cycle_files || 0) > 0);
+      if (s.key === 'train') return (s.detail.n_ckpts || 0) > 0;
+      if (s.key === 'prepare') return (s.detail.material_pairs || 0) > 0;
+      return !!s.done;
+    }
+
+    async function clearStage(stage, video) {
+      const s = status.value.stages.find(x => x.key === stage) || {};
+      const v = (video || '').trim();
+      const warn = v
+        ? `Only video ${v}'s outputs of this stage are deleted; other videos stay untouched. Its completion marker is cleared only when nothing remains.`
+        : stage === 'train'
+          ? 'Training logs and all checkpoints will be deleted.'
+          : stage === 'segment'
+            ? 'All mask outputs for every video will be deleted; the prepare/train completion markers are cleared too (downstream outputs themselves are kept).'
+            : 'Outputs for this stage will be deleted; downstream completion markers are cleared too.';
+      const scope = v ? `video ${v} (others untouched)` : 'all videos';
+      if (!confirm(`Delete the ${s.label || stage} outputs of ${scope} so it can be rerun?\n\n${warn}\nThis cannot be undone.`)) return;
+      try {
+        const q = new URLSearchParams({ stage });
+        if (v) q.set('video', v);
+        const r = await API(`/pipeline/${curProject.value}/clear?${q.toString()}`, { method: 'POST' });
+        notify(`Deleted ${r.deleted.length} outputs and ${r.cleared_markers.length} markers, freed ${r.freed_mb} MB`, 'success');
+      } catch (e) {
+        notify('Delete failed: ' + (e.message || String(e)), 'error');
+      }
+      await refreshStatus();
+      if (tab.value === 'results') await loadResults();
+    }
+
+    // ===== 结果 =====
+    async function loadResults() {
+      if (!curProject.value) return;
+      try {
+        const [art, met, traj] = await Promise.all([
+          API(`/results/${curProject.value}/artifacts`),
+          API(`/results/${curProject.value}/metrics`),
+          API(`/results/${curProject.value}/trajectories`),
+        ]);
+        results.value = { artifacts: art, metrics: met, trajectories: traj };
+        // 初始化轨迹视频下拉
+        const first = (traj.videos || []).find(v => v.exists);
+        if (first && !rv.value.video) rv.value.video = first.video;
+        await initPredPreview();
+      } catch (e) { console.error('load results failed', e); }
+    }
+
+    async function renderVideo() {
+      if (!rv.value.video || !curProject.value) return;
+      rv.value.busy = true; rv.value.msg = ''; rv.value.ok = false;
+      try {
+        const r = await API(`/results/${curProject.value}/render_video`, {
+          method: 'POST',
+          body: JSON.stringify({
+            video: rv.value.video,
+            trail: rv.value.trail,
+            fps: rv.value.fps,
+          }),
+        });
+        rv.value.ok = true;
+        rv.value.msg = `✓ ${r.n_frames} frames · ${r.size_kb} KB · fps=${r.fps}`;
+      } catch (e) {
+        rv.value.ok = false;
+        rv.value.msg = '✗ ' + (e.message || String(e)).slice(0, 200);
+      } finally {
+        rv.value.busy = false;
+      }
+    }
+
+    // ===== 分割预览 =====
+    function openSegPreview() {
+      // 统一 videos 口径（旧 yaml 的 train_videos/test_videos 已由 videos computed 合并）
+      const list = videos.value.map(v => v.name).filter(Boolean);
+      seg.value = {
+        open: true, video: list[0] || '', role: curRole.value || 'video', roleIdx: 0,
+        videoList: list, videoRoles: list.map(() => 'video'),
+        idx: 0, n: 0, frameNumbers: [], filenames: [],
+        alpha: 0.5, imgUrl: '', loading: false, error: '', corrFrames: [],
+        playing: false, fps: 2,
+      };
+      loadSegFrames();
+    }
+    let segTimer = null;
+    function stopSegPlay() {
+      if (segTimer) { clearTimeout(segTimer); segTimer = null; }
+      seg.value.playing = false;
+    }
+    function closeSeg() { stopSegPlay(); seg.value.open = false; }
+    // 拖动/输入帧号：停播并加载该帧
+    function segSeek() { stopSegPlay(); updateSegImg(); }
+    function toggleSegPlay() {
+      if (seg.value.playing) { stopSegPlay(); return; }
+      if (!seg.value.n) return;
+      seg.value.playing = true;
+      scheduleSegNext();
+    }
+    function scheduleSegNext() {
+      if (!seg.value.playing) return;
+      const delay = Math.round(1000 / (seg.value.fps || 2));
+      segTimer = setTimeout(() => {
+        if (!seg.value.playing) return;
+        const next = seg.value.idx + 1;
+        seg.value.idx = next >= seg.value.n ? 0 : next;   // 播到结尾自动循环
+        updateSegImg();
+      }, delay);
+    }
+    // 等当前帧叠加图渲染完成后再排下一帧，避免慢渲染时请求堆积
+    function onSegImgLoad() {
+      if (seg.value.playing) scheduleSegNext();
+    }
+    async function loadSegFrames() {
+      if (!seg.value.video || !curProject.value) return;
+      seg.value.loading = true; seg.value.error = '';
+      // 找该 video 对应的 role
+      const idx = seg.value.videoList.indexOf(seg.value.video);
+      const role = seg.value.videoRoles[idx] || 'video';
+      seg.value.role = role;
+      try {
+        const [r, c] = await Promise.all([
+          API(`/results/${curProject.value}/seg_frames?video=${encodeURIComponent(seg.value.video)}&role=${role}`),
+          API(`/correct/${curProject.value}/${encodeURIComponent(seg.value.video)}`),
+        ]);
+        seg.value.n = r.n_frames || 0;
+        seg.value.frameNumbers = r.frames || [];
+        seg.value.filenames = r.frame_filenames || [];
+        seg.value.corrFrames = (c.corrections || []).map(it => it.frame_idx);
+        seg.value.idx = 0;
+        await updateSegImg();
+      } catch (e) {
+        seg.value.error = (e.message || String(e)).slice(0, 200);
+      } finally {
+        seg.value.loading = false;
+      }
+    }
+    async function updateSegImg() {
+      const fn = seg.value.filenames[seg.value.idx];
+      if (!fn) { seg.value.imgUrl = ''; return; }
+      seg.value.loading = true; seg.value.error = ''; seg.value.imgUrl = '';
+      try {
+        // 只读预览走缩略图端点（1280 宽），标注视图必须继续用 seg_overlay 原尺寸，
+        // 否则点击坐标会按缩略图宽度换算，修正点整体偏移。
+        const url = `/api/results/${curProject.value}/seg_thumb/${encodeURIComponent(seg.value.video)}/${encodeURIComponent(fn)}?role=${seg.value.role}&alpha=${seg.value.alpha}&w=1280`;
+        seg.value.imgUrl = url;
+      } catch (e) {
+        seg.value.error = (e.message || String(e)).slice(0, 200);
+      } finally {
+        seg.value.loading = false;
+      }
+    }
+    function onSegVideoChange() { stopSegPlay(); loadSegFrames(); }
+    function prevSeg() {
+      stopSegPlay();
+      if (seg.value.idx > 0) { seg.value.idx -= 1; updateSegImg(); }
+    }
+    function nextSeg() {
+      stopSegPlay();
+      if (seg.value.idx < seg.value.n - 1) { seg.value.idx += 1; updateSegImg(); }
+    }
+    function _segKey(e) {
+      if (!seg.value.open) return;
+      if (e.key === 'Escape') closeSeg();
+      else if (e.key === ' ' && !e.shiftKey) { e.preventDefault(); nextSeg(); }
+      else if (e.key === ' ' && e.shiftKey) { e.preventDefault(); prevSeg(); }
+    }
+    onMounted(() => document.addEventListener('keydown', _segKey));
+    onUnmounted(() => document.removeEventListener('keydown', _segKey));
+
+    // ===== 训练曲线 =====
+    const CURVE_COLORS = ['#38bdf8', '#f472b6', '#fbbf24', '#34d399', '#a78bfa', '#f87171', '#22d3ee', '#fb923c'];
+    async function loadCurves(force) {
+      if (!curProject.value) return;
+      curveError.value = '';
+      try {
+        const r = await API(`/pipeline/${curProject.value}/train_curve`);
+        curveLogDir.value = r.log_dir || '';
+        if (r.error) { curveError.value = r.error; curveRuns.value = []; return; }
+        curveRuns.value = r.runs || [];
+        // 默认选中第一个常用 tag
+        if ((!curveTag.value || !curveTags.value.includes(curveTag.value)) && curveTags.value.length) {
+          curveTag.value = curveTags.value[0];
+        }
+        await nextTick();
+        renderChart();
+      } catch (e) {
+        curveError.value = e.message || String(e);
+        curveRuns.value = [];
+      }
+    }
+
+    function renderChart() {
+      const cv = curveCanvas.value;
+      if (!cv) return;
+      const tag = curveTag.value;
+      if (!tag) { if (curveChart) { curveChart.destroy(); curveChart = null; } return; }
+      const runs = curveRun.value
+        ? curveRuns.value.filter(r => r.run === curveRun.value)
+        : curveRuns.value;
+      const datasets = [];
+      runs.forEach((r, i) => {
+        const pts = (r.scalars || {})[tag];
+        if (!pts || !pts.length) return;
+        datasets.push({
+          label: r.run,
+          data: pts.map(p => ({ x: p.step, y: p.value })),
+          borderColor: CURVE_COLORS[i % CURVE_COLORS.length],
+          backgroundColor: CURVE_COLORS[i % CURVE_COLORS.length] + '33',
+          borderWidth: 1.5,
+          pointRadius: 0,
+          tension: 0.15,
+        });
+      });
+      if (curveChart) { curveChart.destroy(); curveChart = null; }
+      if (!datasets.length) return;
+      curveChart = new Chart(cv.getContext('2d'), {
+        type: 'line',
+        data: { datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          interaction: { mode: 'nearest', intersect: false },
+          plugins: {
+            legend: { labels: { color: '#cbd5e1', font: { size: 11 } } },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y.toFixed(5)} @ step ${ctx.parsed.x}`,
+              },
+            },
+          },
+          scales: {
+            x: {
+              type: 'linear',
+              title: { display: true, text: 'step', color: '#94a3b8' },
+              ticks: { color: '#94a3b8' },
+              grid: { color: '#1e293b' },
+            },
+            y: {
+              title: { display: true, text: tag, color: '#94a3b8' },
+              ticks: { color: '#94a3b8' },
+              grid: { color: '#1e293b' },
+            },
+          },
+        },
+      });
+    }
+
+    // ── 预测预览：帧图 + pred txt 叠加 ──
+    async function initPredPreview() {
+      const opts = pvVideoOptions.value;
+      if (!opts.length) {
+        pv.value = { video: '', id: '', ids: [], allIds: false, frames: [], byFrame: {},
+                     idx: 0, imgUrl: '', error: '', pointsById: [] };
+        return;
+      }
+      if (!opts.some(v => v.video === pv.value.video)) {
+        pv.value.video = opts[0].video;
+        pv.value.id = '';
+        pv.value.ids = [];
+        pv.value.frames = [];
+        await loadPredVideos();
+      }
+    }
+
+    async function loadPredVideos() {
+      pv.value.error = '';
+      pv.value.imgUrl = '';
+      pv.value.frames = [];
+      pv.value.ids = [];
+      pvPoints.value = [];
+      pvFrameNames.value = [];
+      const v = pv.value.video;
+      if (!v) return;
+      const traj = (results.value.trajectories?.videos || []).find(x => x.video === v);
+      pv.value.ids = (traj?.ids || []).slice();
+      pv.value.id = pv.value.ids[0] || '';
+      try {
+        const r = await API(`/annotate/${curProject.value}/test/${v}/list_frames`);
+        pvFrameNames.value = r.frames || [];
+      } catch (e) { pv.value.error = 'Failed to load frame list: ' + e.message; }
+      await loadPredFrames();
+    }
+
+    async function loadPredFrames() {
+      pv.value.frames = [];
+      pv.value.byFrame = {};
+      pv.value.error = '';
+      pvPoints.value = [];
+      pv.value.pointsById = [];
+      pv.value.imgUrl = '';
+      if (!pv.value.video) return;
+      if (!pv.value.allIds && !pv.value.id) return;
+      // 全部 ID 模式：id 传空，后端返回该项目下所有 ID 的预测文件
+      const idParam = pv.value.allIds ? '' : pv.value.id;
+      try {
+        const r = await API(`/results/${curProject.value}/pred_list?video=${encodeURIComponent(pv.value.video)}&id=${encodeURIComponent(idParam)}`);
+        const byFrame = {};
+        for (const e of (r.frames || [])) (byFrame[e.index] ||= []).push(e);
+        pv.value.byFrame = byFrame;
+        pv.value.frames = Object.keys(byFrame).map(Number).sort((a, b) => a - b)
+          .map(i => ({ index: i }));
+      } catch (e) { pv.value.error = 'Failed to load prediction list: ' + e.message; return; }
+      if (!pv.value.frames.length) {
+        pv.value.error = pv.value.allIds ? 'No prediction files for this project' : 'No prediction files for this ID';
+        return;
+      }
+      pv.value.idx = 0;
+      await loadPredFrame();
+    }
+
+    async function loadPredFrame() {
+      const e = pv.value.frames[pv.value.idx];
+      if (!e) return;
+      pv.value.error = '';
+      // 预测帧号是 0 起逻辑帧号（与 mask/GT 一致），而帧文件常从 00001.png 起，
+      // 所以按【排序位置】取图；数字相等匹配只作为兜底。
+      const fname = pvFrameNames.value[e.index]
+        || pvFrameNames.value.find(n => parseInt(n.replace(/\.[^.]+$/, ''), 10) === e.index);
+      if (!fname) {
+        pv.value.error = `No image file found for frame ${e.index}`;
+        pvPoints.value = [];
+        pv.value.pointsById = [];
+        return;
+      }
+      pv.value.imgUrl = `/api/annotate/${curProject.value}/test/${pv.value.video}/frame`
+        + `?filename=${encodeURIComponent(fname)}&_=${Date.now()}`;
+      // 该帧下所有 ID 的预测文件（单 ID 模式时只有一条）
+      const entries = pv.value.byFrame[e.index] || [];
+      try {
+        const thr = Number(pvCycleThr.value) || 0;
+        const groups = await Promise.all(entries.map(async en => {
+          const cycleName = en.file.replace(/_pred\.txt$/, '_cycle.txt');
+          const [txt, cycTxt] = await Promise.all([
+            fetch(`/api/results/${curProject.value}/preview/${pv.value.video}/${en.dir_id}/${en.file}`)
+              .then(r => r.ok ? r.text() : Promise.reject(new Error(r.status + ' ' + r.statusText))),
+            fetch(`/api/results/${curProject.value}/preview_cycle/${pv.value.video}/${en.dir_id}/${cycleName}`)
+              .then(r => r.ok ? r.text() : '').catch(() => ''),
+          ]);
+          const cyc = cycTxt
+            ? cycTxt.trim().split('\n').map(s => { const v = parseFloat(s); return Number.isFinite(v) ? v : NaN; })
+            : [];
+          // 保留原始行号 k，才能把 cycle 行与 pred 行对齐（nan 行不画但仍占位）
+          const points = [];
+          txt.trim().split('\n').forEach((line, k) => {
+            const [x, y] = line.trim().split(/\s+/).map(Number);
+            if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+            const c = cyc.length > k ? cyc[k] : NaN;
+            points.push({ x, y, occl: pvHollow.value && Number.isFinite(c) && c > thr });
+          });
+          return { id: String(en.id), points };
+        }));
+        pv.value.pointsById = groups;
+        pvPoints.value = groups.length ? groups[0].points : [];
+      } catch (err) { pv.value.error = 'Failed to load predicted points: ' + err.message; return; }
+      nextTick(drawPv);
+    }
+
+    function onPvImgLoad(e) {
+      const img = e.target;
+      pvNatural.value = { w: img.naturalWidth, h: img.naturalHeight };
+      pvDisplay.value = { w: img.clientWidth, h: img.clientHeight };
+      nextTick(drawPv);
+    }
+
+    function drawPv() {
+      const c = pvCv.value;
+      if (!c) return;
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, c.width, c.height);
+      const colors = ['#f87171', '#4ade80', '#60a5fa', '#fbbf24', '#c084fc', '#22d3ee', '#f472b6', '#a3e635'];
+      // 全部 ID：按 ID 上色，标签写 ID，便于区分每条鱼/虫的所有关键点
+      if (pv.value.allIds) {
+        (pv.value.pointsById || []).forEach(g => {
+          const ci = (parseInt(g.id, 10) || 1) - 1;
+          const color = colors[((ci % colors.length) + colors.length) % colors.length];
+          g.points.forEach(p => {
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+            ctx.lineWidth = p.occl ? 2 : 1.5;
+            ctx.strokeStyle = p.occl ? color : '#fff';
+            if (!p.occl) { ctx.fillStyle = color; ctx.fill(); }
+            ctx.stroke();
+          });
+          if (g.points.length) {
+            const p0 = g.points[0];
+            ctx.font = 'bold 12px monospace';
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+            ctx.strokeText(g.id, p0.x + 7, p0.y - 7);
+            ctx.fillStyle = color;
+            ctx.fillText(g.id, p0.x + 7, p0.y - 7);
+          }
+        });
+        return;
+      }
+      pvPoints.value.forEach((p, i) => {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+        if (p.occl) {
+          // 遮挡：空心
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = colors[i % colors.length];
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = colors[i % colors.length];
+          ctx.fill();
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = '#fff';
+          ctx.stroke();
+        }
+        ctx.font = '12px monospace';
+        ctx.fillStyle = '#fff';
+        ctx.fillText(String(i), p.x + 7, p.y - 7);
+      });
+    }
+
+    function downloadZip(stage) {
+      window.open(`/api/results/${curProject.value}/download_zip?stage=${stage}`, '_blank');
+    }
+
+    // ===== 设置 =====
+    async function reloadProjectConfig() {
+      const r = await API('/projects/' + curProject.value);
+      curProjectCfg.value = r.raw;
+      loadParams(r.raw);
+    }
+
+    async function addVideo() {
+      newVideoError.value = '';
+      const frames = newVideo.value.frames.trim();
+      if (!frames) { newVideoError.value = 'Enter a frame directory'; return; }
+      try {
+        await API(`/projects/${curProject.value}/videos`, {
+          method: 'POST',
+          body: JSON.stringify({
+            source_frames: frames,
+            role: newVideo.value.role,
+            video_name: newVideo.value.name.trim() || null,
+          }),
+        });
+        newVideo.value = { role: newVideo.value.role, frames: '', name: '' };
+        await reloadProjectConfig();
+        await refreshStatus();
+      } catch (e) { newVideoError.value = e.message; }
+    }
+
+    async function importVidFile() {
+      vidFileMsg.value = ''; vidFileOk.value = false;
+      const p = newVidFile.value.path.trim();
+      if (!p) { vidFileMsg.value = 'Enter a video file path'; return; }
+      vidFileBusy.value = true;
+      try {
+        const r = await API(`/projects/${curProject.value}/videos/import_file`, {
+          method: 'POST',
+          body: JSON.stringify({
+            video_path: p,
+            role: newVidFile.value.role,
+            video_name: newVidFile.value.name.trim() || null,
+            fps: newVidFile.value.fps.trim() || null,
+            workers: Number(newVidFile.value.workers) || null,
+          }),
+        });
+        vidFileOk.value = true;
+        vidFileMsg.value = `Imported ${r.video.name} (${r.n_frames} frames)`;
+        newVidFile.value = { role: newVidFile.value.role, path: '', name: '', fps: '', workers: '' };
+        await reloadProjectConfig();
+        await refreshStatus();
+      } catch (e) { vidFileMsg.value = e.message; }
+      finally { vidFileBusy.value = false; }
+    }
+
+    async function removeVideo(role, name) {
+      if (!confirm(`Delete ${role}/${name}? (Frames and annotation files on disk are kept)`)) return;
+      try {
+        await API(`/projects/${curProject.value}/videos/${role}/${encodeURIComponent(name)}`, { method: 'DELETE' });
+        await reloadProjectConfig();
+        if (curVideo.value === name) curVideo.value = videos.value[0]?.name || '';
+        await refreshStatus();
+      } catch (e) { notify('Delete failed: ' + e.message, 'error'); }
+    }
+
+    async function saveConfig() {
+      configSaved.value = false; configError.value = '';
+      try {
+        const raw = JSON.parse(JSON.stringify(curProjectCfg.value || {}));
+        paramFields.forEach(f => {
+          const v = paramValues.value[f.key];
+          if (f.type === 'number') {
+            const n = Number(v);
+            setPath(raw, f.path, Number.isNaN(n) ? null : n);
+          } else if (f.type === 'checkbox') {
+            setPath(raw, f.path, !!v);
+          } else if (f.type === 'ids') {
+            const arr = String(v || '').split(/[,\s]+/).map(x => x.trim())
+              .filter(Boolean).map(x => Number(x)).filter(n => Number.isFinite(n));
+            setPath(raw, f.path, arr);
+          } else if (f.type === 'select_empty') {
+            // 带“空=继承”语义的下拉：空串落盘为 null
+            const s = String(v ?? '').trim();
+            setPath(raw, f.path, s || null);
+          } else if (f.type === 'select') {
+            // 下拉：有 cast 用 cast 转（例 auto→string / 0→number），否则原样字符串
+            const s = String(v ?? '').trim();
+            setPath(raw, f.path, f.cast ? f.cast(s) : s);
+          } else {
+            const s = String(v ?? '').trim();
+            // web.* 的空串表示"未设置"，落盘为 null 以便回退默认
+            setPath(raw, f.path, (!s && f.path.startsWith('web.')) ? null : s);
+          }
+        });
+        await API(`/projects/${curProject.value}/config`, { method: 'PUT', body: JSON.stringify(raw) });
+        curProjectCfg.value = raw;
+        loadParams(raw);
+        configSaved.value = true;
+        await refreshStatus();
+      } catch (e) { configError.value = e.message; }
+    }
+
+    // ===== ID 动态管理 =====
+    async function _persistIds(newIdsArr) {
+      // 深拷贝整份 cfg，覆盖 dataset.ids，PUT 写回
+      const raw = JSON.parse(JSON.stringify(curProjectCfg.value || {}));
+      (raw.dataset = raw.dataset || {}).ids = newIdsArr;
+      await API(`/projects/${curProject.value}/config`, { method: 'PUT', body: JSON.stringify(raw) });
+      curProjectCfg.value = raw;   // ids is a computed — it recomputes from cfg
+    }
+    function _idToStr(v) {
+      // 保持和原有 ids 数组一致的类型：全数字→number，有非数字→string
+      if (typeof v === 'number') return v;
+      const n = Number(v);
+      return Number.isFinite(n) && String(n) === String(v) ? n : String(v);
+    }
+    function _nextAutoId(arr) {
+      // 优先找最大数字 ID + 1；全非数字就 new1/new2...
+      const nums = arr.map(x => Number(x)).filter(n => Number.isFinite(n));
+      if (nums.length) return Math.max(...nums) + 1;
+      let k = 1; while (arr.includes(`new${k}`)) k++;
+      return `new${k}`;
+    }
+    async function addNewId() {
+      if (!curProject.value || !curProjectCfg.value) return;
+      const old = ids.value || [];
+      const suggested = _nextAutoId(old);
+      // 不 prompt 了：直接用建议值（最大数字+1），用户要改名可以立刻用重命名
+      const val = _idToStr(suggested);
+      if (old.includes(val)) { notify(`ID ${val} already exists`, 'error'); return; }
+      const next = [...old, val];
+      try {
+        await _persistIds(next);
+        curId.value = val; redraw();
+      } catch (e) { notify('Failed to add ID: ' + (e.message || String(e)), 'error'); }
+    }
+    async function renameId() {
+      if (!curProject.value || !curProjectCfg.value || !curId.value) return;
+      const oldVal = curId.value;
+      const userIn = prompt(`Rename ID ${oldVal} to:`, String(oldVal));
+      if (userIn === null) return;
+      const newVal = _idToStr(userIn.trim());
+      if (newVal === '' || newVal === null) return;
+      if (ids.value.includes(newVal) && newVal !== oldVal) { notify(`ID ${newVal} already exists`, 'error'); return; }
+      if (newVal === oldVal) return;
+      try {
+        const next = ids.value.map(x => x === oldVal ? newVal : x);
+        await _persistIds(next);
+        // 顺手修改 annotations 里引用这个 ID 的 key，避免已做的标注丢失
+        for (const role of ['train', 'test']) {
+          for (const v of (curProjectCfg.value.dataset?.[`${role}_videos`] || [])) {
+            for (const kind of ['prompt_points', 'anchor_points']) {
+              if (!v[kind]) continue;
+              try {
+                const ann = await API(`/annotate/${curProject.value}/${role}/${v.name}/${kind}`);
+                if (!ann || !ann.exists || !ann.data?.id_points) continue;
+                const ip = ann.data.id_points;
+                if (!(oldVal in ip) && !(String(oldVal) in ip)) continue;
+                const kOld = (oldVal in ip) ? oldVal : String(oldVal);
+                const kNew = (newVal in ip) ? newVal : String(newVal);
+                const temp = ip[kOld]; delete ip[kOld]; ip[kNew] = temp;
+                await fetch(`/api/annotate/${curProject.value}/${role}/${v.name}/${kind}`, {
+                  method: 'POST', headers: {'Content-Type':'application/json'},
+                  body: JSON.stringify({ ...ann.data, id_points: ip }),
+                });
+              } catch {}
+            }
+          }
+        }
+        curId.value = newVal; redraw();
+      } catch (e) { notify('Rename failed: ' + (e.message || String(e)), 'error'); }
+    }
+
+    // List every video in the project (supports both unified videos and legacy train+test)
+    function _videoEntries() {
+      const ds = curProjectCfg.value?.dataset || {};
+      const out = [];
+      if (Array.isArray(ds.videos)) ds.videos.forEach(v => out.push({ role: v.role || 'video', name: v.name }));
+      (ds.train_videos || []).forEach(v => out.push({ role: 'train', name: v.name }));
+      (ds.test_videos || []).forEach(v => out.push({ role: 'test', name: v.name }));
+      return out;
+    }
+
+    // Delete an ID and renumber the remaining numeric IDs to 1..N (annotation files rewritten)
+    async function removeId(id) {
+      if (!curProject.value || !curProjectCfg.value || !id) return;
+      if ((ids.value || []).length <= 1) { notify('Keep at least one ID', 'error'); return; }
+      if (!confirm(`Delete ID ${id}?\n\nIts points in prompt / anchor / shared-template / correction files are removed too, and the remaining IDs are renumbered.`)) return;
+      const next = ids.value.filter(x => String(x) !== String(id)).map(String);
+      // Renumber remaining numeric IDs as 1..N, remember old -> new
+      const remap = new Map();
+      next.filter(s => Number.isFinite(Number(s)))
+          .sort((a, b) => Number(a) - Number(b))
+          .forEach((s, i) => { if (s !== String(i + 1)) remap.set(s, String(i + 1)); });
+      const renumbered = next.map(s => _idToStr(remap.get(s) || s));
+      try {
+        await _persistIds(renumbered);
+      } catch (e) {
+        notify('Failed to delete ID: ' + (e.message || String(e)), 'error');
+        return;
+      }
+      const mapIds = ip => {
+        const out = {};
+        Object.entries(ip || {}).forEach(([k, pts]) => {
+          const sk = String(k);
+          if (sk === String(id)) return;
+          const nk = remap.get(sk) || sk;
+          out[nk] = (out[nk] || []).concat(pts || []);
+        });
+        return out;
+      };
+      for (const v of _videoEntries()) {
+        for (const k of ['prompt_points', 'anchor_points', 'shared_template_points']) {
+          try {
+            const ann = await API(`/annotate/${curProject.value}/${v.role}/${v.name}/${k}`);
+            if (!ann?.exists || !ann.data?.id_points) continue;
+            await API(`/annotate/${curProject.value}/${v.role}/${v.name}/${k}`,
+                      { method: 'POST', body: JSON.stringify({ ...ann.data, id_points: mapIds(ann.data.id_points) }) });
+          } catch {}
+        }
+        // Corrections use their own API: rewrite per frame, drop the frame when empty
+        try {
+          const cr = await API(`/correct/${curProject.value}/${v.name}`);
+          for (const c of (cr.corrections || [])) {
+            const pos = mapIds(c.id_points);
+            const neg = mapIds(c.neg_points);
+            if (!Object.keys(pos).length && !Object.keys(neg).length) {
+              await API(`/correct/${curProject.value}/${v.name}/${c.frame_idx}`, { method: 'DELETE' });
+            } else {
+              await API(`/correct/${curProject.value}/${v.name}`,
+                        { method: 'POST', body: JSON.stringify({ frame_idx: c.frame_idx, id_points: pos, neg_points: neg }) });
+            }
+          }
+        } catch {}
+      }
+      // Same removal + renumbering for in-memory annotations (keep unsaved edits)
+      Object.keys(store.value).forEach(vk => {
+        Object.values(store.value[vk] || {}).forEach(byFrame => {
+          if (!byFrame || typeof byFrame !== 'object') return;
+          delete byFrame[id];
+          delete byFrame[String(id)];
+          if (!remap.size) return;
+          const copy = {};
+          Object.entries(byFrame).forEach(([k, pts]) => {
+            const nk = remap.get(String(k)) || String(k);
+            copy[nk] = (copy[nk] || []).concat(pts || []);
+          });
+          Object.keys(byFrame).forEach(k => delete byFrame[k]);
+          Object.assign(byFrame, copy);
+        });
+      });
+      selPt.value = null;
+      curId.value = renumbered[0];
+      touch(); redraw();
+      notify(remap.size
+        ? `Deleted ID ${id}; remaining IDs renumbered to ${renumbered.join(', ')}`
+        : `Deleted ID ${id}`, 'success');
+    }
+
+    // ===== watch：只监听帧索引变化，不触发 loadAll（避免竞争）=====
+    watch(frameIdx, (newIdx, oldIdx) => {
+      if (newIdx === oldIdx) return;
+      if (!videoSelected.value || !frameList.value[newIdx]) return;
+      setFrame(newIdx);
+    });
+
+    watch(() => pv.value.idx, (n, o) => {
+      if (n !== o && pv.value.frames.length) loadPredFrame();
+    });
+
+    // ===== 键盘 =====
+    function onKey(e) {
+      if (tab.value !== 'annotate') return;
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+      const k = e.key;
+      if (k === 'ArrowLeft') { goFrame(frameIdx.value - 1); e.preventDefault(); }
+      else if (k === 'ArrowRight') { goFrame(frameIdx.value + 1); e.preventDefault(); }
+      else if (k === 'Delete' || k === 'Backspace') { if (selPt.value) { deleteSelectedPoint(); e.preventDefault(); } }
+      else if (/^[1-9]$/.test(k)) { const n = parseInt(k); if (ids.value.includes(n)) curId.value = n; selPt.value = null; redraw(); }
+      else if ((e.ctrlKey||e.metaKey) && k.toLowerCase() === 's') { savePoints(); e.preventDefault(); }
+      else if ((e.ctrlKey||e.metaKey) && k.toLowerCase() === 'z') { if (e.shiftKey) redoPoints(); else undoPoints(); e.preventDefault(); }
+      else if ((e.ctrlKey||e.metaKey) && k.toLowerCase() === 'y') { redoPoints(); e.preventDefault(); }
+    }
+
+    onMounted(async () => {
+      window.addEventListener('keydown', onKey);
+      const h = await API('/health');
+      repoPath.value = h.repo;
+      await loadProjects();
+      loadGpus();
+      console.log('▶ mounted, projects:', projects.value.length);
+    });
+    onUnmounted(() => {
+      window.removeEventListener('keydown', onKey);
+      if (evtSource) { evtSource.close(); evtSource = null; }
+      if (runTabTimer) { clearInterval(runTabTimer); runTabTimer = null; }
+    });
+
+    return {
+      toasts, notify,
+      repoPath, projects, curProject, curProjectCfg, showCreate, newProj,
+      curVideo, role, kind, annFrame, fixLabel, corrFrames, corrCountThisFrame,
+      loadCorrections, delCorrection, runCorrect, fixFromSeg,
+      tabs, tab, status, gpuInput, stageGpus, gpuList, gpuLoading, gpuError, loadGpus, batchSuggestion,
+      sharedTemplate, setSharedTemplate,
+      runVideos, runVideoSummary, trainVideoNames, toggleRunVideo, selectAllRunVideos,
+      activeJob, jobs, jobLog, logBox,
+      stageLabel, barWidth, barClass, pctText, progressLabel, elapsed,
+      results, newVideo, newVideoError, configSaved, configError,
+      newVidFile, vidFileBusy, vidFileMsg, vidFileOk, importVidFile,
+      pv, pvPoints, pvCv, pvNatural, pvDisplay, pvVideoOptions, pvHollow, pvCycleThr,
+      rv, renderVideo,
+      seg, openSegPreview, closeSeg, onSegVideoChange, updateSegImg, prevSeg, nextSeg,
+      toggleSegPlay, onSegImgLoad, segSeek,
+      paramValues, paramFields, videoGroups, allVideoNames,
+      short, shortPath, pretty, detailText,
+      switchTab, refreshStatus, loadJobs, runAll, runStage, cancelJob, clearStage, connectJob,
+      clearVideo, stageHasAny,
+      loadResults, loadPredVideos, loadPredFrames, onPvImgLoad, drawPv, downloadZip,
+      addVideo, removeVideo, saveConfig, addNewId, renameId, removeId,
+      frameList, frameIdx, frameLoading, frameError, imgUrl,
+      imgNaturalW, imgNaturalH, cv, canvasW, canvasH, displayW, displayH,
+      allPoints, curId, savedThisFrame, selectMode,
+      ids, videos,
+      curRole, curVideoName, curRoleLabel, videoSelected,
+      idColor, openProject, onVideoChange, onCanvasClick, onCanvasRightClick,
+      removeLastOf, removePointAt, clearId, switchKind, savePoints, applyPromptToAnchor,
+      runDiscover, acceptDiscover, clearDiscover, toggleCand, setAllCands, discoverSelCount,
+      discoverBusy, discoverCands, discoverMsg, discoverPreview,
+      selPt, selectPoint, isSelPt, deleteSelectedPoint,
+      goFrame, retryFrame, redraw, doCreate,
+      unsavedCorrCount, saveAllCorrections,
+      anchorSuggestShow, anchorSuggestLoading, anchorSuggestError, anchorSuggestRows, anchorSuggestMethod,
+      toggleAnchorSuggest, runAnchorSuggest, useAnchorSuggest,
+      onImgLoad, onImgError,
+      curveCanvas, curveRuns, curveTag, curveRun, curveLogDir, curveError,
+      curveTags, curveRunNames, loadCurves, renderChart,
+    };
+  }
+}).component('GpuSelect', GpuSelect).mount('#app');
+</script>
+</body>
+</html>

@@ -14,12 +14,26 @@ def log(stage: str, msg: str) -> None:
     print(f"[{ts}] [{stage}] {msg}", flush=True)
 
 
+def parse_only(only) -> set[str] | None:
+    """把 --only 归一化成视频名集合：支持 "a" / "a,b" / ["a","b"] / None。
+
+    None 或空集合表示「全部视频」，调用方据此决定是否跳过整个阶段。
+    """
+    if not only:
+        return None
+    names = only.split(",") if isinstance(only, str) else [str(x) for x in only]
+    names = [x.strip() for x in names if x and x.strip()]
+    return set(names) or None
+
+
 def run_cmd(cmd: Sequence[str], log_path: Path | None = None,
             env_extra: dict | None = None, cwd: Path | None = None) -> None:
-    """运行子进程，捕获 stdout+stderr 到 log_path。
+    """运行子进程，**实时**把 stdout+stderr 同时写到 log_path 和当前 stdout。
 
     使用 shell=True + env 前缀方式传递环境变量，
     避免 subprocess env= 在沙箱下 GPU 设备权限传递的问题。
+    必须流式读取：分割/推理动辄几十分钟，憋到结束才输出的话
+    GUI 上既看不到日志也无法估算进度。
     """
     import os
     log_path = Path(log_path) if log_path else None
@@ -28,9 +42,11 @@ def run_cmd(cmd: Sequence[str], log_path: Path | None = None,
 
     # 构建 shell 命令：env vars 作为前缀，确保 GPU 设备可见性正确传递
     parts = []
+    envs = {"PYTHONUNBUFFERED": "1"}
     if env_extra:
-        for k, v in env_extra.items():
-            parts.append(f"{k}={shlex.quote(str(v))}")
+        envs.update({k: str(v) for k, v in env_extra.items()})
+    for k, v in envs.items():
+        parts.append(f"{k}={shlex.quote(str(v))}")
     for c in cmd:
         parts.append(shlex.quote(str(c)))
     shell_cmd = " ".join(parts)
@@ -40,19 +56,25 @@ def run_cmd(cmd: Sequence[str], log_path: Path | None = None,
 
     printable = " ".join(str(c) for c in cmd)
     log("cmd", printable)
-    with open(log_path, "w") if log_path else subprocess.DEVNULL as lf:
-        proc = subprocess.run(shell_cmd, shell=True, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT)
-        out = proc.stdout.decode("utf-8", errors="replace") if proc.stdout else ""
+    tail: list[str] = []
+    with open(log_path, "w", buffering=1) if log_path else subprocess.DEVNULL as lf:
+        proc = subprocess.Popen(shell_cmd, shell=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                errors="replace")
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            if log_path:
+                lf.write(line)
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            tail.append(line.rstrip("\n"))
+            if len(tail) > 30:
+                tail.pop(0)
+        rc = proc.wait()
+    if rc != 0:
         if log_path:
-            lf.write(out)
-        else:
-            sys.stdout.write(out)
-    if proc.returncode != 0:
-        if log_path:
-            tail = "\n".join(out.splitlines()[-30:])
-            sys.stderr.write(tail + "\n")
-        raise RuntimeError(f"命令失败 (exit {proc.returncode}): {printable}\n日志: {log_path}")
+            sys.stderr.write("\n".join(tail) + "\n")
+        raise RuntimeError(f"command failed (exit {rc}): {printable}\nlog: {log_path}")
 
 
 def stage_done(marker_dir: Path, stage: str, fingerprint: str | None = None) -> bool:
@@ -80,7 +102,18 @@ def config_fingerprint(cfg: ProjectConfig, stage: str) -> str:
         "train": "training",
     }
     sec_name = section_map.get(stage, stage)
-    sec = cfg.sec(sec_name) if hasattr(cfg, 'sec') else {}
+    sec = dict(cfg.sec(sec_name)) if hasattr(cfg, 'sec') else {}
+    if stage == "prepare":
+        # workers 只是性能参数，不影响产物，不参与指纹
+        sec.pop("workers", None)
+    if stage == "train":
+        # backbone 归一化：repvgg 与「不写」等价，不参与指纹（避免 GUI 保存设置
+        # 时补上默认值让已有训练标记失效）；大小写差异也不该产生不同指纹。
+        bb = str(sec.get("backbone") or "repvgg").strip().lower()
+        if bb == "repvgg":
+            sec.pop("backbone", None)
+        elif "backbone" in sec:
+            sec["backbone"] = bb
     data = {"ids": cfg.ids, "name": cfg.name, "sec": sec}
     raw = json.dumps(data, sort_keys=True, default=str)
     return hashlib.md5(raw.encode()).hexdigest()[:8]

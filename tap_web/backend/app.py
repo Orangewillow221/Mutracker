@@ -1,0 +1,115 @@
+"""FastAPI 应用入口。
+
+职责：
+- 实例化 FastAPI、挂载路由、serve 前端静态文件
+- 提供 CLI main() 函数（被 __main__.py 调用）
+- 暴露 create_app() 方便测试时单独拿 app 实例
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+# 确保 trackanypoint 仓库根在 sys.path
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    """启动时把仍在跑的 GPU 任务重新纳回内存并恢复监视（服务被重启后）。"""
+    from .jobs import get_job_manager
+
+    get_job_manager().recover_running()
+    yield
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(
+        title="trackanypoint Web",
+        description="Multi-object keypoint tracking — Web GUI",
+        version="0.1.0",
+        lifespan=_lifespan,
+    )
+
+    # CORS（开发期方便；生产可收紧）
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # 引入路由
+    from .routers import annotate, jobs, pipeline, projects, results, gpus, correct
+    app.include_router(projects.router, prefix="/api/projects", tags=["projects"])
+    app.include_router(annotate.router, prefix="/api/annotate", tags=["annotate"])
+    app.include_router(jobs.router, prefix="/api/jobs", tags=["jobs"])
+    app.include_router(pipeline.router, prefix="/api/pipeline", tags=["pipeline"])
+    app.include_router(results.router, prefix="/api/results", tags=["results"])
+    app.include_router(gpus.router, prefix="/api/gpus", tags=["gpus"])
+    app.include_router(correct.router, prefix="/api/correct", tags=["correct"])
+
+    # 健康检查
+    @app.get("/api/health")
+    def health():
+        return {"status": "ok", "repo": str(_REPO_ROOT)}
+
+    # 挂载前端静态文件（如果存在）
+    _frontend_dist = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+    if (_frontend_dist / "index.html").is_file():
+        if (_frontend_dist / "assets").is_dir():
+            app.mount("/assets", StaticFiles(directory=_frontend_dist / "assets"), name="assets")
+
+        @app.get("/{full_path:path}")
+        async def serve_spa(full_path: str):
+            """SPA fallback —— 所有非 API 路径都返回 index.html。
+            HTML 返回加 no-cache，避免浏览器用旧版前端缓存。"""
+            f = _frontend_dist / full_path
+            if full_path and f.is_file():
+                r = FileResponse(f)
+            else:
+                r = FileResponse(_frontend_dist / "index.html")
+            # HTML 强制不缓存，JS/CSS 可以缓存
+            if full_path == "" or f.suffix.lower() in (".html", ".htm") or not full_path:
+                r.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+            return r
+
+    return app
+
+
+def main() -> None:
+    import uvicorn
+
+    ap = argparse.ArgumentParser(description="trackanypoint Web GUI")
+    ap.add_argument("--host", default=os.environ.get("TAP_WEB_HOST", "127.0.0.1"),
+                    help="Bind address (default 127.0.0.1, SSH tunnel only; 0.0.0.0 exposes it on the LAN)")
+    ap.add_argument("--port", type=int, default=int(os.environ.get("TAP_WEB_PORT", "8000")))
+    ap.add_argument("--workspace", default=os.environ.get("TAP_WORKSPACE", None),
+                    help="Workspace root directory (default <repo>/workspace)")
+    args = ap.parse_args()
+
+    # 把 workspace 路径注入到 config 模块
+    from . import configs as _cfg
+    if args.workspace:
+        _cfg.DEFAULT_WORKSPACE = Path(args.workspace)
+
+    print(f"[tap_web] repo={_REPO_ROOT}")
+    print(f"[tap_web] workspace={_cfg.DEFAULT_WORKSPACE}")
+    print(f"[tap_web] listening on http://{args.host}:{args.port}")
+    uvicorn.run(create_app(), host=args.host, port=args.port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

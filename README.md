@@ -26,29 +26,41 @@
 | `train` | `--stage train` | EloFTR 训练（质心点增广默认关闭），每 epoch 存 ckpt | generated dataset config | `logs/tb_logs/<exp_name>/version_*/checkpoints/` |
 | `infer` | `--stage infer` | 从锚点帧向全视频传播关键点（距离限制/他虫遮挡/描边全部 config 化） | 测试视频 mask + anchor JSON + ckpt | `outputs/<name>/match*/<video>/id_*/...pred.txt` |
 | `eval` | `--stage eval` | 稀疏 GT 上的 RMSE 与 HOTA | GT CSV + 预测 | `outputs/<name>/metrics*/{per_video.csv,summary.json}` |
+| `cycle` | `--stage cycle` | 循环一致性遮挡检测：反向匹配回锚点，回投距离 > `inference.cycle_thr` 判为遮挡 | 预测 + mask + ckpt | 同目录 `*_cycle.txt` sidecar（不改 pred） |
 
 训练集/测试集由用户在 YAML 中直接给定，**项目不做任何数据划分**；标注通常只有 1 帧有关键点。
 
-产物按 backbone 变体隔离：默认 RepVGG（`training.model_config: eloftr_full`）用 `match/`、`metrics/`、实验名 `<name>`；
-其他变体（如 `eloftr_hrnet_pretrained`）追加后缀，用 `match_<变体>/`、`metrics_<变体>/`、实验名 `<name>_<变体>`。
+产物按变体隔离：默认「原版 + RepVGG」（`model_config: eloftr_full` + `backbone: repvgg`）用 `match/`、`metrics/`、实验名 `<name>`；
+其余组合（加速版 `eloftr_full_sparse`、HRNet `backbone: hrnet`）追加后缀，用 `match_<变体>/`、`metrics_<变体>/`、实验名 `<name>_<变体>`。
 
 ## 环境安装
 
-需要两个 conda 环境，**按阶段分工**：
+需要两个 conda 环境（评估另需一个 `sleap`），**按阶段分工**：
 
-| 环境 | 用途 | 阶段 |
-|---|---|---|
-| `eloftr_sam3` | SAM3 分割 / EloFTR 训练 / 传播推理（CUDA + torch） | segment、prepare、train、infer |
-| `sleap` | 指标评估（sleap-io / sleap-nn / HOTA） | eval |
+| 环境 | Python | 用途 | 阶段 |
+|---|---|---|---|
+| `eloftr_sam3` | 3.8 | SAM3 分割 / EloFTR 训练 / 传播推理 / 遮挡检测（CUDA + torch） | segment、prepare、train、infer、correct、cycle |
+| `eloftr_web` | 3.12 | Web 服务（FastAPI + uvicorn + cv2，**不含 torch**） | GUI 服务进程与分割预览渲染 |
+| `sleap` | 3.11 | 指标评估（sleap-io / sleap-nn / HOTA） | eval |
 
 ```bash
-# 1) 主环境
+# 1) 主环境：Python 3.8 + torch 2.4.1/cu121 + SAM3
 conda env create -f environments/eloftr_sam3.yml
 
-# 2) 评估环境
+# 2) Web 服务环境：不需要 torch；服务进程内用 cv2 渲染叠加图，必须安装 cv2
+conda env create -f environments/eloftr_web.yml
+
+# 3) 评估环境
 conda create -n sleap python=3.11 -y
 conda run -n sleap pip install -r <(grep -A200 '  - pip:' environments/sleap.yml | sed 's/^      - //')
 # 或直接按 environments/sleap.yml 的 pip 清单安装
+```
+
+Web 服务必须用 `eloftr_web` 解释器启动（换成没有 cv2 的环境，分割预览会 500）：
+
+```bash
+cd /path/to/trackanypoint
+/path/to/envs/eloftr_web/bin/python -m tap_web --host 0.0.0.0 --port 8899
 ```
 
 评估阶段以子进程调用 `evaluation/run_eval.py`，解释器由环境变量 `TAP_PYTHON_SLEAP` 指定（默认 = 当前 python）。
@@ -61,7 +73,7 @@ TAP_PYTHON_SLEAP=/path/to/envs/sleap/bin/python \
 
 权重：
 - SAM3 权重 `sam3.pt` 放到 YAML 中 `segmentation.sam3_ckpt` 指向的位置（默认 `checkpoints/sam3.pt`，约 3.4GB，从内部模型发布处下载）。
-- HRNet 变体（`model_config: eloftr_hrnet_pretrained`）的 ImageNet 预训练权重按此顺序查找：
+- HRNet backbone（`training.backbone: hrnet`）的 ImageNet 预训练权重按此顺序查找：
   环境变量 `ELOFTR_HRNET_CKPT` > HuggingFace 缓存 > timm 自动下载。
 
 ## 输入文件格式
@@ -124,13 +136,17 @@ TAP_PYTHON_SLEAP=/path/to/envs/sleap/bin/python \
 ```
 
 `--stage all` 会按 `segment → prepare → train → infer → eval` 顺序执行。已完成的分割/推理目录自动跳过；
+`cycle` 是可选的推理后处理（耗时≈一次推理），不在 `all` 里，需要时显式 `--stage cycle`。
 阶段断点在 `outputs/<name>/.markers/`，删除对应 `.done` 可重跑该阶段（详见「断点、重跑与排错」）。
 
 ## 分阶段详解
 
-前置：`run_pipeline.py` 启动时会先跑 `validate_inputs()`——检查每个视频的 `frames` 目录、
-`prompt_points`/`anchor_points`/`gt` 文件、SAM3 权重是否存在；缺失会打印 `[INPUT] ...` 并以退出码 2 结束。
-先修好这些再往下走。下面每节给出：**命令 → 内部做了什么 → 产物 → 如何检查 → 跳过/重跑**。
+前置：`run_pipeline.py` 启动时会先跑 `validate_inputs(stage)`——**按阶段**检查真正需要的输入，
+缺失会打印 `[INPUT] ...` 并以退出码 2 结束。对应关系：`segment` 要 `frames` + `prompt_points` + SAM3 权重；
+`prepare` 要 `frames`；`infer` 要 `frames` + `anchor_points`；`eval` 要 `gt`；
+`correct` 要 `frames`（以及已存在的 masks）；`train` 不额外检查。
+所以可以先跑完分割、之后再标注 anchor 做推理；`--stage all` 才会要求全部输入齐备。
+下面每节给出：**命令 → 内部做了什么 → 产物 → 如何检查 → 跳过/重跑**。
 
 ### 1) `segment` —— SAM3 分割
 
@@ -159,7 +175,8 @@ python run_pipeline.py --config configs/my_video.yaml --stage prepare
 ```
 
 - **内部**（只用训练视频）：
-  1. `prepare_multimouse_from_sam3.py` 把「帧 + mask」裁成方形素材对 → `preparation/material/`；
+  1. `prepare_multimouse_from_sam3.py` 把「帧 + mask」裁成方形素材对 → `preparation/material/`
+     （帧级并行，`preparation.workers` 控制进程数，**默认/0 = 自动**（CPU 核数一半，最多 8）；每帧只解码一次整帧图供所有 ID 复用）；
   2. `extract_background.py` 跨全部训练视频提取一张纯净背景 `material/background/background.jpg`（同一背景假设）；
   3. `flatten_multimouse_material.py` 做 holdout（`--holdout_per_id 8`）→ `preparation/valsrc/`；
   4. `generate_val_set.py` 按 `val_seed` 生成 `val_pairs` 个模拟验证对 → `preparation/val_pairs/`；
@@ -169,7 +186,7 @@ python run_pipeline.py --config configs/my_video.yaml --stage prepare
 - **检查**：`ls outputs/<name>/preparation/material | wc -l` 有素材对；`val_pairs/` 有 200 个样本；
   `cat configs/data/generated_<name>.py` 路径正确。
 - **跳过/重跑**：指纹 `.done` 存在即跳过；删除 `outputs/<name>/preparation/` 与 `.markers/prepare_*.done` 重跑。
-  改 `preparation.pad` / `val_pairs` / `val_seed` 会触发指纹变化自动重跑。
+  改 `preparation.pad` / `val_pairs` / `val_seed` 会触发指纹变化自动重跑（`workers` 只影响速度，不触发）。
   （`--only <video>` 只重做该视频素材，不重新生成 val/config。）
 
 ### 3) `train` —— EloFTR 训练
@@ -284,13 +301,13 @@ inference:
 
 ```yaml
 training:
-  model_config: eloftr_hrnet_pretrained   # 训练才用；已训练则不必改
-inference:
-  model_config: eloftr_hrnet_pretrained   # 推理结构与 ckpt 必须匹配
+  backbone: hrnet            # repvgg（默认）| hrnet；训练才用，已训练则不必改
+inference: {}                # model_config 留空 = 继承训练
 ```
 
-变体会自动把产物分到 `match_eloftr_hrnet_pretrained/`、`metrics_eloftr_hrnet_pretrained/`，
-不会覆盖默认 RepVGG 的结果。
+backbone 会自动把产物分到 `match_eloftr_hrnet_pretrained/`、`metrics_eloftr_hrnet_pretrained/`，
+不会覆盖默认 RepVGG 的结果。它和匹配方式（`model_config`）正交，可任意组合：
+`hrnet` + `eloftr_full_sparse` 对应 `configs/loftr/eloftr_full_sparse_hrnet.py`。
 
 ## 加速开关：稀疏 coarse matching
 
@@ -343,7 +360,7 @@ cfg.LOFTR.COARSE.SPARSE_QUERY = True
 | `centroid_dot.enabled` | `false` | 质心点增广分支，代码保留，发布方法默认关闭 |
 
 其他在 YAML 中配置：`segmentation.near_iou`（播种帧近邻修复阈值，`null` 关闭）、`segmentation.bidir`（双向传播）、
-`preparation.pad` / `val_pairs` / `val_seed`、`training.epochs` / `batch_size` / `seed` / `model_config`、
+`preparation.pad` / `workers` / `val_pairs` / `val_seed`、`training.epochs` / `batch_size` / `seed` / `model_config`、
 `evaluation.keypoints_per_id` / `keypoint_names` / `metrics`。
 
 ## 断点、重跑与排错
@@ -392,7 +409,7 @@ tap/                       配置加载、格式转换、五阶段编排
   formats.py               稀疏格式（prompt/anchor JSON、GT CSV）读写与历史格式转换
   stages/                  segment / prepare / train / infer / eval 五个阶段实现
 configs/                   project YAML（project_template.yaml 模板、project_zzzworm.yaml 示例）
-  loftr/                   模型结构变体（eloftr_full=RepVGG，eloftr_hrnet_pretrained 等）
+  loftr/                   模型配置（eloftr_full=原版, eloftr_full_sparse=加速版, *_hrnet=HRNet backbone）
   data/                    数据集索引配置（generated_<name>.py 由 prepare 自动生成）
 segmentation/sam3_kit/     SAM3 fused 双向追踪 + ID 交换修复（vendored）
 preparation/               mask→material、背景提取、val 对生成（vendored）

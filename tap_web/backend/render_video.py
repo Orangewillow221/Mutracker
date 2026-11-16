@@ -1,0 +1,262 @@
+"""轨迹视频渲染子进程脚本：把预测点叠加到帧序列，直接编码成 H.264 mp4。
+
+放到子进程里跑有两个原因：避免占用 Web 服务进程，且渲染用到的 cv2/numpy
+只装在流水线或 eloftr_web 环境里（Web 服务可能不是那个解释器）。
+
+性能（mouse 2048x1536 / 15000 帧实测）：
+- cv2.imread 单线程 28 ms/帧（420 s）；8 线程 6.3 ms/帧（95 s）
+- 先写 mp4v 再由 ffmpeg 转码是两遍编码（53 ms/帧）；直接把 BGR 帧喂给
+  libx264 单遍约 11 ms/帧，省掉整次中转
+所以这里用「线程池有界预读 + ffmpeg stdin 直灌」，整段视频从十几分钟
+降到几分钟，且输出天然是 yuv420p + faststart，浏览器可直接播放。
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+PRED_RE = re.compile(r"frameB_(\d+)_id_(\d+)_pred\.txt$")
+CYCLE_RE = re.compile(r"frameB_(\d+)_id_(\d+)_cycle\.txt$")
+
+# BGR，与前端 ID 配色一致
+PALETTE = [
+    (255, 51, 102), (255, 153, 51), (255, 204, 51), (102, 204, 51),
+    (51, 204, 204), (51, 153, 255), (153, 102, 255), (255, 102, 204),
+    (204, 102, 51), (51, 255, 102), (0, 102, 255), (255, 0, 153),
+]
+
+
+def _color(id_str: str) -> tuple:
+    try:
+        n = int(id_str)
+    except ValueError:
+        n = sum(ord(c) for c in id_str)
+    return PALETTE[n % len(PALETTE)]
+
+
+def _id_dir(match_dir: Path, id_str: str) -> Path:
+    """推理脚本按 id_%02d 建目录，前端可能传 "1" 也可能传 "01"。"""
+    try:
+        padded = match_dir / f"id_{int(id_str):02d}"
+        if padded.is_dir():
+            return padded
+    except ValueError:
+        pass
+    return match_dir / f"id_{id_str}"
+
+
+def load_preds(match_dir: Path, ids: list[str], n_frames: int) -> dict:
+    """frame_idx -> {id: [(x, y) | None, ...]}
+
+    nan 行保留为 None 占位，保证下标与 *_cycle.txt / *_mconf.txt 的行序一致。
+    """
+    per_frame: dict[int, dict[str, list]] = {}
+    for id_str in ids:
+        id_dir = _id_dir(match_dir, id_str)
+        if not id_dir.is_dir():
+            continue
+        for f in id_dir.glob("frameB_*_pred.txt"):
+            m = PRED_RE.match(f.name)
+            if not m:
+                continue
+            fi = int(m.group(1))
+            if fi >= n_frames:
+                continue
+            pts: list = []
+            for line in f.read_text().splitlines():
+                p = line.split()
+                if len(p) < 2:
+                    continue
+                try:
+                    pts.append((float(p[0]), float(p[1])))
+                except ValueError:
+                    pts.append(None)   # nan nan
+            if any(pt is not None for pt in pts):
+                per_frame.setdefault(fi, {})[id_str] = pts
+    return per_frame
+
+
+def load_cycles(match_dir: Path, ids: list[str], n_frames: int, thr: float) -> dict:
+    """frame_idx -> {id: [bool, ...]}：True 表示该点被判为遮挡（cycle > thr）。
+
+    没有 cycle sidecar 时返回空 dict，渲染器就退回「全部实心」的老行为。
+    """
+    per_frame: dict[int, dict[str, list]] = {}
+    for id_str in ids:
+        id_dir = _id_dir(match_dir, id_str)
+        if not id_dir.is_dir():
+            continue
+        for f in id_dir.glob("frameB_*_cycle.txt"):
+            m = CYCLE_RE.match(f.name)
+            if not m:
+                continue
+            fi = int(m.group(1))
+            if fi >= n_frames:
+                continue
+            flags = []
+            for line in f.read_text().splitlines():
+                tok = line.strip().split()[0] if line.strip() else "nan"
+                try:
+                    flags.append(float(tok) > thr)
+                except ValueError:
+                    flags.append(False)   # nan = 该点本来就是 nan，按可见处理（不画）
+            if flags:
+                per_frame.setdefault(fi, {})[id_str] = flags
+    return per_frame
+
+
+def iter_frames(frame_files: list[Path], workers: int, prefetch: int = 24):
+    """有界预读：解码在线程池里并行，主线程按顺序消费。
+
+    线程池满额提交 15000 个任务会把 140 GB 原始帧堆在内存里，所以窗口固定
+    为 prefetch 帧（9.4 MB/帧，约 220 MB 上限）。
+    """
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        q: deque = deque()
+        it = iter(frame_files)
+        for _ in range(prefetch):
+            f = next(it, None)
+            if f is None:
+                break
+            q.append(ex.submit(cv2.imread, str(f)))
+        while q:
+            img = q.popleft().result()
+            nf = next(it, None)
+            if nf is not None:
+                q.append(ex.submit(cv2.imread, str(nf)))
+            yield img
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--frames-dir", required=True)
+    ap.add_argument("--match-dir", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--ids", required=True, help="Comma-separated list of IDs")
+    ap.add_argument("--fps", type=float, default=10.0)
+    ap.add_argument("--thickness", type=int, default=3)
+    ap.add_argument("--trail", type=int, default=0)
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--cycle-thr", type=float, default=8.0,
+                    help="Mark a point as occluded (hollow) when cycle distance > this value (832 px space)")
+    ap.add_argument("--no-occlusion-hollow", action="store_true",
+                    help="Ignore cycle sidecar and draw all points filled")
+    a = ap.parse_args()
+
+    t0 = time.time()
+    frames_dir = Path(a.frames_dir)
+    out_path = Path(a.out)
+    match_dir = Path(a.match_dir)
+    ids = [s for s in a.ids.split(",") if s]
+    frame_files = sorted(frames_dir.glob("*.png"))
+    if not frame_files:
+        print(f"ERROR: no PNG files in frames directory: {frames_dir}", file=sys.stderr)
+        return 2
+
+    preds = load_preds(match_dir, ids, len(frame_files))
+    print(f"[render] parsed predictions: {sum(len(v) for v in preds.values())} frames with points, "
+          f"{time.time() - t0:.1f}s", flush=True)
+    if not preds:
+        print("ERROR: no prediction points to draw", file=sys.stderr)
+        return 3
+
+    cycles = {} if a.no_occlusion_hollow else load_cycles(
+        match_dir, ids, len(frame_files), float(a.cycle_thr))
+    if cycles:
+        n_occl = sum(sum(1 for g in v.values() for x in g if x) for v in cycles.values())
+        print(f"[render] occlusion flags: {len(cycles)} frames have cycle sidecar, "
+              f"{n_occl} points marked occluded (threshold {a.cycle_thr:g})", flush=True)
+    else:
+        print("[render] no *_cycle.txt found; drawing all points filled", flush=True)
+
+    first = cv2.imread(str(frame_files[0]))
+    if first is None:
+        print(f"ERROR: failed to read first frame: {frame_files[0]}", file=sys.stderr)
+        return 4
+    H, W = first.shape[:2]
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    ff = subprocess.Popen(
+        ["ffmpeg", "-y", "-loglevel", "error",
+         "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}", "-r", str(a.fps), "-i", "-",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)],
+        stdin=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+
+    trails: dict[str, list] = {i: [] for i in ids}
+    n = len(frame_files)
+    blank = None
+    try:
+        for i, img in enumerate(iter_frames(frame_files, max(1, a.workers))):
+            if img is None:
+                # 坏帧补黑帧，保证输出帧数与帧序列一一对应
+                if blank is None or blank.shape[:2] != (H, W):
+                    blank = np.zeros((H, W, 3), dtype="uint8")
+                img = blank
+            elif img.shape[:2] != (H, W):
+                img = cv2.resize(img, (W, H))
+            pts_this = preds.get(i, {})
+            flags_this = cycles.get(i, {})
+            for id_str in ids:
+                col = _color(id_str)
+                own_pts = pts_this.get(id_str, [])
+                own_flags = flags_this.get(id_str, [])
+                head = next((pt for pt in own_pts if pt is not None), None)
+                if head is not None:
+                    trails[id_str].append(head)
+                    if a.trail > 0 and len(trails[id_str]) > a.trail:
+                        trails[id_str] = trails[id_str][-a.trail:]
+                if a.trail > 0 and len(trails[id_str]) >= 2:
+                    for j in range(1, len(trails[id_str])):
+                        p0 = (int(trails[id_str][j - 1][0]), int(trails[id_str][j - 1][1]))
+                        p1 = (int(trails[id_str][j][0]), int(trails[id_str][j][1]))
+                        cv2.line(img, p0, p1, col, max(1, a.thickness // 2), cv2.LINE_AA)
+                for j, pt in enumerate(own_pts):
+                    if pt is None:
+                        continue
+                    x, y = pt
+                    c = (int(x), int(y))
+                    occluded = bool(own_flags[j]) if j < len(own_flags) else False
+                    if occluded:
+                        # 遮挡：空心点（只画环，不填充）
+                        cv2.circle(img, c, a.thickness + 2, col, max(1, a.thickness - 1), cv2.LINE_AA)
+                        cv2.circle(img, c, a.thickness + 2, (255, 255, 255), 1, cv2.LINE_AA)
+                    else:
+                        cv2.circle(img, c, a.thickness + 2, col, -1, cv2.LINE_AA)
+                        cv2.circle(img, c, a.thickness + 2, (255, 255, 255), 1, cv2.LINE_AA)
+            cv2.putText(img, f"frame {i:05d} / {n - 1}", (10, 24),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
+            ff.stdin.write(img.tobytes())
+            if (i + 1) % 1000 == 0:
+                print(f"[render] {i + 1}/{n} frames, {time.time() - t0:.0f}s", flush=True)
+    except BrokenPipeError:
+        pass
+    finally:
+        try:
+            ff.stdin.close()
+        except Exception:
+            pass
+        err = ff.stderr.read().decode("utf-8", "replace")
+        rc = ff.wait()
+
+    if rc != 0 or not out_path.is_file():
+        print(f"ERROR: ffmpeg rc={rc}: {err[-800:]}", file=sys.stderr)
+        return 5
+
+    print(f"[render] finished {n} frames -> {out_path} "
+          f"({out_path.stat().st_size / 1e6:.1f} MB, {time.time() - t0:.1f}s)", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

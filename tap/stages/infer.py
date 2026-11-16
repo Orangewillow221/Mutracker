@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ..config import ProjectConfig
 from ..formats import load_point_json, points_to_anchor_spec
-from ..util import config_fingerprint, log, run_cmd
+from ..util import config_fingerprint, log, run_cmd, parse_only
 from .prepare import masks_for
 from .train import resolve_ckpt
 
@@ -18,6 +18,35 @@ INFER = REPO / "inference" / "multimouse_match_anchor_to_all_frames.py"
 
 # 与 multimouse_match_anchor_to_all_frames.py --target_size 默认值一致（约束半径定义在该空间）
 _TARGET_SIZE = 832.0
+
+_FRAME_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
+
+
+def _as_bool(v, default: bool = False) -> bool:
+    """YAML 里可能写成 true / "true" / 1 / "no" 等。"""
+    if v is None:
+        return default
+    if isinstance(v, str):
+        return v.strip().lower() not in ("0", "false", "no", "off", "")
+    return bool(v)
+
+
+def _frame_number_offset(frames_dir: Path) -> int:
+    """帧文件名数字 → SAM3 逻辑帧号 的偏移量（物理帧号 = 逻辑帧号 + offset）。
+
+    SAM3 按文件名排序依次处理帧，mask 编号 0,1,2...；标注/GT 用的也是这套
+    0 起的逻辑帧号。但原始帧目录常见 00001.png 起（1-based），此时
+    offset = 1，需要同时偏移 anchor_frame、mask 索引和输出帧号。
+    """
+    import re
+
+    nums: list[int] = []
+    for p in Path(frames_dir).iterdir():
+        if p.is_file() and p.suffix.lower() in _FRAME_EXTS:
+            m = re.fullmatch(r"0*(\d+)", p.stem)
+            if m:
+                nums.append(int(m.group(1)))
+    return min(nums) if nums else 0
 
 
 def _auto_multiplier(cfg: ProjectConfig) -> float:
@@ -41,6 +70,8 @@ def _auto_search_radius_px(cfg: ProjectConfig) -> float:
     （含乘数）为 key；分割结果、乘数或公式变化时缓存自动失效。
     """
     import json
+    import os
+    from concurrent.futures import ThreadPoolExecutor
 
     import cv2
     import numpy as np
@@ -54,46 +85,64 @@ def _auto_search_radius_px(cfg: ProjectConfig) -> float:
             d = json.loads(cache_path.read_text())
             if (d.get("fingerprint") == fp and d.get("formula") == FORMULA
                     and d.get("radius_px")):
-                log("infer", f"search_radius_px=auto -> 缓存命中 {d['radius_px']:.1f} px "
-                             f"（{FORMULA}，n={d.get('n', '?')}）")
+                log("infer", f"search_radius_px=auto -> cache hit {d['radius_px']:.1f} px "
+                             f"({FORMULA}, n={d.get('n', '?')})")
                 return float(d["radius_px"])
         except Exception:
             pass
 
-    disps: list[float] = []
-    for v in cfg.test_videos:
+    # 逐张 imread 求质心。7 万+ 张 mask 单线程只有 ~51 张/秒（24 分钟，GPU 全程 0%），
+    # 这里用线程池并行解码（cv2 解码释放 GIL）；聚合严格按 (视频, ID, 帧号) 顺序，
+    # 结果与串行逐位一致。
+    jobs: list[tuple[str, int, int, Path]] = []
+    for v in cfg.videos:
         mdir = masks_for(cfg.out_root(), v.name)
         per_id: dict[int, dict[int, Path]] = {}
         for f in sorted(mdir.glob("frame_*_id_*.png")):
             parts = f.stem.split("_")  # frame_000123_id_4
             per_id.setdefault(int(parts[3]), {})[int(parts[1])] = f
         for oid, fmap in per_id.items():
-            prev = None  # (cx, cy) 上一个有 mask 的帧
             for fr in sorted(fmap):
-                m = cv2.imread(str(fmap[fr]), cv2.IMREAD_GRAYSCALE)
-                if m is None:
-                    continue
-                ys, xs = np.nonzero(m)
-                if len(xs) == 0:
-                    continue
-                h0, w0 = m.shape[:2]
-                cx, cy = float(xs.mean()), float(ys.mean())
-                if prev is not None:
-                    dx = (cx - prev[0]) * _TARGET_SIZE / w0
-                    dy = (cy - prev[1]) * _TARGET_SIZE / h0
-                    disps.append(float(np.hypot(dx, dy)))
-                prev = (cx, cy)
+                jobs.append((v.name, oid, fr, fmap[fr]))
+
+    def _centroid(job):
+        m = cv2.imread(str(job[3]), cv2.IMREAD_GRAYSCALE)
+        if m is None:
+            return None
+        ys, xs = np.nonzero(m)
+        if len(xs) == 0:
+            return None
+        h0, w0 = m.shape[:2]
+        return float(xs.mean()), float(ys.mean()), w0, h0
+
+    workers = min(16, os.cpu_count() or 4)
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        centroids = list(ex.map(_centroid, jobs, chunksize=64))
+
+    disps: list[float] = []
+    prev_by: dict[tuple[str, int], tuple[float, float]] = {}
+    for job, c in zip(jobs, centroids):
+        if c is None:
+            continue
+        cx, cy, w0, h0 = c
+        key = (job[0], job[1])
+        prev = prev_by.get(key)
+        if prev is not None:
+            dx = (cx - prev[0]) * _TARGET_SIZE / w0
+            dy = (cy - prev[1]) * _TARGET_SIZE / h0
+            disps.append(float(np.hypot(dx, dy)))
+        prev_by[key] = (cx, cy)
 
     p999 = float(np.percentile(np.asarray(disps), 99.9)) if disps else 0.0
     radius = mult * p999
     if radius <= 0:
-        log("infer", "[warn] search_radius_px=auto 但未从 mask 算出有效位移，"
-                    "距离限制将关闭（请检查 segmentation 产物）")
+        log("infer", "[warn] search_radius_px=auto but no valid displacement could be "
+                    "computed from masks; search radius will be disabled (check segmentation outputs)")
     cache_path.write_text(json.dumps(
         {"fingerprint": fp, "formula": FORMULA, "radius_px": radius,
          "p99.9": p999, "multiplier": mult, "n": len(disps)}, indent=2))
-    log("infer", f"search_radius_px=auto -> 相邻帧质心位移 p99.9 = {p999:.1f} px "
-                 f"（n={len(disps)}），半径取 {mult:g} 倍 = {radius:.1f} px")
+    log("infer", f"search_radius_px=auto -> adjacent-frame centroid displacement p99.9 = {p999:.1f} px "
+                 f"(n={len(disps)}), radius = {mult:g}x = {radius:.1f} px")
     return radius
 
 
@@ -110,29 +159,48 @@ def _search_radius(cfg: ProjectConfig) -> float | None:
 
 
 def _model_cfg(cfg: ProjectConfig) -> str:
-    """推理用模型配置：inference.model_config 优先，否则继承 training.model_config。"""
-    ic0 = cfg.sec("inference")
-    return ic0.get("model_config") or cfg.model_config()
+    """推理用模型配置：inference.model_config 优先，否则继承 training.model_config；
+    backbone 统一由 training.backbone 决定，保证与训练结构一致。"""
+    return cfg.resolve_model_config(cfg.sec("inference").get("model_config"))
 
 
 def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> None:
     ic = cfg.sec("inference")
     out_dir = out_root / v.name
     if out_dir.is_dir() and any(out_dir.glob("id_*/frameB_*_pred.txt")):
-        log("infer", f"[{v.name}] 已存在预测，跳过（删除目录可重跑）")
+        log("infer", f"[{v.name}] predictions already exist, skipping (delete the directory to re-run)")
         return
 
-    anchor_frame, anchor_pts = load_point_json(v.anchor_points)
+    # 单模板模式：所有形态相同的动物只标一只，用它的点跟每帧每个实例分别匹配
+    shared_template = _as_bool(ic.get("shared_template", False))
+    if shared_template:
+        pts_path = v.shared_template_points
+        if not pts_path:
+            raise ValueError(f"[{v.name}] inference.shared_template is enabled but "
+                             f"shared_template_points (shared-template annotation) is not configured")
+        anchor_frame, anchor_pts = load_point_json(pts_path)
+        if len(anchor_pts) != 1:
+            raise ValueError(f"[{v.name}] shared-template annotation must contain exactly 1 ID, "
+                             f"got {len(anchor_pts)}: {sorted(anchor_pts)}")
+        log("infer", f"[{v.name}] shared-template mode: template ID = {next(iter(anchor_pts))}, "
+                     f"will be matched against all {len(cfg.ids)} instances")
+    else:
+        anchor_frame, anchor_pts = load_point_json(v.anchor_points)
+    # 标注是 0 起逻辑帧号，而帧文件可能从 00001.png 起：转换到物理帧号并同步 mask/输出偏移
+    frame_off = _frame_number_offset(v.frames)
+    if frame_off:
+        log("infer", f"[{v.name}] frame number offset {frame_off}: logical frame 0 = frame file "
+                     f"{frame_off:06d}, anchor {anchor_frame} -> {anchor_frame + frame_off}")
     # 推理模型结构必须与训练一致：优先 inference.model_config，否则继承 training.model_config
     model_cfg = _model_cfg(cfg)
     model_cfg_path = REPO / "configs" / "loftr" / f"{model_cfg}.py"
     if not model_cfg_path.exists():
-        raise FileNotFoundError(f"模型配置不存在: {model_cfg_path}")
+        raise FileNotFoundError(f"model config not found: {model_cfg_path}")
     cmd = [
         sys.executable, str(INFER),
         "--frames_dir", str(v.frames),
         "--masks_dir", str(masks_for(cfg.out_root(), v.name)),
-        "--anchor_frame", str(anchor_frame),
+        "--anchor_frame", str(anchor_frame + frame_off),
         "--ids", ",".join(str(i) for i in cfg.ids),
         "--id_points", points_to_anchor_spec(anchor_pts),
         "--ckpt_path", str(ckpt),
@@ -143,6 +211,16 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
         "--step", str(ic["step"]),
         "--maskB_dilate", str(ic["maskB_dilate"]),
     ]
+    if frame_off:
+        # mask 索引 = 物理帧号 - offset；输出帧号同步回 0 起逻辑帧号，与 GT 对齐
+        cmd += ["--frame_index_offset", str(frame_off),
+                "--output_frame_offset", str(frame_off)]
+    # anchor 点 ID 自动对齐到 mask ID（分割与推理两次标注的 ID 可能对不上）
+    _align = ic.get("auto_align_ids", True)
+    if isinstance(_align, str):
+        _align = _align.strip().lower() not in ("0", "false", "no", "off")
+    if not _align:
+        cmd += ["--auto_align_ids", "0"]
     # 距离限制：数字=手动，'auto'=自动计算，0/null=关闭
     r = _search_radius(cfg)
     if r is not None and r > 0:
@@ -157,6 +235,9 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
         cmd += ["--edge_width", str(ic["edge_width"])]
     if ic["always_return"]:
         cmd.append("--always_return")
+    # 单模板：一只动物的点匹配所有实例
+    if _as_bool(ic.get("shared_template", False)):
+        cmd.append("--shared_template")
     # 质心点分支（默认关闭；开启时 marker/radius 来自 config）
     cd = ic.get("centroid_dot") or {}
     if cd.get("enabled"):
@@ -173,9 +254,10 @@ def run(cfg: ProjectConfig, gpus: str = "0", only: str | None = None) -> None:
     ckpt = resolve_ckpt(cfg, ic["ckpt"], _model_cfg(cfg))
     log("infer", f"ckpt = {ckpt.name}")
     out_root = cfg.match_dir()   # match/ (RepVGG) 或 match_<变体>/
-    log("infer", f"预测输出 -> {out_root}")
+    log("infer", f"predictions -> {out_root}")
     gpu_list = [g.strip() for g in gpus.split(",") if g.strip()]
-    for i, v in enumerate(cfg.test_videos):
-        if only and v.name != only:
+    only_names = parse_only(only)
+    for i, v in enumerate(cfg.videos):
+        if only_names and v.name not in only_names:
             continue
         _run_one(cfg, v, ckpt, gpu_list[i % len(gpu_list)], out_root)

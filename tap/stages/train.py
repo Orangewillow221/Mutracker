@@ -14,12 +14,12 @@ def run(cfg: ProjectConfig, gpus: str = "0") -> None:
     markers = cfg.out_root() / ".markers"
     fp = config_fingerprint(cfg, "train")
     if stage_done(markers, "train", fp):
-        log("train", f"已完成（fingerprint={fp}），跳过")
+        log("train", f"already done (fingerprint={fp}), skipping")
         return
     tcfg = cfg.sec("training")
     data_cfg = REPO / "configs" / "data" / f"generated_{cfg.name}.py"
     if not data_cfg.exists():
-        raise FileNotFoundError(f"缺少 {data_cfg}，请先运行 prepare 阶段")
+        raise FileNotFoundError(f"missing {data_cfg}; run the prepare stage first")
 
     n_gpu = len([g for g in gpus.split(",") if g.strip()])
     env = {
@@ -29,10 +29,10 @@ def run(cfg: ProjectConfig, gpus: str = "0") -> None:
         "MASTER_PORT": str(10000 + (hash(cfg.name) % 50000)),
         "NCCL_IB_DISABLE": "1",
     }
-    model_cfg = tcfg.get("model_config", "eloftr_full")
+    model_cfg = cfg.model_config()   # 匹配方式 × backbone，空值回退默认
     model_cfg_path = REPO / "configs" / "loftr" / f"{model_cfg}.py"
     if not model_cfg_path.exists():
-        raise FileNotFoundError(f"模型配置不存在: {model_cfg_path}")
+        raise FileNotFoundError(f"model config not found: {model_cfg_path}")
     # backbone 变体使用独立 exp_name，避免与默认 RepVGG 的 ckpt 混在同一 logs 目录
     _exp = exp_name(cfg, model_cfg)
     cmd = [sys.executable, "-u", "train.py",
@@ -53,7 +53,7 @@ def run(cfg: ProjectConfig, gpus: str = "0") -> None:
         cmd += ["--seed", str(tcfg["seed"])]
     run_cmd(cmd, log_path=cfg.out_root() / f"train{cfg.variant_tag()}.log", env_extra=env, cwd=REPO)
     mark_done(markers, "train", fp)
-    log("train", f"完成，ckpt 在 logs/tb_logs/{_exp}/version_*/checkpoints/")
+    log("train", f"done, checkpoints under logs/tb_logs/{_exp}/version_*/checkpoints/")
 
 
 def exp_name(cfg: ProjectConfig, model_cfg: str | None = None) -> str:
@@ -74,7 +74,7 @@ def resolve_ckpt(cfg: ProjectConfig, spec: str = "best", model_cfg: str | None =
     root = REPO / "logs" / "tb_logs" / exp_name(cfg, model_cfg)
     ckpts = list(root.glob("version_*/checkpoints/epoch=*.ckpt"))
     if not ckpts:
-        raise FileNotFoundError(f"{root} 下没有 epoch ckpt")
+        raise FileNotFoundError(f"no epoch ckpt under {root}")
     # 文件名含 val_loss=x.xxx，取最小（非贪婪，避免吃进 .ckpt 的点）
     def loss(p: Path):
         import re

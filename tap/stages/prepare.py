@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from ..config import ProjectConfig
-from ..util import log, run_cmd, stage_done, mark_done, config_fingerprint
+from ..util import log, run_cmd, stage_done, mark_done, config_fingerprint, parse_only
 
 PREP_DIR = Path(__file__).resolve().parents[2] / "preparation"
 PREPARE = PREP_DIR / "prepare_multimouse_from_sam3.py"
@@ -49,6 +49,23 @@ def masks_for(out_root: Path, name: str) -> Path:
     return seg / "masks"
 
 
+def _auto_workers() -> int:
+    """prepare 默认并行度：留下 CPU 给其他进程，最多 8 路。"""
+    import os
+    return max(1, min(8, (os.cpu_count() or 4) // 2))
+
+
+def next_material_index(material: Path) -> int:
+    """material 目录下一个可用编号 = 已有最大编号 + 1（并行导出会留空号，不能用文件数推）。"""
+    max_idx = 0
+    for p in material.glob("*_mask.png"):
+        try:
+            max_idx = max(max_idx, int(p.stem[:-5]))
+        except ValueError:
+            continue
+    return max_idx + 1
+
+
 def run(cfg: ProjectConfig, only: str | None = None) -> None:
     pcfg = cfg.sec("preparation")
     base = cfg.out_root() / "preparation"
@@ -58,28 +75,44 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
     markers = cfg.out_root() / ".markers"
     fp = config_fingerprint(cfg, "prepare")
     if stage_done(markers, "prepare", fp):
-        log("prepare", f"已完成（fingerprint={fp}），跳过")
+        log("prepare", f"already done (fingerprint={fp}), skipping")
         return
     material.mkdir(parents=True, exist_ok=True)
 
+    # 只有 role=train 的视频进训练集；role=test 的视频只分割 + 推理，
+    # 用训练好的权重去预测，不污染训练数据。
+    train_videos = cfg.train_videos
+    train_names = {v.name for v in train_videos}
+    only_names = parse_only(only)
+    log("prepare", f"training videos: {[v.name for v in train_videos]}")
+    infer_only = [v.name for v in cfg.videos if v.name not in train_names]
+    if infer_only:
+        log("prepare", f"inference-only (excluded from training): {infer_only}")
+
     # 1) 每个训练视频 -> flat material（连续 start_index 防重名）
-    for v in cfg.train_videos:
-        if only and v.name != only:
+    #    workers 走帧级多进程：0/未配置 = 自动（最多 8 路）
+    workers = int(pcfg.get("workers") or 0)
+    if workers <= 0:
+        workers = _auto_workers()
+    log("prepare", f"parallel workers = {workers} (preparation.workers=0 means auto)")
+    for v in train_videos:
+        if only_names and v.name not in only_names:
             continue
-        start = len(list(material.glob("*_mask.png"))) + 1
+        start = next_material_index(material)
         cmd = [sys.executable, str(PREPARE),
                "--frames_dir", str(v.frames),
                "--masks_dir", str(masks_for(cfg.out_root(), v.name)),
                "--output_dir", str(material),
                "--material_style", "--square_crop",
                "--pad", str(pcfg["pad"]),
+               "--workers", str(workers),
                "--start_index", str(start)]
         if pcfg["keep_masked_only"]:
             cmd.append("--keep_masked_only")
         run_cmd(cmd, log_path=base / f"prepare_{v.name}.log", cwd=REPO)
-        log("prepare", f"[{v.name}] material 累计 {len(list(material.glob('*_mask.png')))} 对")
+        log("prepare", f"[{v.name}] material pairs total: {len(list(material.glob('*_mask.png')))}")
 
-    if only:
+    if only_names:
         return
 
     # 1.5) 跨全部训练视频提取一张纯净背景（同一背景假设）
@@ -91,10 +124,10 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
                "--mask_dilate", str(pcfg.get("bg_mask_dilate", 20)),
                "--inpaint_radius", str(pcfg.get("bg_inpaint_radius", 8)),
                "--max_frames", str(pcfg.get("bg_max_frames", 300))]
-        for v in cfg.train_videos:
+        for v in train_videos:
             cmd += ["--source", str(v.frames), str(masks_for(cfg.out_root(), v.name))]
         run_cmd(cmd, log_path=base / "extract_background.log", cwd=REPO)
-        log("prepare", f"背景图 -> {bg_path}")
+        log("prepare", f"background image -> {bg_path}")
 
     # 2) flatten（holdout -> valsrc）
     valsrc.mkdir(parents=True, exist_ok=True)
@@ -111,7 +144,7 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
     n_tmpl = len([p for p in valsrc.glob("*.jpg") if "_mask" not in p.name])
     idx_max = min(11, n_tmpl - 1)
     if idx_max < 0:
-        raise RuntimeError(f"valsrc 下没有模板 jpg: {valsrc}")
+        raise RuntimeError(f"no template jpg in valsrc: {valsrc}")
     run_cmd([sys.executable, str(GENVAL),
              "--source_dir", str(valsrc),
              "--output_dir", str(valpairs),

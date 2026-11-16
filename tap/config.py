@@ -23,10 +23,27 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
+# 每个阶段真正依赖的标注输入；没列出的标注一律不检查。
+# 分割只依赖 prompt_points，anchor_points 到推理阶段才需要。
+_STAGE_INPUTS = {
+    "segment": ("prompt_points",),
+    "correct": (),
+    "prepare": (),
+    "train": (),
+    "infer": ("anchor_points",),
+    "cycle": ("anchor_points",),
+    "eval": ("gt",),
+}
+_STAGE_NEEDS_FRAMES = {"segment", "correct", "prepare", "infer", "cycle"}
+_STAGE_NEEDS_SAM3 = {"segment", "correct"}
+
 DEFAULTS: Dict[str, Any] = {
     "dataset": {
         "name": "unnamed",
         "ids": [1, 2, 3, 4, 5, 6],
+        # 统一视频列表（自监督训练 + 推理共用同一批）
+        "videos": [],
+        # 向后兼容：旧 yaml 只有 train_videos/test_videos 时，load() 自动合并到 videos
         "train_videos": [],
         "test_videos": [],
     },
@@ -60,13 +77,16 @@ DEFAULTS: Dict[str, Any] = {
         "seed": 42,
         "ckpt_out": "outputs/training",
         "dataset_config": None,   # None = 由 prepare 阶段自动生成
-        # 模型配置（configs/loftr/ 下文件名，不含 .py）：
-        #   eloftr_full             = RepVGG backbone（默认，发布方法）
-        #   eloftr_hrnet_pretrained = ImageNet 预训练 HRNet-W32 backbone
+        # 匹配方式（configs/loftr/ 下文件名，不含 .py）：
+        #   eloftr_full        = 原版（稠密 coarse matching）
+        #   eloftr_full_sparse = 加速版（稀疏 query，语义等价）
+        # backbone 用 training.backbone 单独选（缺省 repvgg），两者正交组合。
+        # 注意：backbone 不放进默认值，否则会给所有老项目补一个字段、
+        # 让 train 阶段的配置指纹全体变化（已有训练标记被误判为失效）。
         "model_config": "eloftr_full",
     },
     "inference": {
-        "search_radius_px": 16,   # 距离限制；0 或 null = 不限制
+        "search_radius_px": "auto",   # 距离限制；auto=相邻帧质心位移p99.9×2（默认）；0/null=关闭
         "blackout_other_ids": True,
         "other_id_fill": "bg_mean",  # bg_mean | zero
         "draw_edge": True,           # 是否描边
@@ -77,6 +97,15 @@ DEFAULTS: Dict[str, Any] = {
         "always_return": True,
         "ckpt": "best",              # best 或具体 .ckpt 路径
         "match_out": "outputs/match",
+        # 循环一致性（cycle 阶段）：回投距离 > 该值（832 像素空间）判为遮挡，
+        # 可视化时画空心点。插件推荐 8。
+        "cycle_thr": 8,
+        # 单模板模式：形态相同的动物只标一只，用它跟每帧每个实例分别匹配。
+        # 开启时推理改用 shared_template_points（只含 1 个 ID 的标注）。
+        "shared_template": False,
+        # cycle 阶段用哪版 mask 做反向匹配；null = 跟推理一致（masks_for 的选择）。
+        # 推理后重跑过分割时，旧 pred 可能对应旧 mask，可用它显式指定（如 masks）
+        "cycle_masks_dir": None,
         # 质心点分支：代码保留，默认关闭（发布方法不含此增广）
         "centroid_dot": {"enabled": False, "marker": "circle", "radius_px": 4},
     },
@@ -89,6 +118,15 @@ DEFAULTS: Dict[str, Any] = {
 }
 
 REQUIRED_VIDEO_KEYS = {"frames"}
+
+
+def _as_bool(v, default: bool = False) -> bool:
+    """YAML 里的开关可能是 true / "true" / 1 / "no" 等写法。"""
+    if v is None:
+        return default
+    if isinstance(v, str):
+        return v.strip().lower() not in ("0", "false", "no", "off", "")
+    return bool(v)
 
 
 def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
@@ -117,6 +155,7 @@ class VideoSpec:
     frames: Path
     prompt_points: Optional[Path] = None   # SAM3 分割播种点（JSON，含 ann_frame_idx）
     anchor_points: Optional[Path] = None   # EloFTR 预测起始点（标准 anchor JSON）
+    shared_template_points: Optional[Path] = None  # 单模板标注（只含 1 个 ID，形态相同的动物共用）
     anchor_frame: int = 0
     gt: Optional[Path] = None              # 测试视频 GT（标准稀疏关键点 CSV）
 
@@ -124,17 +163,18 @@ class VideoSpec:
     def from_dict(role: str, idx: int, d: Dict[str, Any], cfg_dir: Path) -> "VideoSpec":
         missing = REQUIRED_VIDEO_KEYS - d.keys()
         if missing:
-            raise ValueError(f"{role}_videos[{idx}] 缺少必填字段: {sorted(missing)}")
-        if role == "train" and not d.get("prompt_points"):
-            raise ValueError(f"{role}_videos[{idx}] 必须提供 prompt_points（SAM3 播种点）")
-        if role == "test" and not d.get("anchor_points"):
-            raise ValueError(f"{role}_videos[{idx}] 必须提供 anchor_points（预测起始点）")
+            raise ValueError(f"{role}_videos[{idx}] missing required fields: {sorted(missing)}")
+        # 标注是否齐备不在这里校验：train 视频才需要 prompt_points、推理才需要
+        # anchor_points，由 ProjectConfig.validate_inputs(按阶段) 检查，
+        # 否则新加的视频还没标注就加载不了配置。
         return VideoSpec(
             role=role,
             name=str(d.get("name", f"{role}{idx + 1}")),
             frames=_resolve_path(d["frames"], cfg_dir),
             prompt_points=_resolve_path(d["prompt_points"], cfg_dir) if d.get("prompt_points") else None,
             anchor_points=_resolve_path(d["anchor_points"], cfg_dir) if d.get("anchor_points") else None,
+            shared_template_points=(_resolve_path(d["shared_template_points"], cfg_dir)
+                                    if d.get("shared_template_points") else None),
             anchor_frame=int(d.get("anchor_frame", 0)),
             gt=_resolve_path(d["gt"], cfg_dir) if d.get("gt") else None,
         )
@@ -144,8 +184,7 @@ class VideoSpec:
 class ProjectConfig:
     raw: Dict[str, Any]
     cfg_path: Path
-    train_videos: List[VideoSpec] = field(default_factory=list)
-    test_videos: List[VideoSpec] = field(default_factory=list)
+    videos: List[VideoSpec] = field(default_factory=list)
 
     # --- 便捷访问 ---
     @property
@@ -155,6 +194,23 @@ class ProjectConfig:
     @property
     def ids(self) -> List[int]:
         return list(self.raw["dataset"]["ids"])
+
+    @property
+    def train_videos(self) -> List[VideoSpec]:
+        """参与训练的视频（role=train）：只有这些视频进 prepare material 与训练集。
+
+        role=test 的视频只做分割 + 推理，用训练好的权重去预测，不污染训练数据。
+        没有任何 train 视频时退回全部视频，保证老项目（统一 videos 列表、
+        未写 role）行为不变。
+        """
+        vids = [v for v in self.videos if v.role == "train"]
+        return vids or list(self.videos)
+
+    @property
+    def infer_only_videos(self) -> List[VideoSpec]:
+        """只推理、不参与训练的视频（role=test）。"""
+        train_names = {v.name for v in self.train_videos}
+        return [v for v in self.videos if v.name not in train_names]
 
     def sec(self, section: str) -> Dict[str, Any]:
         return self.raw[section]
@@ -167,12 +223,28 @@ class ProjectConfig:
         d.mkdir(parents=True, exist_ok=True)
         return d
 
+    def backbone(self) -> str:
+        """backbone 变体：repvgg（默认）| hrnet。"""
+        b = str(self.sec("training").get("backbone") or "repvgg").strip().lower()
+        return "hrnet" if b.startswith("hrnet") else "repvgg"
+
+    def resolve_model_config(self, name: str | None = None) -> str:
+        """把匹配方式名（原版/加速版）解析成实际 config 文件名，叠加 backbone 变体。
+
+        name 为空时取 training.model_config；老配置里直接写 backbone 变体名
+        （如 eloftr_hrnet_pretrained）也照旧可用。
+        """
+        mc = str(name or self.sec("training").get("model_config") or "eloftr_full")
+        if self.backbone() != "hrnet":
+            return mc
+        return "eloftr_full_sparse_hrnet" if mc == "eloftr_full_sparse" else "eloftr_hrnet_pretrained"
+
     def model_config(self) -> str:
-        """模型配置名（configs/loftr/<name>.py），默认 RepVGG 变体。"""
-        return str(self.sec("training").get("model_config", "eloftr_full"))
+        """训练实际使用的模型配置名（configs/loftr/<name>.py）= 匹配方式 × backbone。"""
+        return self.resolve_model_config()
 
     def variant_tag(self) -> str:
-        """变体目录后缀：默认 RepVGG 为空串（match/），其他为 _<变体名>。"""
+        """变体目录后缀：默认（原版 + RepVGG）为空串（match/），其他为 _<配置名>。"""
         mc = self.model_config()
         return "" if mc == "eloftr_full" else f"_{mc}"
 
@@ -191,29 +263,59 @@ class ProjectConfig:
             user = yaml.safe_load(f) or {}
         merged = _deep_merge(DEFAULTS, user)
 
+        ds = merged["dataset"]
+        # 统一视频列表：优先用 videos；旧 yaml 可能只有 train_videos/test_videos → 自动合并。
+        # role 保留语义：train 视频进训练集，test 视频只分割 + 推理。
+        raw_videos = ds.get("videos") or []
+        role_of: List[str] = []
+        if raw_videos:
+            # 统一列表里没写 role 的老项目按 train 处理（保持「全部参与训练」的旧行为）
+            role_of = [str(v.get("role") or "train").strip().lower() for v in raw_videos]
+        else:
+            train = ds.get("train_videos") or []
+            test = ds.get("test_videos") or []
+            raw_videos = train + test
+            role_of = ["train"] * len(train) + ["test"] * len(test)
+
         pc = ProjectConfig(raw=merged, cfg_path=cfg_path)
-        for i, vd in enumerate(merged["dataset"]["train_videos"]):
-            pc.train_videos.append(VideoSpec.from_dict("train", i, vd, cfg_path.parent))
-        for i, vd in enumerate(merged["dataset"]["test_videos"]):
-            pc.test_videos.append(VideoSpec.from_dict("test", i, vd, cfg_path.parent))
-        if not pc.train_videos:
-            raise ValueError("dataset.train_videos 不能为空")
-        if not pc.test_videos:
-            raise ValueError("dataset.test_videos 不能为空")
+        for i, vd in enumerate(raw_videos):
+            pc.videos.append(VideoSpec.from_dict(role_of[i], i, vd, cfg_path.parent))
+        if not pc.videos:
+            raise ValueError("dataset.videos cannot be empty (add videos on the GUI settings page)")
         return pc
 
-    def validate_inputs(self) -> List[str]:
-        """返回问题列表（空列表 = 全部就绪）。"""
+    def validate_inputs(self, stages: List[str] | None = None,
+                        only: set[str] | None = None) -> List[str]:
+        """返回问题列表（空列表 = 全部就绪）。
+
+        stages 指定要跑的阶段时，只检查这些阶段真正需要的输入：
+        分割只依赖 prompt_points，anchor_points 是推理阶段才用，
+        因此可以先跑完分割、之后再标注 anchor。
+
+        only 指定本次只跑哪些视频时，只校验这些视频，其他视频缺标注不阻塞。
+        """
+        stages = set(stages) if stages else set(_STAGE_INPUTS)
+        need_frames = bool(stages & _STAGE_NEEDS_FRAMES)
+        shared_tmpl = _as_bool(self.raw.get("inference", {}).get("shared_template"))
+        need_labels = sorted({k for s in stages for k in _STAGE_INPUTS.get(s, ())})
+        if "infer" in stages and shared_tmpl:
+            # 单模板推理只需要「只含 1 个 ID」的那份标注，不再要求逐只 anchor
+            need_labels = [l for l in need_labels if l != "anchor_points"]
+            need_labels.append("shared_template_points")
         problems = []
-        for v in self.train_videos + self.test_videos:
-            if not v.frames.is_dir():
-                problems.append(f"[{v.name}] frames 目录不存在: {v.frames}")
-            for label, pp in (("prompt_points", v.prompt_points),
-                              ("anchor_points", v.anchor_points),
-                              ("gt", v.gt)):
-                if pp is not None and not pp.exists():
-                    problems.append(f"[{v.name}] {label} 不存在: {pp}")
-        ck = self.resolve(self.raw["segmentation"]["sam3_ckpt"])
-        if not ck.exists():
-            problems.append(f"SAM3 checkpoint 不存在: {ck}（见 README 下载说明）")
+        for v in self.videos:
+            if only and v.name not in only:
+                continue
+            if need_frames and not v.frames.is_dir():
+                problems.append(f"[{v.name}] frames directory not found: {v.frames}")
+            for label in need_labels:
+                pp = getattr(v, label)
+                if label == "shared_template_points" and shared_tmpl and pp is None:
+                    problems.append(f"[{v.name}] shared-template inference is enabled but no shared-template annotation found")
+                elif pp is not None and not pp.exists():
+                    problems.append(f"[{v.name}] {label} not found: {pp}")
+        if stages & _STAGE_NEEDS_SAM3:
+            ck = self.resolve(self.raw["segmentation"]["sam3_ckpt"])
+            if not ck.exists():
+                problems.append(f"SAM3 checkpoint not found: {ck} (see README for download instructions)")
         return problems

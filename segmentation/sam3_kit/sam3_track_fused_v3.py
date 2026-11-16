@@ -1129,6 +1129,7 @@ def main() -> None:
     inference_state = predictor.init_state(
         video_path=input_video_path,
         offload_video_to_cpu=True,
+        offload_state_to_cpu=True,
         async_loading_frames=True,
     )
     print("Inference state ready")

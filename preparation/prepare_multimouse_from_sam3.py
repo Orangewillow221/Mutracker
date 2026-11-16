@@ -15,6 +15,8 @@ Supported mask layouts under --masks_dir:
 
 import argparse
 import json
+import math
+import multiprocessing as mp
 import re
 import shutil
 from dataclasses import dataclass
@@ -46,6 +48,10 @@ except Exception:
 
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+
+# worker 进程内的运行参数与 per-id 序号（仅 --material_style=false 的单进程路径使用）
+_WORKER_OPTS: Dict = {}
+_SEQ: Dict[int, int] = {}
 
 
 @dataclass
@@ -120,6 +126,15 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=1,
         help="Start index for --material_style naming.",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help=(
+            "帧级并行进程数（默认 1 = 串行）。每帧只解码一次整帧图，多个 id 复用。"
+            ">1 时要求 --material_style；输出编号按帧顺序预分配，结果确定。"
+        ),
     )
     parser.add_argument(
         "--background_image",
@@ -353,6 +368,124 @@ def suppress_other_id_regions(
     return out
 
 
+def _init_worker(opts: Dict) -> None:
+    """进程池初始化：注入本次运行的固定参数，避免逐帧重复 pickle。"""
+    global _WORKER_OPTS, _SEQ
+    _WORKER_OPTS = opts
+    _SEQ = {}
+    try:
+        cv2.setNumThreads(1)
+    except Exception:
+        pass
+
+
+def _process_frame(job: Tuple[int, Path, Dict[int, Path], int]) -> List[Dict]:
+    """处理一帧的所有 id：整帧只解码一次，按 id 升序导出。"""
+    frame_idx, frame_path, frame_masks, block_start = job
+    opts = _WORKER_OPTS
+    output_dir = Path(opts["output_dir"])
+    records: List[Dict] = []
+    img = None
+
+    for pos, (obj_id, mask_path) in enumerate(sorted(frame_masks.items())):
+        if img is None:
+            img = cv2.imread(str(frame_path), cv2.IMREAD_COLOR)
+            if img is None:
+                return records
+        mask = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
+        if mask is None:
+            continue
+
+        img_used = img
+        if opts["suppress_other_ids"]:
+            img_used = suppress_other_id_regions(img, frame_masks, obj_id, opts["suppress_fill"])
+
+        mask_bin = (mask > 127).astype(np.uint8) * 255
+        area = int((mask_bin > 0).sum())
+        bbox_raw = find_bbox_from_mask(mask_bin, 0)
+        if bbox_raw is None or area < opts["min_area"]:
+            records.append({
+                "obj_id": obj_id, "frame_idx": frame_idx, "valid": False,
+                "src_image": str(frame_path), "src_mask": str(mask_path),
+                "bbox": [0, 0, 0, 0], "area": area, "out_name": None,
+            })
+            continue
+
+        x0, y0, x1, y1 = bbox_raw
+        if opts["square_crop"]:
+            crop_img, crop_mask = crop_square_with_padding(
+                img_used, mask_bin, bbox_raw, opts["pad"])
+        else:
+            x0p = max(0, x0 - opts["pad"])
+            y0p = max(0, y0 - opts["pad"])
+            x1p = min(x1 + opts["pad"], img_used.shape[1])
+            y1p = min(y1 + opts["pad"], img_used.shape[0])
+            crop_img = img_used[y0p:y1p, x0p:x1p].copy()
+            crop_mask = mask_bin[y0p:y1p, x0p:x1p].copy()
+
+        # 与旧版一致：meta 里记录的是未加 pad 的 mask bbox
+        bbox = bbox_raw
+
+        if opts["keep_masked_only"]:
+            crop_img[~(crop_mask > 0)] = 0
+
+        if opts["resize"] > 0:
+            crop_img = resize_square(crop_img, opts["resize"], interpolation=cv2.INTER_LINEAR)
+            crop_mask = resize_square(crop_mask, opts["resize"], interpolation=cv2.INTER_NEAREST)
+
+        if opts["draw_centroid_dot"]:
+            draw_centroid_dot(crop_img, crop_mask, radius_px=opts["centroid_dot_radius_px"])
+
+        if opts["material_style"]:
+            # 每帧预留 len(frame_masks) 个槽位，无效 mask 留空号，编号不冲突
+            out_name = f"{block_start + pos:06d}"
+            out_img = output_dir / f"{out_name}.jpg"
+            out_mask = output_dir / f"{out_name}_mask.png"
+        else:
+            idx = _SEQ.get(obj_id, 0)
+            out_name = f"{idx:06d}"
+            out_img = output_dir / f"id_{obj_id:02d}" / "images" / f"{out_name}.jpg"
+            out_mask = output_dir / f"id_{obj_id:02d}" / "masks" / f"{out_name}_mask.png"
+            _SEQ[obj_id] = idx + 1
+
+        img_ok = cv2.imwrite(str(out_img), crop_img)
+        mask_ok = cv2.imwrite(str(out_mask), crop_mask)
+        if not (img_ok and mask_ok):
+            continue
+
+        records.append({
+            "obj_id": obj_id, "frame_idx": frame_idx, "valid": True,
+            "src_image": str(frame_path), "src_mask": str(mask_path),
+            "bbox": bbox, "area": area, "out_name": out_name,
+        })
+
+    return records
+
+
+def _process_chunk(chunk: List[Tuple[int, Path, Dict[int, Path], int]]) -> List[Dict]:
+    out: List[Dict] = []
+    for job in chunk:
+        out.extend(_process_frame(job))
+    return out
+
+
+def _run_jobs(jobs: List[Tuple[int, Path, Dict[int, Path], int]], opts: Dict, n_workers: int):
+    """按帧顺序产出结果；多进程时分块并行、按块顺序回收，保证输出确定。"""
+    if n_workers <= 1:
+        _init_worker(opts)
+        for job in jobs:
+            yield _process_frame(job)
+        return
+
+    n_chunks = min(len(jobs), n_workers * 8)
+    chunk_size = math.ceil(len(jobs) / n_chunks)
+    chunks = [jobs[i:i + chunk_size] for i in range(0, len(jobs), chunk_size)]
+    ctx = mp.get_context("fork")
+    with ctx.Pool(n_workers, initializer=_init_worker, initargs=(opts,)) as pool:
+        for records in pool.imap(_process_chunk, chunks, chunksize=1):
+            yield records
+
+
 def main() -> None:
     args = parse_args()
     frames_dir = Path(args.frames_dir)
@@ -430,119 +563,87 @@ def main() -> None:
         "suppress_fill": args.suppress_fill if args.suppress_other_ids else None,
         "ids": {},
     }
-    material_manifest = []
-    next_material_idx = args.start_index
+    # ---- 2) 逐帧导出：整帧只解码一次，多个 id 复用；--workers > 1 时帧级并行 ----
+    if not args.material_style:
+        for obj_id in all_ids:
+            (output_dir / f"id_{obj_id:02d}" / "images").mkdir(parents=True, exist_ok=True)
+            (output_dir / f"id_{obj_id:02d}" / "masks").mkdir(parents=True, exist_ok=True)
 
+    jobs: List[Tuple[int, Path, Dict[int, Path], int]] = []
+    keep_ids = set(all_ids)
+    next_material_idx = args.start_index
+    for frame_idx in sorted(mask_index.keys()):
+        frame_path = frame_map.get(frame_idx)
+        if frame_path is None:
+            continue
+        frame_masks = {i: p for i, p in mask_index.get(frame_idx, {}).items() if i in keep_ids}
+        if not frame_masks:
+            continue
+        # material_style：每帧预留 len(frame_masks) 个槽位，无效 mask 只留空号，编号不冲突
+        jobs.append((frame_idx, frame_path, frame_masks, next_material_idx))
+        next_material_idx += len(frame_masks)
+
+    opts = {
+        "output_dir": str(output_dir),
+        "material_style": bool(args.material_style),
+        "square_crop": bool(args.square_crop),
+        "pad": int(args.pad),
+        "min_area": int(args.min_area),
+        "keep_masked_only": bool(args.keep_masked_only),
+        "resize": int(args.resize),
+        "draw_centroid_dot": bool(args.draw_centroid_dot),
+        "centroid_dot_radius_px": int(args.centroid_dot_radius_px),
+        "suppress_other_ids": bool(args.suppress_other_ids),
+        "suppress_fill": str(args.suppress_fill),
+    }
+
+    n_workers = max(1, int(args.workers))
+    if n_workers > 1 and not args.material_style:
+        print("[warn] --workers > 1 仅支持 --material_style，已回退为单进程", flush=True)
+        n_workers = 1
+    if n_workers > 1:
+        print(f"[parallel] frame-level workers={n_workers}, frames={len(jobs)}", flush=True)
+
+    valid_counts: Dict[int, int] = {obj_id: 0 for obj_id in all_ids}
+    metas: Dict[int, List[CropMeta]] = {obj_id: [] for obj_id in all_ids}
+    manifest_path = output_dir / "material_manifest.jsonl"
+    manifest_file = manifest_path.open("w", encoding="utf-8") if args.material_style else None
+    try:
+        for frame_records in _run_jobs(jobs, opts, n_workers):
+            for rec in frame_records:
+                obj_id = rec["obj_id"]
+                meta = CropMeta(
+                    frame_idx=rec["frame_idx"],
+                    src_image=rec["src_image"],
+                    src_mask=rec["src_mask"],
+                    bbox_xyxy=list(rec["bbox"]),
+                    mask_area=rec["area"],
+                    valid=rec["valid"],
+                )
+                if not rec["valid"]:
+                    metas[obj_id].append(meta)
+                    continue
+                valid_counts[obj_id] += 1
+                if manifest_file is not None:
+                    manifest_file.write(json.dumps({
+                        "name": rec["out_name"],
+                        "obj_id": obj_id,
+                        "frame_idx": rec["frame_idx"],
+                        "src_image": rec["src_image"],
+                        "src_mask": rec["src_mask"],
+                    }, ensure_ascii=True) + "\n")
+                else:
+                    metas[obj_id].append(meta)
+    finally:
+        if manifest_file is not None:
+            manifest_file.close()
+
+    # ---- 3) 汇总：过滤过短的 track、写 meta/pairs ----
     for obj_id in all_ids:
         id_root = output_dir / f"id_{obj_id:02d}"
         id_img_dir = id_root / "images"
         id_mask_dir = id_root / "masks"
-        if not args.material_style:
-            id_img_dir.mkdir(parents=True, exist_ok=True)
-            id_mask_dir.mkdir(parents=True, exist_ok=True)
-
-        metas: List[CropMeta] = []
-        valid_counter = 0
-        export_idx = 0
-
-        for frame_idx in sorted(mask_index.keys()):
-            frame_path = frame_map.get(frame_idx)
-            if frame_path is None:
-                continue
-            frame_masks = mask_index.get(frame_idx, {})
-            mask_path = frame_masks.get(obj_id)
-            if mask_path is None:
-                continue
-
-            img = cv2.imread(str(frame_path), cv2.IMREAD_COLOR)
-            mask = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
-            if img is None or mask is None:
-                continue
-
-            if args.suppress_other_ids:
-                img = suppress_other_id_regions(
-                    img, frame_masks, obj_id, str(args.suppress_fill)
-                )
-
-            mask_bin = (mask > 127).astype(np.uint8) * 255
-            area = int((mask_bin > 0).sum())
-            bbox = find_bbox_from_mask(mask_bin, 0)
-            if bbox is None or area < args.min_area:
-                metas.append(
-                    CropMeta(
-                        frame_idx=frame_idx,
-                        src_image=str(frame_path),
-                        src_mask=str(mask_path),
-                        bbox_xyxy=[0, 0, 0, 0],
-                        mask_area=area,
-                        valid=False,
-                    )
-                )
-                continue
-
-            x0, y0, x1, y1 = bbox
-            if args.square_crop:
-                crop_img, crop_mask = crop_square_with_padding(img, mask_bin, bbox, args.pad)
-            else:
-                x0p = max(x0 - args.pad, 0)
-                y0p = max(y0 - args.pad, 0)
-                x1p = min(x1 + args.pad, img.shape[1])
-                y1p = min(y1 + args.pad, img.shape[0])
-                crop_img = img[y0p:y1p, x0p:x1p].copy()
-                crop_mask = mask_bin[y0p:y1p, x0p:x1p].copy()
-
-            if args.keep_masked_only:
-                fg = crop_mask > 0
-                crop_img[~fg] = 0
-
-            if args.resize > 0:
-                crop_img = resize_square(crop_img, args.resize, interpolation=cv2.INTER_LINEAR)
-                crop_mask = resize_square(crop_mask, args.resize, interpolation=cv2.INTER_NEAREST)
-
-            # ---- Centroid dot anchor ----
-            # Draw AFTER any resize so the dot radius stays at the fixed pixel size
-            # requested by the flag (matching 3px visual signature across all scales).
-            # Dot is drawn on crop coordinates, exactly on the mask foreground.
-            if args.draw_centroid_dot:
-                draw_centroid_dot(
-                    crop_img, crop_mask, radius_px=args.centroid_dot_radius_px
-                )
-
-            if args.material_style:
-                out_name = f"{next_material_idx:06d}"
-                out_img = output_dir / f"{out_name}.jpg"
-                out_mask = output_dir / f"{out_name}_mask.png"
-            else:
-                out_name = f"{export_idx:06d}"
-                out_img = id_img_dir / f"{out_name}.jpg"
-                out_mask = id_mask_dir / f"{out_name}_mask.png"
-            cv2.imwrite(str(out_img), crop_img)
-            cv2.imwrite(str(out_mask), crop_mask)
-
-            if args.material_style:
-                material_manifest.append(
-                    {
-                        "name": out_name,
-                        "obj_id": obj_id,
-                        "frame_idx": frame_idx,
-                        "src_image": str(frame_path),
-                        "src_mask": str(mask_path),
-                    }
-                )
-                next_material_idx += 1
-
-            metas.append(
-                CropMeta(
-                    frame_idx=frame_idx,
-                    src_image=str(frame_path),
-                    src_mask=str(mask_path),
-                    bbox_xyxy=bbox,
-                    mask_area=area,
-                    valid=True,
-                )
-            )
-            valid_counter += 1
-            export_idx += 1
+        valid_counter = valid_counts[obj_id]
 
         if valid_counter < args.min_frames_per_id:
             # Remove tiny tracks to avoid polluting training/inference data.
@@ -567,7 +668,7 @@ def main() -> None:
         else:
             meta_jsonl = id_root / "meta.jsonl"
             with meta_jsonl.open("w", encoding="utf-8") as f:
-                for m in metas:
+                for m in metas[obj_id]:
                     f.write(json.dumps(m.__dict__, ensure_ascii=True) + "\n")
 
             # Generate 0->all matching list for downstream scripts.
@@ -586,12 +687,8 @@ def main() -> None:
             }
 
     if args.material_style:
-        manifest_path = output_dir / "material_manifest.jsonl"
-        with manifest_path.open("w", encoding="utf-8") as f:
-            for row in material_manifest:
-                f.write(json.dumps(row, ensure_ascii=True) + "\n")
         summary["material_manifest"] = str(manifest_path)
-        summary["material_count"] = len(material_manifest)
+        summary["material_count"] = int(sum(valid_counts.values()))
 
     if args.background_image:
         bg_src = Path(args.background_image)

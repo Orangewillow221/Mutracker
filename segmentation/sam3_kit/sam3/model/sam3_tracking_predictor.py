@@ -603,7 +603,12 @@ class Sam3TrackerPredictor(Sam3TrackerBase):
                 "object_score_logits"
             ]
             if self.use_memory_selection:
-                consolidated_out["iou_score"][obj_idx : obj_idx + 1] = out["iou_score"]
+                # NOTE: out 可能来自 `add_new_mask` 等 run_mem_encoder=False
+                # 分支，此时字典里不含 iou_score（memory encoder 没跑）。
+                # 这种对象我们保守地给 0.0——表示 "不参与 memory 冗余过滤"，
+                # 等同于强保留在 memory 里——对 prompt/手动干预帧反而是正确语义。
+                if "iou_score" in out:
+                    consolidated_out["iou_score"][obj_idx : obj_idx + 1] = out["iou_score"]
         # Optionally, apply non-overlapping constraints on the consolidated scores
         # and rerun the memory encoder
         if run_mem_encoder:

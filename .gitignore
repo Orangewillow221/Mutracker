@@ -9,12 +9,29 @@ checkpoints/
 __pycache__/
 *.py[cod]
 *.egg-info/
+/build/
+/dist/
 .ipynb_checkpoints/
 
-# 数据/大文件
+# 数据/大文件（发布时只保留代码与配置）
 data/
+workspace/
 *.mp4
 *.avi
+val_visualizations/
+
+# 项目标注数据（不随代码发布）
+configs/*_inputs/
+whisker_elife_trainpack/frames/
+whisker_elife_trainpack/masks/
+whisker_elife_trainpack/material/
+whisker_elife_trainpack/val_pairs/
+whisker_elife_trainpack/inputs/
+
+# 备份/临时文件
+*.bak*
+*.orig
+*.rej
 
 # 系统/编辑器
 .DS_Store

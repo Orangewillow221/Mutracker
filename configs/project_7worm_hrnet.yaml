@@ -10,49 +10,49 @@ dataset:
   ids: [1, 2, 3, 4, 5, 6, 7]
   train_videos:
     - name: seq1
-      frames: /mnt/vdc1/zichen_liu/7wormcut/seq1_frames
+      frames: data/7wormcut/seq1_frames
       prompt_points: ./7worm_inputs/seq1_prompt.json
     - name: seq2
-      frames: /mnt/vdc1/zichen_liu/7wormcut/seq2_frames
+      frames: data/7wormcut/seq2_frames
       prompt_points: ./7worm_inputs/seq2_prompt.json
     - name: seq3
-      frames: /mnt/vdc1/zichen_liu/7wormcut/seq3_frames
+      frames: data/7wormcut/seq3_frames
       prompt_points: ./7worm_inputs/seq3_prompt.json
     - name: seq4
-      frames: /mnt/vdc1/zichen_liu/7wormcut/seq4_frames
+      frames: data/7wormcut/seq4_frames
       prompt_points: ./7worm_inputs/seq4_prompt.json
     - name: seq5
-      frames: /mnt/vdc1/zichen_liu/7wormcut/seq5_frames
+      frames: data/7wormcut/seq5_frames
       prompt_points: ./7worm_inputs/seq5_prompt.json
   test_videos:
     - name: seq1
-      frames: /mnt/vdc1/zichen_liu/7wormcut/seq1_frames
+      frames: data/7wormcut/seq1_frames
       anchor_points: ./7worm_inputs/seq1_anchor.json
       anchor_frame: 0
       gt: ./7worm_inputs/seq1_gt.csv
     - name: seq2
-      frames: /mnt/vdc1/zichen_liu/7wormcut/seq2_frames
+      frames: data/7wormcut/seq2_frames
       anchor_points: ./7worm_inputs/seq2_anchor.json
       anchor_frame: 0
       gt: ./7worm_inputs/seq2_gt.csv
     - name: seq3
-      frames: /mnt/vdc1/zichen_liu/7wormcut/seq3_frames
+      frames: data/7wormcut/seq3_frames
       anchor_points: ./7worm_inputs/seq3_anchor.json
       anchor_frame: 0
       gt: ./7worm_inputs/seq3_gt.csv
     - name: seq4
-      frames: /mnt/vdc1/zichen_liu/7wormcut/seq4_frames
+      frames: data/7wormcut/seq4_frames
       anchor_points: ./7worm_inputs/seq4_anchor.json
       anchor_frame: 0
       gt: ./7worm_inputs/seq4_gt.csv
     - name: seq5
-      frames: /mnt/vdc1/zichen_liu/7wormcut/seq5_frames
+      frames: data/7wormcut/seq5_frames
       anchor_points: ./7worm_inputs/seq5_anchor.json
       anchor_frame: 0
       gt: ./7worm_inputs/seq5_gt.csv
 
 segmentation:
-  sam3_ckpt: /mnt/vdc1/zichen_liu/sam3/sam3.pt
+  sam3_ckpt: checkpoints/sam3.pt
   near_iou: 0.35
   bidir: true
 
@@ -65,7 +65,8 @@ training:
   epochs: 1200
   batch_size: 4     # per-GPU；如显存不足可降为 2
   seed: 42
-  model_config: eloftr_hrnet_pretrained   # RepVGG 变体改为 eloftr_full
+  model_config: eloftr_full   # 原版 eloftr_full | 加速版 eloftr_full_sparse
+  backbone: hrnet             # repvgg（默认）| hrnet
 
 inference:
   search_radius_px: 16

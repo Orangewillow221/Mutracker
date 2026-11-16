@@ -17,7 +17,7 @@ def _load_img_as_tensor(img_path, image_size):
     img_pil = Image.open(img_path)
     img_np = np.array(img_pil.convert("RGB").resize((image_size, image_size)))
     if img_np.dtype == np.uint8:  # np.uint8 is expected for JPEG images
-        img_np = img_np / 255.0
+        img_np = img_np.astype(np.float32) / 255.0
     else:
         raise RuntimeError(f"Unknown image dtype: {img_np.dtype} on {img_path}")
     img = torch.from_numpy(img_np).permute(2, 0, 1)
@@ -42,8 +42,9 @@ class AsyncVideoFrameLoader:
         self.img_paths = img_paths
         self.image_size = image_size
         self.offload_video_to_cpu = offload_video_to_cpu
-        self.img_mean = img_mean
-        self.img_std = img_std
+        # 以 fp16 存储帧（每帧 ~6.1MB，而非 fp32 的 12.2MB / float64 的 24.4MB）
+        self.img_mean = img_mean.half() if torch.is_tensor(img_mean) else img_mean
+        self.img_std = img_std.half() if torch.is_tensor(img_std) else img_std
         # items in `self.images` will be loaded asynchronously
         self.images = [None] * len(img_paths)
         # catch and raise any exceptions in the async loading thread
@@ -79,6 +80,7 @@ class AsyncVideoFrameLoader:
         img, video_height, video_width = _load_img_as_tensor(
             self.img_paths[index], self.image_size
         )
+        img = img.half()
         self.video_height = video_height
         self.video_width = video_width
         # normalize by mean and std
@@ -167,7 +169,8 @@ def load_video_frames_from_jpg_images(
     frame_names = [
         p
         for p in os.listdir(jpg_folder)
-        if os.path.splitext(p)[-1] in [".jpg", ".jpeg", ".JPG", ".JPEG"]
+        if os.path.splitext(p)[-1].lower() in [".jpg", ".jpeg", ".png"]
+        and os.path.splitext(p)[0].isdigit()
     ]
     frame_names.sort(key=lambda p: int(os.path.splitext(p)[0]))
     num_frames = len(frame_names)

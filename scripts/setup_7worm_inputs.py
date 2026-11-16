@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """为 7worm 数据集生成标准输入（基于原视频帧）。
    GT 帧号 ×10 映射到原视频（clip 第 N 帧 = 原视频第 N*10 帧）。"""
-import csv, json, re
+import csv, json, os, re
 from pathlib import Path
 
-SRC = Path("/mnt/vdc1/zichen_liu/7worm_clips5人_CSV")
-OUT = Path("/mnt/vdc1/zichen_liu/trackanypoint_run/configs/7worm_inputs")
+SRC = Path(os.environ.get("TAP_7WORM_SRC", "data/7worm_clips5_CSV"))
+OUT = Path(os.environ.get("TAP_7WORM_OUT", "configs/7worm_inputs"))
 OUT.mkdir(parents=True, exist_ok=True)
 
 # 数据集结构：第一层 1..5 = 5 个标注者；每个标注者目录下的

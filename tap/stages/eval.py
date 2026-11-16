@@ -22,4 +22,4 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
     if only:
         cmd += ["--only", only]
     run_cmd(cmd, log_path=cfg.out_root() / f"eval{cfg.variant_tag()}.log", cwd=REPO)
-    log("eval", f"完成，结果见 {cfg.metrics_dir()}")
+    log("eval", f"done, results in {cfg.metrics_dir()}")

@@ -58,9 +58,10 @@ from sam3_overlap_recovery import (
 )
 from sam3.model_builder import build_sam3_video_model
 
-# 权重解析顺序: SAM3_CHECKPOINT 环境变量 → modelscope 默认缓存 → 原开发机路径
+# 权重解析顺序: SAM3_CHECKPOINT 环境变量 → 项目内 checkpoints/ → modelscope 缓存
+_REPO = Path(__file__).resolve().parents[2]
 checkpoint_path = os.environ.get(
-    "SAM3_CHECKPOINT", "/mnt/vdc1/zichen_liu/sam3/sam3.pt"
+    "SAM3_CHECKPOINT", str(_REPO / "checkpoints" / "sam3.pt")
 )
 _ckpt_local = os.path.expanduser(
     "~/.cache/modelscope/hub/models/facebook/sam3/sam3.pt"
@@ -793,6 +794,7 @@ def main() -> None:
     inference_state = predictor.init_state(
         video_path=input_video_path,
         offload_video_to_cpu=True,
+        offload_state_to_cpu=True,
         async_loading_frames=True,
     )
     print("Inference state ready")
