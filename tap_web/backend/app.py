@@ -74,13 +74,14 @@ def create_app() -> FastAPI:
 
         @app.get("/{full_path:path}")
         async def serve_spa(full_path: str):
-            """SPA fallback —— 所有非 API 路径都返回 index.html。
+            """SPA fallback —— 非 API 路径返回前端页面。
+            默认英文（index_en.html）；中文在 /index.html，页面内可切换并记住选择。
             HTML 返回加 no-cache，避免浏览器用旧版前端缓存。"""
             f = _frontend_dist / full_path
             if full_path and f.is_file():
                 r = FileResponse(f)
             else:
-                r = FileResponse(_frontend_dist / "index.html")
+                r = FileResponse(_frontend_dist / "index_en.html")
             # HTML 强制不缓存，JS/CSS 可以缓存
             if full_path == "" or f.suffix.lower() in (".html", ".htm") or not full_path:
                 r.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"

@@ -65,13 +65,16 @@ points.json 格式：`{"ann_frame_idx": K, "id_points": {"1": [[x,y]x3], ...}}`
 依赖：Python 3.9+、torch（含 CUDA）、opencv-python、numpy、matplotlib，
 以及 `sam3/` 所需的 hydra-core、omegaconf、timm、einops、huggingface_hub 等。
 
-SAM3 权重 `sam3.pt`（约 3.4GB）不随包分发，通过环境变量指定：
+SAM3 权重 `sam3.pt`（约 3.4GB）不随包分发，来源为 HuggingFace 官方仓库 `facebook/sam3`：
 
 ```bash
-export SAM3_CHECKPOINT=/path/to/sam3.pt
+hf download facebook/sam3 sam3.pt --local-dir checkpoints
+# 或
+python -c "from huggingface_hub import hf_hub_download as d; print(d('facebook/sam3', 'sam3.pt'))"
 ```
 
-未设置时依次回退到 modelscope 缓存 `~/.cache/modelscope/hub/models/facebook/sam3/sam3.pt`。
+解析顺序：环境变量 `SAM3_CHECKPOINT` > `<repo>/checkpoints/sam3.pt` > modelscope 缓存
+`~/.cache/modelscope/hub/models/facebook/sam3/sam3.pt`；均未命中时由 `huggingface_hub` 自动下载。
 
 ## 2. 输入格式
 

@@ -203,7 +203,7 @@
           </span>
           <button @click="savePoints" class="ml-2 bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 text-sm font-medium">💾 保存</button>
           <!-- AI 推荐锚帧按钮 -->
-          <div class="ml-2 relative" v-if="kind==='prompt_points'">
+          <div class="ml-2 relative" v-if="kind==='prompt_points' || kind==='anchor_points'">
             <button @click="toggleAnchorSuggest"
                     :class="['rounded px-3 py-1 text-sm font-medium',
                              anchorSuggestLoading ? 'bg-slate-600' : 'bg-amber-600 hover:bg-amber-500']">
@@ -212,7 +212,7 @@
               <span v-if="anchorSuggestRows.length" class="ml-1 text-xs opacity-80">({{ anchorSuggestRows.length }})</span>
             </button>
             <div v-if="anchorSuggestShow"
-                 class="absolute right-0 mt-2 w-72 bg-slate-800 border border-slate-600 rounded-lg shadow-xl z-50 p-2">
+                 class="absolute right-0 bottom-full mb-2 w-72 bg-slate-800 border border-slate-600 rounded-lg shadow-xl z-50 p-2">
               <div class="flex gap-1 mb-2">
                 <button @click="runAnchorSuggest('geom')"
                         :class="['flex-1 rounded px-2 py-1 text-xs font-medium',
@@ -222,7 +222,7 @@
                 <button @click="runAnchorSuggest('dense')"
                         :class="['flex-1 rounded px-2 py-1 text-xs font-medium',
                                  anchorSuggestMethod==='dense' ? 'bg-amber-600 text-white' : 'bg-slate-700 hover:bg-slate-600 text-slate-300']">
-                  Dense（GPU）
+                  几何 + Dense（GPU）
                 </button>
               </div>
               <div v-if="anchorSuggestLoading" class="text-xs text-slate-400 text-center py-4">分析中...</div>
@@ -765,9 +765,7 @@
       <h2 class="text-lg font-bold mb-4">新建项目</h2>
       <label class="text-xs text-slate-400">项目名</label>
       <input v-model="newProj.name" class="w-full bg-slate-900 rounded px-2 py-1 mb-3">
-      <label class="text-xs text-slate-400">ID 数量</label>
-      <input v-model.number="newProj.idCount" type="number" min="1" placeholder="6" class="w-full bg-slate-900 rounded px-2 py-1 mb-1">
-      <div class="text-xs text-slate-500 mb-4">将自动生成 ID 1 … {{ newProj.idCount || 0 }}，之后可在设置页或标注页增删改名</div>
+      <div class="text-xs text-slate-500 mb-4">ID 在标注页增删：建好项目后，标注时按需添加/删除个体</div>
       <div class="flex justify-end gap-2">
         <button @click="showCreate=false" class="bg-slate-700 rounded px-3 py-1">取消</button>
         <button @click="doCreate" class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1">创建</button>
@@ -965,7 +963,7 @@ window.__tapApp = createApp({
     const curProject = ref('');
     const curProjectCfg = ref(null);
     const showCreate = ref(false);
-    const newProj = ref({ name: '', idCount: 6 });
+    const newProj = ref({ name: '' });
 
     const curVideo = ref('');
     const role = ref('video');  // URL 路径占位：统一 video（不再区分 train/test）
@@ -1251,12 +1249,6 @@ window.__tapApp = createApp({
     const paramFields = [
       { key: 'dataset_name', label: '数据集名（决定 outputs 子目录）', path: 'dataset.name', type: 'text',
         hint: '决定 outputs/<name> 子目录名，推理/评估结果都按它隔离' },
-      { key: 'ids', label: 'ID 列表（逗号分隔）', path: 'dataset.ids', type: 'ids',
-        hint: '要追踪的目标个体 ID，用英文逗号分隔，如 1,2,3,4,5,6' },
-      { key: 'repo_root', label: '工作仓库根（web.repo_root）', path: 'web.repo_root', type: 'text',
-        hint: '绑定外部工作仓库，产物/训练日志/配置路径都按此解析；留空用内置仓库' },
-      { key: 'web_python', label: '流水线解释器（web.python）', path: 'web.python', type: 'text',
-        hint: '跑分割/训练/推理用的 Python 解释器绝对路径，留空用默认' },
       { key: 'sam3_ckpt', label: '分割 SAM3 权重', path: 'segmentation.sam3_ckpt', type: 'text',
         hint: 'SAM3 checkpoint 文件路径（.pt），仅分割/修正阶段需要' },
       { key: 'near_iou', label: '分割 near_iou', path: 'segmentation.near_iou', type: 'number',
@@ -2127,13 +2119,11 @@ window.__tapApp = createApp({
     }
 
     async function doCreate() {
-      const n = parseInt(newProj.value.idCount) || 0;
-      if (!newProj.value.name || n < 1) return;
-      const ids = Array.from({ length: n }, (_, i) => i + 1);
+      if (!newProj.value.name) return;
       const name = newProj.value.name;
-      await API('/projects', { method: 'POST', body: JSON.stringify({ name, ids }) });
+      await API('/projects', { method: 'POST', body: JSON.stringify({ name }) });
       showCreate.value = false;
-      newProj.value = { name: '', idCount: 6 };
+      newProj.value = { name: '' };
       await loadProjects();
       await openProject(name);   // 建完直接进入项目，否则新项目没有页签可点
       switchTab('settings');     // 空项目先引导去「设置」加视频

@@ -3,6 +3,8 @@
 配置驱动的「任意视频」多目标关键点追踪全流程：SAM3 分割 → EloFTR 训练 → 测试集传播推理 → RMSE/HOTA 指标。
 一个 project YAML 完整描述一个数据集，五个阶段既可串联也可单独执行。
 
+Web GUI 使用说明见 [WEB_GUIDE.md](WEB_GUIDE.md)；英文文档见 [README_EN.md](README_EN.md) / [WEB_GUIDE_EN.md](WEB_GUIDE_EN.md)。
+
 ## 目录
 
 1. [流程概览](#流程概览)
@@ -11,11 +13,12 @@
 4. [快速开始](#快速开始)
 5. [分阶段详解](#分阶段详解) —— 每一步做什么、产物在哪、如何检查、如何重跑
 6. [训练完成后如何推理不同视频](#训练完成后如何推理不同视频) —— 换视频/加视频的完整教程
-7. [关键配置（inference 段）](#关键配置inference-段)
-8. [断点、重跑与排错](#断点重跑与排错)
-9. [GPU 与多卡用法](#gpu-与多卡用法)
-10. [目录结构](#目录结构)
-11. [内置示例](#内置示例)
+7. [加速开关：稀疏 coarse matching](#加速开关稀疏-coarse-matching)
+8. [关键配置（inference 段）](#关键配置inference-段)
+9. [断点、重跑与排错](#断点重跑与排错)
+10. [GPU 与多卡用法](#gpu-与多卡用法)
+11. [目录结构](#目录结构)
+12. [内置示例](#内置示例)
 
 ## 流程概览
 
@@ -72,7 +75,19 @@ TAP_PYTHON_SLEAP=/path/to/envs/sleap/bin/python \
 ```
 
 权重：
-- SAM3 权重 `sam3.pt` 放到 YAML 中 `segmentation.sam3_ckpt` 指向的位置（默认 `checkpoints/sam3.pt`，约 3.4GB，从内部模型发布处下载）。
+- SAM3 权重（`sam3.pt`，约 3.4GB）**不随仓库分发**，从 HuggingFace 官方仓库 `facebook/sam3` 获取：
+
+  ```bash
+  # 方式 A：官方 CLI（新版为 hf，旧版为 huggingface-cli）
+  hf download facebook/sam3 sam3.pt --local-dir checkpoints
+
+  # 方式 B：直接用 Python（不依赖 CLI 版本）
+  python -c "from huggingface_hub import hf_hub_download as d; print(d('facebook/sam3', 'sam3.pt'))"
+  ```
+
+  放到 `checkpoints/sam3.pt`（即 YAML 中 `segmentation.sam3_ckpt` 的默认值）。
+  加载顺序：`SAM3_CHECKPOINT` 环境变量 > `<repo>/checkpoints/sam3.pt` > `~/.cache/modelscope/hub/models/facebook/sam3/sam3.pt`；
+  三者都没有且调用处未指定路径时，会自动通过 `huggingface_hub` 下载到 HF 缓存。GUI 可在设置页直接填权重路径。
 - HRNet backbone（`training.backbone: hrnet`）的 ImageNet 预训练权重按此顺序查找：
   环境变量 `ELOFTR_HRNET_CKPT` > HuggingFace 缓存 > timm 自动下载。
 
@@ -426,5 +441,10 @@ logs/tb_logs/              训练 ckpt 与 TensorBoard 日志（git 忽略）
 
 ## 内置示例
 
-`configs/project_zzzworm.yaml` 为 6 目标线虫数据集的复现配置（5 个视频，帧 0 锚点，
-GT 为偶数 10× 采样帧）；其标准输入在 `configs/zzzworm_inputs/`，帧/权重路径按本机环境修改。
+仓库自带若干模板配置，展示真实数据集的完整写法：
+
+- `configs/project_zzzworm.yaml`：6 目标线虫数据集（5 个视频，帧 0 锚点，GT 为偶数 10× 采样帧）
+- `configs/project_7worm.yaml` / `project_7worm_hrnet.yaml`：7 目标数据集，含 HRNet backbone 变体
+
+**输入文件（帧目录、prompt/anchor JSON、GT CSV）与模型权重不随仓库分发**，请按「输入文件格式」自行准备，
+再把 YAML 里的路径改成自己的；首次使用建议从 `configs/project_template.yaml` 复制起步（见「快速开始」）。

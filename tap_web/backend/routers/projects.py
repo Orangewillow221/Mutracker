@@ -124,7 +124,8 @@ def create_project(body: dict):
     name = body.get("name", "").strip()
     if not name:
         raise HTTPException(400, "name cannot be empty")
-    ids = body.get("ids", list(range(1, 7)))
+    # 创建时只建一个占位 ID；实际个体数在标注页增删（保存会写回 dataset.ids）
+    ids = body.get("ids") or [1]
     ws = _get_workspace()
     try:
         paths = ws.create_project(name)

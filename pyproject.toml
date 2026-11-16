@@ -44,7 +44,7 @@ include-package-data = true
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["tap*", "tap_web*", "src*", "configs*"]
-exclude = ["tap_web.frontend*"]
+exclude = ["tap_web.frontend*", "configs.data*"]
 namespaces = true
 
 [tool.setuptools.package-data]

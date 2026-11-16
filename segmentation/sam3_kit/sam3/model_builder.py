@@ -558,7 +558,7 @@ def build_sam3_image_model(
     bpe_path=None,
     device="cuda" if torch.cuda.is_available() else "cpu",
     eval_mode=True,
-    checkpoint_path='/home/zichen.liu/.cache/modelscope/hub/models/facebook/sam3/sam3.pt',
+    checkpoint_path=None,
     load_from_HF=True,
     enable_segmentation=True,
     enable_inst_interactivity=False,

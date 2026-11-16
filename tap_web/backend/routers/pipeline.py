@@ -12,13 +12,14 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
-from ..anchor_select import suggest_anchor_dense, suggest_anchor_geom
+from ..anchor_select import suggest_anchor_geom
 from ..discover import get_worker
 from ..jobs import get_job_manager, pipeline_python, sleep_env
 from ..project_paths import load_project
@@ -576,23 +577,54 @@ def suggest_anchor(project: str, body: Dict[str, Any]):
         if not ckpts:
             raise HTTPException(400, "dense mode requires a trained ckpt, but none was found under log_dir")
         training = ref.raw.get("training") or {}
-        inf_cfg = ref.raw.get("inference") or {}
-        model_cfg = inf_cfg.get("model_config") or training.get("model_config") or "eloftr_full_sparse"
         backbone = str(training.get("backbone") or "repvgg").strip().lower()
-        if backbone.startswith("hrnet") and model_cfg == "eloftr_full_sparse":
-            model_cfg = "eloftr_full_sparse_hrnet"
-        cfg_path = _REPO_ROOT / "configs" / "loftr" / f"{model_cfg}.py"
+        # dense 只用 backbone 权重做全图匹配，必须用不带关键点约束的 plain config，
+        # 否则稀疏/约束匹配器在空 keypoints 下不会产生任何匹配
+        cfg_name = "eloftr_full_hrnet" if backbone.startswith("hrnet") else "eloftr_full"
+        cfg_path = _REPO_ROOT / "configs" / "loftr" / f"{cfg_name}.py"
         if not cfg_path.is_file():
             raise HTTPException(404, f"Model config not found: {cfg_path}")
         ckpt_path = ckpts[-1]
         gpu = str(body.get("gpu_id") or "0")
-        rows = suggest_anchor_dense(
-            frames_dir, masks_dir, ids,
-            cfg_path=cfg_path, ckpt_path=ckpt_path,
-            top_n=top_n,
-            frame_index_offset=frame_off,
-            device=f"cuda:{gpu}" if gpu != "0" else "cuda",
-        )
+        # dense 依赖 torch，Web 服务所在环境通常没有，改在流水线环境以子进程执行
+        py = ref.python() or pipeline_python()
+        if not py:
+            raise HTTPException(500, "pipeline python not found; set TAP_PYTHON")
+        env = os.environ.copy()
+        env["CUDA_VISIBLE_DEVICES"] = gpu
+        with tempfile.TemporaryDirectory() as td:
+            out_json = Path(td) / "dense.json"
+            cmd = [
+                py, str(_REPO_ROOT / "tap_web" / "backend" / "anchor_select.py"),
+                "--frames-dir", str(frames_dir),
+                "--masks-dir", str(masks_dir),
+                "--ids", ",".join(str(i) for i in ids),
+                "--cfg", str(cfg_path),
+                "--ckpt", str(ckpt_path),
+                "--top-n", str(top_n),
+                "--offset", str(frame_off),
+                "--device", "cuda",
+                "--out", str(out_json),
+            ]
+            try:
+                proc = subprocess.run(
+                    cmd, capture_output=True, text=True, env=env,
+                    cwd=str(_REPO_ROOT), timeout=1800,
+                )
+            except subprocess.TimeoutExpired:
+                raise HTTPException(504, "dense anchor select timed out after 1800s")
+            if proc.returncode != 0 or not out_json.is_file():
+                raw = (proc.stderr or proc.stdout or "")
+                if "No module named 'torch'" in raw:
+                    raise HTTPException(
+                        500,
+                        f"dense mode needs torch, but the pipeline interpreter ({py}) has none; "
+                        "start the web service with TAP_PYTHON pointing to the eloftr_sam3 env, "
+                        "or set web.python in project.yaml",
+                    )
+                tail = raw.strip().splitlines()[-6:]
+                raise HTTPException(500, "dense anchor select failed: " + " | ".join(tail))
+            rows = json.loads(out_json.read_text(encoding="utf-8")).get("rows", [])
     else:
         raise HTTPException(400, f"Unknown method: {method} (available: geom / dense)")
 

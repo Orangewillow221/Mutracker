@@ -3,6 +3,8 @@
 Configuration-driven multi-target keypoint tracking for arbitrary videos: SAM3 segmentation → EloFTR training → propagation inference → RMSE/HOTA metrics.
 A single project YAML fully describes a dataset; all five stages can run sequentially or independently.
 
+Web GUI documentation: [WEB_GUIDE_EN.md](WEB_GUIDE_EN.md); Chinese docs: [README.md](README.md) / [WEB_GUIDE.md](WEB_GUIDE.md).
+
 ## Table of Contents
 
 1. [Pipeline Overview](#pipeline-overview)
@@ -11,11 +13,12 @@ A single project YAML fully describes a dataset; all five stages can run sequent
 4. [Quick Start](#quick-start)
 5. [Stage Details](#stage-details) — what each step does, where outputs go, how to check and re-run
 6. [Inferring on New Videos After Training](#inferring-on-new-videos-after-training) — adding/swapping videos
-7. [Key Configuration (inference section)](#key-configuration-inference-section)
-8. [Checkpoints, Re-runs & Troubleshooting](#checkpoints-re-runs--troubleshooting)
-9. [GPU & Multi-GPU Usage](#gpu--multi-gpu-usage)
-10. [Directory Structure](#directory-structure)
-11. [Built-in Example](#built-in-example)
+7. [Acceleration: Sparse Coarse Matching](#acceleration-sparse-coarse-matching)
+8. [Key Configuration (inference section)](#key-configuration-inference-section)
+9. [Checkpoints, Re-runs & Troubleshooting](#checkpoints-re-runs--troubleshooting)
+10. [GPU & Multi-GPU Usage](#gpu--multi-gpu-usage)
+11. [Directory Structure](#directory-structure)
+12. [Built-in Example](#built-in-example)
 
 ## Pipeline Overview
 
@@ -72,7 +75,19 @@ TAP_PYTHON_SLEAP=/path/to/envs/sleap/bin/python \
 ```
 
 Weights:
-- SAM3 checkpoint `sam3.pt` should be placed at the path specified by `segmentation.sam3_ckpt` in the YAML (default `checkpoints/sam3.pt`, ~3.4 GB).
+- The SAM3 checkpoint (`sam3.pt`, ~3.4 GB) is **not distributed with this repository**; fetch it from the official HuggingFace repo `facebook/sam3`:
+
+  ```bash
+  # Option A: official CLI (hf in recent versions, huggingface-cli in older ones)
+  hf download facebook/sam3 sam3.pt --local-dir checkpoints
+
+  # Option B: plain Python (independent of CLI version)
+  python -c "from huggingface_hub import hf_hub_download as d; print(d('facebook/sam3', 'sam3.pt'))"
+  ```
+
+  Place it at `checkpoints/sam3.pt` (the default of `segmentation.sam3_ckpt` in the YAML).
+  Resolution order: `SAM3_CHECKPOINT` environment variable > `<repo>/checkpoints/sam3.pt` > `~/.cache/modelscope/hub/models/facebook/sam3/sam3.pt`;
+  if none exists and no path is passed explicitly, it is downloaded into the HF cache via `huggingface_hub`. In the GUI you can set the path in Settings.
 - HRNet backbone (`training.backbone: hrnet`) ImageNet pretrained weights are searched in this order:
   environment variable `ELOFTR_HRNET_CKPT` > HuggingFace cache > timm auto-download.
 
@@ -427,5 +442,9 @@ logs/tb_logs/              Training checkpoints and TensorBoard logs (git-ignore
 
 ## Built-in Example
 
-`configs/project_zzzworm.yaml` is the reproduction config for a 6-target worm dataset (5 videos, anchor at frame 0,
-GT from even 10× sampled frames); its standard inputs are in `configs/zzzworm_inputs/`. Adjust frame/weight paths for your machine.
+The repository ships template configs that show the complete shape of a real dataset config:
+
+- `configs/project_zzzworm.yaml`: a 6-target nematode dataset (5 videos, anchor at frame 0, GT sampled every even 10× frame)
+- `configs/project_7worm.yaml` / `project_7worm_hrnet.yaml`: a 7-target dataset, including the HRNet backbone variant
+
+**Input files (frame directories, prompt/anchor JSON, GT CSV) and model weights are not distributed with this repository.** Prepare them as described in "Input File Formats" and point the YAML at your own paths; for a first run, copy `configs/project_template.yaml` (see "Quick Start").

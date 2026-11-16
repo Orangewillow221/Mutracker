@@ -7,8 +7,8 @@
 - SSE：前端 EventSource 订阅 /api/jobs/{id}/stream
 - GPU 并发：Semaphore(1)，同一时刻只跑一个 GPU 任务
 - 取消：terminate → 等 5s → kill
-- 解释器：默认用 eloftr_sam3 环境（可用 TAP_PYTHON 覆盖），
-  因为 run_pipeline 依赖 torch/SAM3；不能直接用 Web 服务自身的 python。
+- 解释器：优先 TAP_PYTHON，其次自动探测本机带 torch 的 conda 环境（默认 eloftr_sam3），
+  因为 run_pipeline 依赖 torch/SAM3；Web 服务自身的 python 通常没有 torch。
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ import json
 import os
 import re
 import signal
+import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
@@ -72,12 +73,67 @@ def _split_progress(line: str):
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+_pipeline_python_cache: Optional[str] = None
+
+
+def _has_torch(py: str) -> bool:
+    try:
+        r = subprocess.run([py, "-c", "import torch"], capture_output=True, timeout=120)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def _conda_base() -> Optional[Path]:
+    exe = os.environ.get("CONDA_EXE")
+    if exe:
+        p = Path(exe).resolve()
+        if p.parent.name == "bin":
+            return p.parent.parent
+    prefix = os.environ.get("CONDA_PREFIX")
+    if prefix:
+        p = Path(prefix)
+        return p.parent.parent if p.parent.name == "envs" else p
+    for cand in (Path.home() / "miniconda3", Path.home() / "anaconda3", Path("/opt/conda")):
+        if cand.is_dir():
+            return cand
+    return None
+
+
+def _detect_pipeline_python() -> str:
+    """找本机带 torch 的解释器：当前解释器 → 常用环境名 → 名字含 eloftr/sam3 的环境。"""
+    if _has_torch(sys.executable):
+        return sys.executable
+    base = _conda_base()
+    if base is not None:
+        envs = base / "envs"
+        if envs.is_dir():
+            preferred = ["eloftr_sam3", "eloftr", "trackanypoint"]
+            names = sorted(d.name for d in envs.iterdir() if d.is_dir())
+            ordered = [n for n in preferred if n in names] + [
+                n for n in names
+                if n not in preferred and ("eloftr" in n.lower() or "sam3" in n.lower())
+            ]
+            for name in ordered:
+                py = envs / name / "bin" / "python"
+                if py.is_file() and _has_torch(str(py)):
+                    return str(py)
+    return sys.executable
+
+
 def pipeline_python() -> str:
-    """跑流水线用的解释器：环境变量 TAP_PYTHON 优先，其次当前解释器。"""
+    """跑流水线用的解释器。
+
+    优先级：TAP_PYTHON > 当前解释器（若带 torch）> 自动探测带 torch 的 conda 环境
+    > 当前解释器。探测结果缓存，避免每次请求都起子进程。
+    """
+    global _pipeline_python_cache
     env = os.environ.get("TAP_PYTHON")
     if env:
         return env
-    return sys.executable
+    if _pipeline_python_cache is None:
+        _pipeline_python_cache = _detect_pipeline_python()
+    return _pipeline_python_cache
 
 
 def sleep_env() -> str:
@@ -85,9 +141,6 @@ def sleep_env() -> str:
     env = os.environ.get("TAP_PYTHON_SLEAP")
     if env:
         return env
-    cand = Path("/mnt/nvme1n1p1/zichen_liu/envs/sleap/bin/python")
-    if cand.exists():
-        return str(cand)
     return pipeline_python()
 
 

@@ -3,8 +3,10 @@
 两种打分策略，可独立选择：
   - geom  : 纯几何规则，只看 mask 形状（elong/solidity/bend/eccentricity 等
            12 个特征），z-score 加权。零 GPU 成本，mouse 约 10s。
-  - dense : 用 EloFTR ckpt 跑候选帧 vs N_refs 参考帧的匹配，用 coarse matches
-           数量和 mean conf 打分。利用模型自己的反馈，较贵（每候选帧 ~0.5s）。
+  - dense : 先用 geom 粗筛出候选帧（top 30），再按插件 dense_rank_testlike.py
+           的默认语义打分：在 mask PCA 主轴上采 n_points 个查询点，与 n_refs 个
+           均匀抽取的参考帧做 query-based 匹配，统计对齐到采样点 align_thr 内的
+           匹配数，score = z(匹配数) + 0.5 * z(mean conf)。
 
 插件来源：softgate_infer_pack_0906
   01_softgate/select_anchor_unsupervised.py  — 几何特征 + score 合成
@@ -306,6 +308,84 @@ def _prepare_model(cfg_path: Path, ckpt_path: Path, device: str = "cuda"):
     return model
 
 
+def _uniform_pick(n: int, k: int) -> List[int]:
+    """在 0..n-1 上均匀抽 k 个索引（与插件 uniform_pick 一致）。"""
+    if k >= n:
+        return list(range(n))
+    if k <= 1:
+        return [0]
+    return sorted({int(round(i * (n - 1) / (k - 1))) for i in range(k)})
+
+
+def _sample_xy_random(mask: Optional[np.ndarray], n: int, rng, size: Tuple[int, int]) -> np.ndarray:
+    """mask 内均匀随机采 n 个点；无 mask 时退化为规则网格。"""
+    w, h = size
+    if mask is not None:
+        ys, xs = np.where(mask == 255)
+        if len(xs) > 0:
+            idx = rng.choice(len(xs), size=n, replace=len(xs) < n)
+            return np.stack([xs[idx].astype(np.float32), ys[idx].astype(np.float32)], 1)
+    pts = []
+    cols = max(3, int(np.ceil(np.sqrt(n))))
+    rows = int(np.ceil(n / cols))
+    for i in range(rows):
+        for j in range(cols):
+            if len(pts) >= n:
+                break
+            pts.append([(j + 0.5) * w / cols, (i + 0.5) * h / rows])
+    return np.array(pts[:n], dtype=np.float32)
+
+
+def _sample_xy_axis(mask: Optional[np.ndarray], n: int, size: Tuple[int, int]) -> np.ndarray:
+    """沿 mask PCA 主轴等距采点（头尾方向的关键点链），与插件 sample_xy_axis 一致。"""
+    if mask is None:
+        return _sample_xy_random(None, n, np.random.default_rng(0), size)
+    m = (mask > 127).astype(np.uint8)
+    if m.sum() < 20:
+        return _sample_xy_random(mask, n, np.random.default_rng(0), size)
+    core = cv2.erode(m, np.ones((5, 5), np.uint8), iterations=1)
+    use = core if core.sum() >= max(n, 30) else m
+    ys, xs = np.where(use > 0)
+    pts = np.stack([xs.astype(np.float64), ys.astype(np.float64)], axis=1)
+    mu = pts.mean(axis=0)
+    x = pts - mu
+    axis = np.linalg.eigh(np.cov(x.T))[1][:, -1]
+    proj = x @ axis
+    lo, hi = float(proj.min()), float(proj.max())
+    if hi - lo < 1e-3:
+        return _sample_xy_random(mask, n, np.random.default_rng(0), size)
+    out = []
+    for t in np.linspace(lo, hi, n):
+        target = mu + t * axis
+        j = int(np.argmin(np.linalg.norm(pts - target[None, :], axis=1)))
+        out.append(pts[j])
+    return np.asarray(out, dtype=np.float32)
+
+
+def _count_axis_kpt_matches(batch: Dict[str, Any], b: int, kpts: np.ndarray,
+                            align_thr: float) -> Tuple[int, float]:
+    """统计第 b 个样本上落在采样点 align_thr 内的匹配数与其 mean mconf。"""
+    mk0 = batch.get("mkpts0_f")
+    mconf = batch.get("mconf")
+    bids = batch.get("m_bids")
+    if mk0 is None or bids is None:
+        return 0, 0.0
+    sel = bids.detach().cpu().numpy() == b
+    if sel.sum() == 0:
+        return 0, 0.0
+    p0 = mk0.detach().cpu().numpy()[sel].astype(np.float64)
+    conf = (mconf.detach().cpu().numpy()[sel].astype(np.float64)
+            if mconf is not None else np.ones(len(p0)))
+    n_ok, confs = 0, []
+    for pt in kpts:
+        d = np.linalg.norm(p0 - pt[None, :], axis=1)
+        j = int(np.argmin(d))
+        if d[j] <= align_thr:
+            n_ok += 1
+            confs.append(float(conf[j]))
+    return n_ok, float(np.mean(confs)) if confs else 0.0
+
+
 def suggest_anchor_dense(
     frames_dir: Path,
     masks_dir: Path,
@@ -318,8 +398,17 @@ def suggest_anchor_dense(
     edge_width: int = 1,
     target_size: int = 832,
     device: str = "cuda",
+    n_refs: int = 10,
+    n_points: int = 12,
+    align_thr: float = 8.0,
+    sample_mode: str = "axis",
+    seed: int = 0,
 ) -> List[Dict[str, Any]]:
-    """Dense reference 选锚。用 EloFTR 自匹配 + 参考帧匹配打分。"""
+    """Dense 选锚：几何粗筛候选 + EloFTR 参考帧匹配打分。
+
+    打分细节与插件 dense_rank_testlike.py 的默认配置对齐：
+    sample_mode=axis / score_mode=axis_kpts / n_points=12 / align_thr=8 / n_refs=10。
+    """
     import torch
     from pathlib import Path as _Path
 
@@ -337,13 +426,15 @@ def suggest_anchor_dense(
     if not candidates:
         return []
 
-    # 参考帧：用候选里最靠前的 8 个
-    refs = ref_frames if ref_frames else candidates[:8]
+    # 参考帧：在候选里均匀抽 n_refs 个（与插件 uniform_pick 一致）
+    idxs = _uniform_pick(len(candidates), n_refs)
+    refs = ref_frames if ref_frames else [candidates[i] for i in idxs]
+    rng = np.random.default_rng(seed)
 
     model = _prepare_model(_Path(cfg_path), _Path(ckpt_path), device)
 
-    def _testlike(idx: int) -> np.ndarray:
-        """构造 idx 帧的 testlike：blackout + bg_mean + edge，再 resize→target_size。"""
+    def _testlike(idx: int) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+        """构造 idx 帧的 testlike（blackout + bg_mean + edge）与其 union mask。"""
         import multimouse_match_anchor_to_all_frames as inf
         gray = cv2.imread(str(frame_files[idx]), cv2.IMREAD_GRAYSCALE)
         frame_mask_idx = idx + int(frame_index_offset)
@@ -369,46 +460,108 @@ def suggest_anchor_dense(
             if mp.is_file():
                 per_id_bg = inf.draw_edge_on_gray(per_id_bg, inf.read_mask_bin(mp),
                                                   edge_value=0, edge_width=edge_width)
-        return cv2.resize(per_id_bg, (target_size, target_size), interpolation=cv2.INTER_AREA)
+        img = cv2.resize(per_id_bg, (target_size, target_size), interpolation=cv2.INTER_AREA)
+        if union is None:
+            msk = None
+        else:
+            msk = cv2.resize(union, (target_size, target_size), interpolation=cv2.INTER_NEAREST)
+            msk = (msk > 127).astype(np.uint8) * 255
+        return img, msk
 
     rows: List[Dict[str, Any]] = []
     dev = torch.device(device)
+    # 与插件一致：查询点取 mask 主轴上的 n_points 个点（每帧用各自 mask 采样），
+    # 匹配结果按 query-based 语义回填，再统计落在采样点 align_thr 内的匹配数。
+    cache: Dict[int, Tuple[np.ndarray, Optional[np.ndarray]]] = {}
+
+    def _prep(idx: int) -> Tuple[torch.Tensor, Optional[np.ndarray]]:
+        if idx not in cache:
+            cache[idx] = _testlike(idx)
+        img, msk = cache[idx]
+        t = torch.from_numpy(img).float().to(dev).view(1, 1, target_size, target_size) / 255.0
+        return t, msk
+
     with torch.no_grad():
         for ci in candidates:
-            img0 = _testlike(ci)
-            img0_t = torch.from_numpy(img0).float().to(dev).view(1, 1, target_size, target_size) / 255.0
-            n_matches_list, conf_list = [], []
+            img0_t, mask0 = _prep(ci)
+            if sample_mode == "axis":
+                kpts = _sample_xy_axis(mask0, n_points, (target_size, target_size))
+            else:
+                kpts = _sample_xy_random(mask0, n_points, rng, (target_size, target_size))
+            k0 = torch.from_numpy(kpts).float().to(dev)
+            n_list, conf_list = [], []
             for ri in refs:
                 if ri == ci:
                     continue
-                img1 = _testlike(ri)
-                img1_t = torch.from_numpy(img1).float().to(dev).view(1, 1, target_size, target_size) / 255.0
+                img1_t, _ = _prep(ri)
                 batch = {
                     "image0": img0_t, "image1": img1_t,
-                    # 空 keypoints0/1，让 matcher 自己做 dense matching
-                    "keypoints0": [torch.zeros((0, 2), dtype=torch.float32, device=dev)],
-                    "keypoints1": [torch.zeros((0, 2), dtype=torch.float32, device=dev)],
+                    "keypoints0": [k0],
+                    "keypoints1": [torch.zeros_like(k0)],
                 }
-                out = model.matcher(batch)
-                kp0 = out.get("keypoints0")
-                kp1 = out.get("keypoints1")
-                conf = out.get("matching_scores0")
-                if isinstance(kp0, torch.Tensor) and kp0.shape[0] > 0:
-                    n_matches_list.append(int(kp0.shape[0]))
-                if isinstance(conf, torch.Tensor) and conf.numel() > 0:
-                    conf_list.append(float(conf.mean().item()))
+                model.matcher(batch)
+                n_ok, conf = _count_axis_kpt_matches(batch, 0, kpts, align_thr)
+                n_list.append(n_ok)
+                conf_list.append(conf)
             rows.append({
                 "frame_idx": ci,
-                "n_matches": float(np.mean(n_matches_list)) if n_matches_list else 0.0,
+                "n_matches": float(np.mean(n_list)) if n_list else 0.0,
                 "mean_conf": float(np.mean(conf_list)) if conf_list else 0.0,
             })
 
     if not rows:
         return []
-    arr = np.array([[r["n_matches"], r["mean_conf"]] for r in rows])
-    mu, sd = arr.mean(axis=0), arr.std(axis=0) + 1e-9
-    z = (arr - mu) / sd
-    for i, r in enumerate(rows):
-        r["score"] = float(0.5 * z[i, 0] + 0.5 * z[i, 1])
+    # 与插件一致：score = z(匹配数) + 0.5 * z(mean conf)
+    n_arr = np.array([r["n_matches"] for r in rows], dtype=np.float64)
+    c_arr = np.array([r["mean_conf"] for r in rows], dtype=np.float64)
+    scores = ((n_arr - n_arr.mean()) / (n_arr.std() + 1e-8)
+              + 0.5 * (c_arr - c_arr.mean()) / (c_arr.std() + 1e-8))
+    for r, s in zip(rows, scores):
+        r["score"] = float(s)
     rows.sort(key=lambda r: r["score"], reverse=True)
     return rows[:top_n]
+
+
+def _main() -> int:
+    """Dense 选锚的 CLI 入口。
+
+    Web 服务跑在无 torch 的环境，dense 由本脚本在流水线环境里以子进程执行。
+    """
+    import argparse
+    import json
+
+    ap = argparse.ArgumentParser(description="Dense anchor-frame ranking")
+    ap.add_argument("--frames-dir", required=True)
+    ap.add_argument("--masks-dir", required=True)
+    ap.add_argument("--ids", required=True, help="comma separated, e.g. 1,2,3")
+    ap.add_argument("--cfg", required=True)
+    ap.add_argument("--ckpt", required=True)
+    ap.add_argument("--top-n", type=int, default=5)
+    ap.add_argument("--offset", type=int, default=0)
+    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--n-refs", type=int, default=10, help="参考帧数量")
+    ap.add_argument("--n-points", type=int, default=12, help="mask 主轴采样点数")
+    ap.add_argument("--align-thr", type=float, default=8.0, help="匹配点对齐像素阈值")
+    ap.add_argument("--sample-mode", default="axis", choices=["axis", "random"])
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--out", default="", help="write JSON here instead of stdout")
+    a = ap.parse_args()
+
+    ids = [int(x) for x in a.ids.split(",") if x.strip()]
+    rows = suggest_anchor_dense(
+        Path(a.frames_dir), Path(a.masks_dir), ids,
+        cfg_path=Path(a.cfg), ckpt_path=Path(a.ckpt),
+        top_n=a.top_n, frame_index_offset=a.offset, device=a.device,
+        n_refs=a.n_refs, n_points=a.n_points, align_thr=a.align_thr,
+        sample_mode=a.sample_mode, seed=a.seed,
+    )
+    payload = json.dumps({"rows": rows}, ensure_ascii=False)
+    if a.out:
+        Path(a.out).write_text(payload, encoding="utf-8")
+    else:
+        print(payload)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

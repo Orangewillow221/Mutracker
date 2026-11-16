@@ -1,0 +1,304 @@
+# TrackAnyPoint Web GUI Guide
+
+## 1. Prerequisites
+
+### Hardware
+
+| Item | Requirement |
+|---|---|
+| GPU | NVIDIA GPU with CUDA 12.1+ for segmentation / training / inference; ≥ 24 GB VRAM for full training |
+| CPU | 4+ cores (segmentation is frame-by-frame serial; multi-GPU DDP training benefits from higher bandwidth) |
+| Memory | ≥ 32 GB for short sequences; segmentation of 10k-frame videos grows to **~180 GB** (frame cache ≈ 6 MB/frame in fp16, linear growth — verify available headroom) |
+| Storage | Use a data disk. **Do not write to the root partition `/`** — Chromium temp files, pip caches, etc. should all go to the data disk |
+
+### Software
+
+- Python ≥ 3.10
+- CUDA Toolkit 12.1+ / PyTorch with CUDA wheels
+- ffmpeg (optional, for frame extraction on video import): `apt install ffmpeg`
+- Browser: Chrome / Edge / Firefox (recent version)
+
+### Python dependencies
+
+The web service itself has light dependencies; pipeline stages additionally need torch + SAM3:
+
+| Module | Purpose | Belongs to |
+|---|---|---|
+| fastapi / uvicorn | Web backend | Web |
+| pyyaml | Read/write project.yaml | Web |
+| numpy | Numerical operations | Web |
+| opencv-python-headless | Render segmentation preview overlays (in-process, required) | Web |
+| requests | Health checks, etc. | Web |
+| torch (≥2.1, CUDA) | Segmentation / training / inference | **Pipeline env** |
+| sam3 | SAM3 segmentation | **Pipeline env** |
+| opencv-python | Segmentation / inference / trajectory video rendering | **Pipeline env** |
+| tensorboard / tensorboardX | Training logs + curve reading | **Pipeline env** |
+
+Two conda environments are recommended (cleaner separation: the web env needs no torch, the pipeline env installs no web deps). Authoritative install instructions are in the "Installation" section of `README.md`; both environments are pinned in `environments/*.yml`:
+
+```bash
+# 1) Pipeline env (Python 3.8 + torch 2.4.1/cu121 + SAM3) — segmentation/training/inference/cycle
+conda env create -f environments/eloftr_sam3.yml
+
+# 2) Web service env (Python 3.12, no torch; ships cv2 for in-process overlay rendering)
+conda env create -f environments/eloftr_web.yml
+```
+
+> Note: preview rendering now runs **in-process** (`tap_web/backend/overlay_render.py`),
+> so the service env must have cv2. Starting with an interpreter without cv2 makes
+> segmentation preview return 500 with "please start the service with the eloftr_web env".
+> Keep cv2 aligned with the pipeline env `eloftr_sam3` (4.12).
+> `tensorboard` only needs to be installed in the pipeline env (the web app reads event files in a subprocess).
+
+### SAM3 weights
+
+`sam3.pt` (~3.4 GB) is not distributed with this repository; download it from the official HuggingFace repo `facebook/sam3`:
+
+```bash
+# Option A: official CLI (hf in recent versions, huggingface-cli in older ones)
+hf download facebook/sam3 sam3.pt --local-dir checkpoints
+
+# Option B: plain Python (independent of CLI version)
+python -c "from huggingface_hub import hf_hub_download as d; print(d('facebook/sam3', 'sam3.pt'))"
+```
+
+Place it at `checkpoints/sam3.pt`, or set "Segmentation SAM3 weights" in Settings (`segmentation.sam3_ckpt`); the `SAM3_CHECKPOINT` environment variable also works.
+Resolution order: `SAM3_CHECKPOINT` > `<repo>/checkpoints/sam3.pt` > `~/.cache/modelscope/hub/models/facebook/sam3/sam3.pt`.
+
+## 2. Starting the Web Service
+
+```bash
+cd /path/to/trackanypoint
+
+# Foreground (recommended: live logs, Ctrl+C to stop)
+/path/to/envs/eloftr_web/bin/python -m tap_web --host 0.0.0.0 --port 8899
+
+# Background
+nohup /path/to/envs/eloftr_web/bin/python -m tap_web --host 0.0.0.0 --port 8899 \
+    > /path/to/logs/tap_web.log 2>&1 &
+```
+
+Then open: http://127.0.0.1:8899
+
+The default project workspace is `<repo>/workspace`. Override it with `--workspace /path/to/workspace`
+or the `TAP_WORKSPACE` environment variable (required when running from a pip-installed package).
+
+### Stopping the Web Service
+
+```bash
+# Foreground: Ctrl+C
+
+# Background: find the PID by port (recommended, avoids killing other python processes)
+ss -ltnp | grep ':8899'
+
+# One-liner: kill the process listening on 8899
+kill $(ss -ltnp 2>/dev/null | grep ':8899' | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
+
+# Fallback: match the command line
+pkill -f "tap_web --host 0.0.0.0 --port 8899"
+
+# Confirm the port is released (no output means stopped)
+ss -ltnp | grep ':8899'
+```
+
+Backend changes under `tap_web/backend/` require a restart (no hot reload); frontend-only changes to `frontend/dist/index.html` only need a browser refresh.
+
+### Job and service lifecycle
+
+- **Jobs are decoupled from the web service**: every pipeline job (segment/prepare/train/infer) starts as an independent process in its own session. `Ctrl+C` or `kill` on the web service **does not interrupt a running GPU job** — it keeps running and keeps writing logs and outputs.
+- **Automatic recovery after restart**: on start, each job writes a marker to `<project>/logs/running/<job_id>.json` (pid, log path, log offset). When the web service starts it scans these markers: still-running jobs are re-adopted by the GUI with progress bars and log tailing restored; finished markers are cleaned up.
+- **Progress is recoverable**: segmentation/preparation/inference progress is computed from on-disk artifacts, so it is recalculated correctly after a restart without relying on service memory.
+- Job details: logs at `<project>/logs/job_<job_id>_<stage>.log`, history at `<project>/logs/jobs_history.jsonl`.
+
+> Note: only jobs **submitted after a restart** get this decoupling + recovery behavior; jobs started by an older service instance are not recovered across restarts.
+
+### Logs and progress display
+
+- **tqdm progress lines are sampled at 5%**: segmentation/correction emits `propagate in video: N/M` for every frame (a dozen lines per second), which would overwhelm the browser main thread. Only 5% milestones are kept (200/2000, 400/2000, …); use the card progress bar for exact progress.
+- **ANSI control characters are stripped**: tqdm redraw sequences such as `\x1b[A` and hidden-cursor codes no longer produce garbled lines.
+- **Only the last 2000 log lines are kept**: long jobs cannot grow memory/SSE unboundedly, and the frontend only renders recent lines.
+- **Progress comes from on-disk artifacts**: segment = frames covered by masks, prepare = material pairs, train = completed epochs, infer = prediction files, correct = frames in `masks_corrected`.
+
+### Configuring the pipeline interpreter
+
+The GUI auto-detects a torch-capable interpreter: the current one first, then conda envs such as `eloftr_sam3`. **No configuration is normally needed.** To override:
+
+- Env var (effective after restarting the web service): `export TAP_PYTHON=/path/to/eloftr_sam3/python`
+- Or set `web.python: /path/to/python` in `project.yaml`; it takes precedence over the env var
+
+### Remote access
+
+If the service runs on a remote machine, `127.0.0.1:8899` is not reachable from your laptop; forward the port:
+
+```bash
+# SSH tunnel (most reliable)
+ssh -NL 8899:127.0.0.1:8899 <server>
+
+# Or VSCode: Cmd/Ctrl+Shift+P → Ports: Focus on Ports View → Forward a Port → 8899
+```
+
+## 3. Quick Start
+
+### 1. Create a project
+
+Left sidebar → **+ New project**, enter a name only. A project starts with one placeholder ID; **add or remove individuals while annotating** (saved back to `dataset.ids`). The Settings page no longer maintains an ID list.
+
+### 2. Add videos
+
+Open the project → **Settings** page:
+
+- **Option A — import a video file (auto frame extraction)**: in the video section click **➕ Import from video**, pick an mp4/mov, set the frame stride (default: every 2nd frame). ffmpeg writes frames to the project's `data/<video_name>/frames/` and updates project.yaml.
+  Long videos (> 5 s) are split into N time segments encoded in parallel and reordered afterwards; frame numbering and order match the single-process result exactly.
+  **Parallelism** empty = auto (half the CPU cores, max 8). Measured on 2048×1536: ~**4.5×** speedup with 8 workers (600 frames 7.9s → 1.7s).
+- **Option B — point to an existing frame directory**: if frames already exist, just fill in the `frames` path in Settings (files named `00000.png`, `00001.png`, … in order).
+
+Add at least one video (training and inference share the same set — this project uses self-supervised training).
+
+### 3. Annotate
+
+**Annotate** page:
+
+- Pick a video in the top dropdown → switch between Prompt (for SAM3 segmentation) and Anchor (for EloFTR inference) modes.
+- Select an ID in the right panel → click on the canvas to add keypoints; right-click removes the last point.
+- ➕ **Add ID**: appends the next number (8 → 9 → 10 …); add as many as you need at any time.
+- ✏️ **Rename**: select an ID → rename it (existing annotation keys follow automatically, nothing is lost).
+- Click 💾 **Save** after annotating each frame; Prompt and Anchor modes are saved independently.
+
+**Annotation shortcuts**: `←`/`→` previous/next frame · `1–9` switch ID · `Ctrl+S` save current frame · `Ctrl+Z` undo / `Ctrl+Y` redo (undo/redo apply to the current frame only and are cleared when switching frame or mode).
+
+**Minimum annotation**: segmentation only needs Prompt points; Anchor points are only used during **inference**, so you can add them after the segmentation result looks right.
+(The pipeline validates inputs per stage: `segment` is not blocked by missing anchors; they are only required by `infer`.)
+
+Annotation files live in `<project>/annotations/`, e.g. `train_<video>_prompt_points.json`, `train_<video>_anchor_points.json`.
+Saving writes the path back into the matching video entry of `project.yaml`, so the pipeline reads exactly what you just saved.
+
+**Segmentation correction (extra prompts)**: if some frames end up with wrong masks, switch to **Correct (extra prompt)** mode on the right side of the annotation page:
+
+- Choose "positive point (on target)" or "negative point (false-positive region)", then click on the canvas; positive points are filled colored dots, negative points are red crosses.
+- You can add points for multiple IDs on the same frame (switch IDs in the right panel); click 💾 **Save** when done (writes `<project>/annotations/video_<video>_correct_points.json`).
+- **Save all**: **💾 Save all (N frames unsaved)** writes every modified frame at once; shows "✔ all correction points saved" when nothing is pending.
+- The top toolbar lists all corrected frames (click a number to jump, ✕ to delete that frame's corrections).
+- Click ⚡ **Re-run segmentation with corrections** (unsaved frames are flushed automatically) to submit a `stage=correct` job. Semantics are "replay + correct":
+  seed from the first frame with the original masks and propagate forward to the first corrected frame (building the track; this pass is not written to disk),
+  then apply point-prompted correction to the **already tracked mask** at the corrected frame, and continue propagating.
+  So a corrected frame's mask builds on its own existing track rather than being re-segmented from scratch.
+  **Masks before the first corrected frame stay unchanged** (no backward re-tracking: measured backward rewriting drops IoU to ~0.76 and shrinks area by ~19%); multiple corrected frames are handled in frame order.
+  Old masks are backed up as `masks.bak_<timestamp>`, and `masks_swapfix` is rebuilt automatically.
+- The segmentation preview dialog also offers **🔧 Correct this frame** (jump to the matching frame on the annotation page) and **⚡ Re-run with corrections**.
+- 1–3 positive points are enough for fine adjustment (place them on the target); add negative points for false positives. Because correction works on the original mask, a single point will not turn a whole worm into a huge background blob.
+- After re-running, **prepare / train / infer must be re-run** (masks changed, old artifacts no longer match).
+
+**Annotation helpers**:
+
+- **Select mode** (switch in the right panel): when on, clicking only selects an existing point and never adds one; when off, every click adds a point (duplicates at the same position allowed). Recommended for dense point sets.
+- **Delete ID**: removes that ID's points from prompt / anchor / shared-template / correction annotations and renumbers the remaining IDs automatically.
+- **Add, remove, and rename IDs here only**: each save writes `dataset.ids` back to `project.yaml`; neither project creation nor Settings maintains an ID list.
+- **Shared template (one animal)**: switch to this mode in the top bar and annotate just one animal on any single ID. At inference the template is matched against every instance in every frame, and outputs are named by instance mask ID. Saved to `annotations/train_<video>_shared_template_points.json`, independent of anchor annotations. Enable "Shared template" in Settings (equivalent to CLI `--shared_template`).
+- **Discover instances**: in Prompt mode click **Discover**. The backend derives a sample box from the current ID's mask (or from the bounding box of existing points), then SAM3 finds all same-class instances in the current frame; candidates appear as cyan hollow circles with numbers. Candidates are suggestions only — click **Accept selected** to write them into the current frame; **Select all / Clear** are also available. A persistent SAM3 worker is kept warm: ~13 s on the first call, sub-second afterwards.
+- **Suggest anchor frame (🎯)**: in Anchor mode click 🎯 and pick one:
+  - **Geom (seconds)**: mask-shape features only, no GPU.
+  - **Geom + Dense (GPU)**: geom shortlists 30 candidates, then EloFTR matches each against 10 uniformly sampled reference frames (12 query points sampled along the mask PCA axis, 8 px alignment threshold, `score = z(hits) + 0.5 × z(mean conf)`). Requires the torch pipeline env; slow on long videos.
+  Both require existing segmentation masks for that video; clicking a candidate jumps to that frame.
+- **Clear per video**: segmentation / inference / occlusion artifacts can be cleared for the selected video only, leaving other videos untouched; prepare and train clear the whole project.
+
+### 4. Segment
+
+**Run** page → **Segmentation (SAM3)** card → ▶ **Run**.
+
+When finished the card turns green; click the purple 🔍 **View segmentation preview** button to inspect the mask overlay (adjustable opacity, frame stepping). **This is the quality gate** — if masks are merged or missed, go back to the annotation page, change the prompts, and re-run.
+
+Preview characteristics (read-only, does not affect annotations):
+
+- Preview images come from `/seg_thumb`, rendered at **1280 px** width (~0.5 MB per frame vs ~2 MB at full size), making stepping/dragging lighter. For full-resolution boundary detail use the correction view on the annotation page (always full size).
+- Preview images use the `masks/` directory mtime as ETag with `no-cache`: **after a re-run of segmentation or correction, opening/stepping to that frame shows the new result without a hard refresh**; repeated requests return 304 almost instantly.
+
+### 5. Prepare dataset
+
+**Run** page → **Prepare dataset**. Crops material, extracts the background, and generates the dataset config. Cropping is parallelized per frame; the degree is controlled by `preparation.workers` (Settings → "Prepare dataset workers", **0 or empty = auto**, max 8).
+
+### 6. Train
+
+**Run** page → **Training (EloFTR)**. Multi-GPU supported: select multiple cards in the training card's GPU dropdown (DDP), or leave empty to use the global top-bar GPU.
+
+The curve page 📈 shows train/loss and val/mae_px (tfevents are fully flushed after training completes).
+
+### 7. Infer
+
+**Run** page → **Inference (keypoint propagation)**. Model-related options in Settings:
+
+- **model_config (training)**: `eloftr_full` (original dense coarse matching) / `eloftr_full_sparse` (accelerated sparse coarse matching)
+- **backbone (training)**: `RepVGG` (default) / `HRNet-W32` (ImageNet pretrained). Orthogonal to model_config; each of the four combinations has its own output directory suffix and does not overwrite the others.
+- **model_config (inference)**: empty = inherit training config; can be switched independently for A/B. The dropdown only offers "inherit / original / accelerated"; **backbone always follows the training config**.
+- **Distance limit**: default auto (p99.9 of inter-frame centroid displacement × 2); only two options — on / off.
+
+**Occlusion check (cycle)**: the **Occlusion check** card on the Run page runs per selected video. It uses cycle consistency — predicted points are matched back to the anchor frame, and points whose reprojection distance exceeds `cycle_thr` (adjustable on the Results page, in 832-px space) are marked occluded. Results are written as `*_cycle.txt` sidecars and **never modify** the predictions; with "Occlusion hollow" enabled on the Results page, occluded points are drawn hollow.
+
+### 8. Results
+
+**Results** page:
+
+- **Predicted trajectories**: list of predicted frame numbers for all test videos + per-frame per-ID point downloads (zip).
+- **Trajectory video**: choose video + trail length + fps → **Generate video**; an HTML5 player and mp4 download link appear below.
+
+### Run the whole pipeline
+
+Top of the Run page: **▶ Run all (segment→infer)**; completed stages are skipped automatically.
+
+## 4. Project Directory Layout
+
+```
+<repo>/                          ← this repository (code)
+├── tap_web/                     ← Web backend + frontend
+│   ├── backend/                 ← FastAPI routers
+│   └── frontend/dist/           ← frontend static files (single-file index.html)
+├── tap/                         ← pipeline core (segment/prepare/train/infer)
+├── checkpoints/sam3.pt          ← SAM3 weights (path configurable in Settings)
+└── workspace/                   ← GUI project workspace (default; override with TAP_WORKSPACE / --workspace)
+    └── <project_name>/
+        ├── project.yaml         ← project config
+        ├── data/<video>/frames/ ← video frames (generated by video import, or specified manually)
+        ├── annotations/         ← annotation files (*_prompt_points.json / *_anchor_points.json / *_gt.csv)
+        ├── outputs/<dataset>/   ← pipeline artifacts (segmentation / preparation / logs ...)
+        └── logs/
+            ├── tb_logs/<dataset>/   ← TensorBoard training logs
+            └── jobs_history.jsonl   ← job history (written automatically)
+```
+
+## 5. FAQ
+
+**Q: `CUDA OOM` when running a job?**
+A: The **GPU dropdowns** in the top bar and on each stage card show live status (green "idle" / red "busy" with VRAM and utilization). Pick a green idle card, or use "select idle cards" to select all idle ones; multi-GPU training accepts several (e.g. `0,1,2,3`). You can also lower `training.batch_size` in Settings (default 4 fits a 48 GB card; reduce to 2 or 1 on smaller cards).
+
+**Q: VSCode port forwarding keeps dropping?**
+A: Known issue. The most reliable fix is an SSH tunnel `ssh -NL 8899:127.0.0.1:8899 <server>`, or delete and re-add the VSCode forwarding rule.
+
+**Q: Can I open the UI offline?**
+A: Yes. Vue / Tailwind / Chart.js are vendored into `frontend/dist/vendor/`, so no public CDN is needed. Segmentation/training/inference still require a server GPU; offline only affects UI display.
+
+**Q: The root partition `/` is filled by Chromium / pip caches?**
+A: Put browsers and caches on the data disk:
+```bash
+export PLAYWRIGHT_BROWSERS_PATH=/path/to/data_disk/.cache/ms-playwright
+export PIP_CACHE_DIR=/path/to/data_disk/.cache/pip
+```
+
+**Q: Inference is slow?**
+A: In Settings switch model_config to `eloftr_full_sparse` (accelerated sparse coarse matching); about 2–3× faster at the same accuracy.
+
+**Q: Segmenting a 10k-frame video exhausts host memory / OOM?**
+A: Host memory grows linearly with frames: ~6 MB/frame cached (15000 frames ≈ 90 GB), plus propagation state and intermediate tensors, reaching ~180 GB total. The code already does three things: offloads propagation state to CPU, keeps only the last 1024 frames of tracking memory, and stores the frame cache in fp16. If that is still not enough, splitting the video into segments (1500–2000 frames each) is more practical than adding memory.
+
+**Q: Training finished but the curve page has no data?**
+A: EloFTR training logs are fully flushed only after the training process exits. Click "Refresh" to pull them again.
+
+**Q: Are segmentation artifacts reused — will a new prompt overwrite them?**
+A: Segment skips videos that already have masks. To re-run, delete `outputs/<dataset>/segmentation/<video>/` manually, or use the "force re-run" button on the Run page when available.
+
+**Q: The mask edges in the preview differ from the annotation page?**
+A: The preview dialog uses thumbnails (1280 px wide) while annotate/correct views are full size; slight blur from scaling is expected. Judge boundaries on the annotation page.
+
+**Q: Per-frame progress no longer appears in the log?**
+A: tqdm per-frame lines are sampled at 5% to keep the browser responsive; use the card progress bar for exact progress. Real content lines (e.g. `frame N: mem=...`) are still kept.
+
+**Q: Segmentation preview returns 500 "please start the service with the eloftr_web env"?**
+A: The current interpreter lacks cv2. Start with the `eloftr_web` environment's Python (see section 2).
