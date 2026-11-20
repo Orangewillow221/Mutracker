@@ -963,7 +963,12 @@ def main() -> None:
                     edge_value=int(args.edge_value), edge_width=int(args.edge_width))
 
     # Loop over frames B
-    frame_seq = [f for f in range(start_frame, end_frame + 1, int(args.step)) if f in available]
+    step = int(args.step)
+    if step == 0:
+        raise ValueError("--step must be non-zero")
+    # 负 step = 反向遍历（模板帧往前），range 的停止值要相应减 1 才能包含 end_frame
+    stop = end_frame + (1 if step > 0 else -1)
+    frame_seq = [f for f in range(start_frame, stop, step) if f in available]
     prefetch = ThreadPoolExecutor(max_workers=1)
     pending = prefetch.submit(load_frame_bundle, frame_seq[0]) if frame_seq else None
 

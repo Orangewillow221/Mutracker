@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import io
 import json
+import math
+import re
 from pathlib import Path
 from typing import List, Optional
 
@@ -23,6 +25,8 @@ from ..configs import Workspace
 from ..project_paths import load_project
 
 router = APIRouter()
+
+_PRED_RE = re.compile(r"^frameB_(\d+)_id_(\d+)_pred\.txt$")
 
 
 def _resolve_video_frames(project_name: str, video_name: str, role: str = "video") -> Path:
@@ -163,3 +167,164 @@ def save_annotation(project_name: str, role: str, video_name: str, kind: str, bo
     paths.cfg.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False))
 
     return {"ok": True, "path": str(p)}
+
+
+# ---------------------------------------------------------------------------
+# 结果修正：推理完成后，按帧读写 frameB_<F>_id_<I>_pred.txt
+#
+# 路径前缀特意与 <kind> 分开（/pred/points/... 与 /pred/save/...），
+# 否则会被通用的 GET/POST /{kind} 抢走并报 400。
+# ---------------------------------------------------------------------------
+
+def _pred_dir(project_name: str, video_name: str) -> Path:
+    return load_project(project_name).match_dir / video_name
+
+
+def _find_pred(d: Path, frame: int, id_str: str) -> Optional[Path]:
+    """定位某一帧某一 ID 的预测文件（目录用 id_%02d，文件名也允许不补零）。"""
+    try:
+        want = int(id_str)
+    except ValueError:
+        return None
+    for id_dir in d.glob("id_*"):
+        for p in id_dir.glob("frameB_*_pred.txt"):
+            m = _PRED_RE.match(p.name)
+            if m and int(m.group(1)) == frame and int(m.group(2)) == want:
+                return p
+    return None
+
+
+def _read_rows(p: Path) -> List[Optional[List[float]]]:
+    rows: List[Optional[List[float]]] = []
+    for line in p.read_text().splitlines():
+        tok = line.split()
+        if len(tok) < 2:
+            continue
+        try:
+            x, y = float(tok[0]), float(tok[1])
+        except ValueError:
+            rows.append(None)          # nan nan = 该点无效
+            continue
+        # float("nan") 不报错，但 NaN 不能进 JSON，统一转 None
+        rows.append(None if (math.isnan(x) or math.isnan(y)) else [x, y])
+    return rows
+
+
+@router.get("/pred/points/{project_name}/{role}/{video_name}")
+def get_pred_points(project_name: str, role: str, video_name: str,
+                    frame: int = Query(..., ge=0, description="0-based logical frame index")):
+    """返回该帧所有 ID 的预测点；nan 行给 null，行序与 anchor 关键点一致。
+
+    预测文件名里的帧号是逻辑帧号（推理时已用 --output_frame_offset 减掉
+    帧目录的起始偏移），所以这里直接按 frame 匹配，不能再加偏移。
+    """
+    d = _pred_dir(project_name, video_name)
+    if not d.is_dir():
+        return {"frame": frame, "dir": str(d), "exists": False, "ids": {}, "edited": [],
+                "available": None}
+
+    # 整段视频有哪些帧有预测（用于告诉用户该跳到哪一帧，避免在 anchor 之前空看）
+    have = sorted({int(m.group(1)) for id_dir in d.glob("id_*")
+                   for p in id_dir.glob("frameB_*_pred.txt")
+                   if (m := _PRED_RE.match(p.name))})
+    available = [have[0], have[-1]] if have else None
+
+    ids: dict = {}
+    edited: List[str] = []
+    for id_dir in sorted(d.glob("id_*")):
+        for p in id_dir.glob("frameB_*_pred.txt"):
+            m = _PRED_RE.match(p.name)
+            if not m or int(m.group(1)) != frame:
+                continue
+            key = str(int(m.group(2)))
+            ids[key] = _read_rows(p)
+            bak = p.with_name(p.name + ".orig")
+            # 重新推理会覆盖 pred；只有备份仍新于 pred 时才算"手工改过"
+            if bak.exists() and bak.stat().st_mtime_ns >= p.stat().st_mtime_ns:
+                edited.append(key)
+            elif bak.exists():
+                bak.unlink()          # pred 被推理重写过，旧备份作废
+                stale = p.with_name(p.name.replace("_pred.txt", "_cycle.txt") + ".orig")
+                if stale.exists():
+                    stale.unlink()
+            break
+    return {"frame": frame, "dir": str(d), "exists": bool(ids), "ids": ids, "edited": edited,
+            "available": available}
+
+
+@router.post("/pred/save/{project_name}/{role}/{video_name}")
+def save_result_points(project_name: str, role: str, video_name: str, body: dict):
+    """把手工修正后的点写回预测文件。
+
+    body = {"frame": F, "ids": {"1": [[x, y] | null, ...]}, "restore": false}
+    - 行数必须与预测文件一致（不能借修正增删关键点）；
+    - 首次改写会留下 <pred>.orig，restore=true 时用它还原；
+    - 被改写的行同时把 cycle sidecar 置 0，避免手工放正的点仍被判为遮挡。
+    """
+    frame = int(body.get("frame", -1))
+    if frame < 0:
+        raise HTTPException(400, "frame is required")
+    d = _pred_dir(project_name, video_name)
+    if not d.is_dir():
+        raise HTTPException(404, f"No predictions for video {video_name}: {d}")
+
+    id_rows = body.get("ids") or {}
+    restore = bool(body.get("restore"))
+
+    written, restored = [], []
+    for id_str, rows in id_rows.items():
+        p = _find_pred(d, frame, str(id_str))
+        if p is None:
+            raise HTTPException(404, f"No prediction for frame {frame}, id {id_str}")
+        bak = p.with_name(p.name + ".orig")
+        cyc = p.with_name(p.name.replace("_pred.txt", "_cycle.txt"))
+        cbak = cyc.with_name(cyc.name + ".orig")
+
+        if restore:
+            if bak.is_file() and bak.stat().st_mtime_ns >= p.stat().st_mtime_ns:
+                p.write_bytes(bak.read_bytes())
+                bak.unlink()
+                if cbak.is_file():
+                    cyc.write_bytes(cbak.read_bytes())
+                    cbak.unlink()
+                restored.append(str(id_str))
+            elif bak.is_file():
+                bak.unlink()          # 推理已重写过 pred，旧备份作废
+            continue
+
+        old = _read_rows(p)
+        if len(rows) != len(old):
+            raise HTTPException(
+                400, f"id {id_str}: expected {len(old)} rows (one per anchor keypoint), got {len(rows)}")
+
+        if not bak.exists():
+            bak.write_text(p.read_text())
+            if cyc.is_file():
+                cbak.write_text(cyc.read_text())
+        changed = [i for i, (a, b) in enumerate(zip(rows, old))
+                   if (a is None) != (b is None)
+                   or (a is not None and b is not None
+                       and (abs(float(a[0]) - b[0]) > 1e-6 or abs(float(a[1]) - b[1]) > 1e-6))]
+        if not changed:
+            continue
+
+        out = []
+        for r in rows:
+            if r is None:
+                out.append("nan nan")
+            else:
+                out.append(f"{float(r[0]):.4f} {float(r[1]):.4f}")
+        p.write_text("\n".join(out) + "\n")
+        # 保存后让备份比 pred 新，作为"这是一次手工修改"的时间戳标记
+        bak.touch()
+
+        cyc = p.with_name(p.name.replace("_pred.txt", "_cycle.txt"))
+        if cyc.is_file():
+            lines = cyc.read_text().splitlines()
+            if len(lines) == len(rows):
+                for i in changed:
+                    lines[i] = "0.0000"
+                cyc.write_text("\n".join(lines) + "\n")
+        written.append(str(id_str))
+
+    return {"ok": True, "frame": frame, "written": written, "restored": restored}

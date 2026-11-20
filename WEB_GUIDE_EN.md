@@ -188,6 +188,16 @@ Saving writes the path back into the matching video entry of `project.yaml`, so 
 - 1–3 positive points are enough for fine adjustment (place them on the target); add negative points for false positives. Because correction works on the original mask, a single point will not turn a whole worm into a huge background blob.
 - After re-running, **prepare / train / infer must be re-run** (masks changed, old artifacts no longer match).
 
+**Result correction (after inference)**: inference writes one prediction file per frame and ID. If a few frames are off, switch to **Result (fix predictions)** on the annotation page:
+
+- The current frame's `frameB_<frame>_id_<ID>_pred.txt` is loaded for every ID and drawn on the raw frame (the anchor frame itself has no `frameB` file — it is the template, so edit it in Anchor / Shared-template mode).
+- **Click a point to select it, then click the correct location** to move it there. Dragging a point also works; right-click cancels the current selection.
+- 💾 **Save corrections** writes the coordinates back into the prediction files in place. Row count is fixed (one row per anchor keypoint); points cannot be added or deleted, only moved.
+- The first edit of a file leaves `<file>.orig`; ↺ **Restore predictions** returns that frame to the pre-edit state (including the occlusion sidecar).
+- Edited rows also reset their occlusion cycle value to 0, so a manually placed point is drawn solid instead of hollow.
+- Because corrections live in the prediction files, the trajectory video, frame downloads and evaluation all read them directly — there is no separate merge step.
+- Re-running inference overwrites the corrections; the `.orig` backups go with them.
+
 **Annotation helpers**:
 
 - **Select mode** (switch in the right panel): when on, clicking only selects an existing point and never adds one; when off, every click adds a point (duplicates at the same position allowed). Recommended for dense point sets.
@@ -224,7 +234,7 @@ The curve page 📈 shows train/loss and val/mae_px (tfevents are fully flushed 
 
 ### 7. Infer
 
-**Run** page → **Inference (keypoint propagation)**. Model-related options in Settings:
+**Run** page → **Inference (keypoint propagation)**. Inference propagates the anchor/template keypoints both forward (ascending) and backward (descending) from the anchor frame, so the whole video is covered except the anchor frame itself. Model-related options in Settings:
 
 - **model_config (training)**: `eloftr_full` (original dense coarse matching) / `eloftr_full_sparse` (accelerated sparse coarse matching)
 - **backbone (training)**: `RepVGG` (default) / `HRNet-W32` (ImageNet pretrained). Orthogonal to model_config; each of the four combinations has its own output directory suffix and does not overwrite the others.

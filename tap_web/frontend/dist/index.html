@@ -86,6 +86,10 @@
           单模板（只标一只）
         </button>
         <button @click="switchKind('correct_points')" :class="['px-3 py-1 text-sm', kind==='correct_points'?'bg-violet-600':'bg-slate-700 hover:bg-slate-600']">修正 (额外 Prompt)</button>
+        <button @click="switchKind('result_points')" :class="['px-3 py-1 text-sm', kind==='result_points'?'bg-rose-600':'bg-slate-700 hover:bg-slate-600']"
+                title="推理完成后使用：点击预测点选中，再点正确位置即可把该点移过去（也可直接拖动）">
+          结果修正（推理后）
+        </button>
       </div>
       <button v-if="kind==='prompt_points' && videoSelected" @click="applyPromptToAnchor"
               class="ml-2 bg-indigo-600 hover:bg-indigo-500 rounded px-3 py-1 text-sm"
@@ -149,6 +153,22 @@
       </button>
     </div>
 
+    <!-- 结果修正：推理完成后逐帧改点 -->
+    <div v-if="videoSelected && kind==='result_points'"
+         class="bg-slate-800 border-b border-slate-700 px-3 py-1.5 flex items-center gap-3 text-xs flex-wrap">
+      <span :class="predLoaded ? 'text-rose-300' : 'text-slate-500'">{{ predStatus }}</span>
+      <span class="text-slate-500">点一个预测点选中，再点正确位置把它移过去 · 也可直接拖动 · 右键取消选中</span>
+      <button @click="savePoints" :disabled="!predLoaded"
+              class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 rounded px-3 py-1 font-medium">
+        💾 保存修正
+      </button>
+      <button @click="restorePredFrame" :disabled="!predLoaded || !predEdited"
+              class="bg-slate-700 hover:bg-slate-600 disabled:opacity-40 rounded px-3 py-1"
+              title="用首次手工修改前留下的备份还原这一帧的预测">
+        ↺ 还原预测
+      </button>
+    </div>
+
     <div class="flex-1 flex overflow-hidden">
       <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden">
         <div class="flex-1 flex items-center justify-center p-2 relative">
@@ -178,6 +198,10 @@
                    style="object-fit: contain;" />
               <canvas ref="cv"
                       @click="onCanvasClick"
+                      @mousedown="onCanvasDown"
+                      @mousemove="onCanvasMove"
+                      @mouseup="onCanvasUp"
+                      @mouseleave="onCanvasUp"
                       @contextmenu.prevent="onCanvasRightClick"
                       class="anno-canvas absolute top-0 left-0 pointer-events-auto"
                       :width="canvasW" :height="canvasH"
@@ -198,7 +222,7 @@
           <span v-if="kind==='correct_points'" class="text-xs text-slate-400 ml-2">已修正:
             <span :class="corrFrames.length ? 'text-violet-300' : 'text-slate-500'">{{ corrFrames.length }} 帧</span>
           </span>
-          <span v-else class="text-xs text-slate-400 ml-2">标注帧:
+          <span v-else-if="kind!=='result_points'" class="text-xs text-slate-400 ml-2">标注帧:
             <span :class="annFrame===null ? 'text-slate-500' : 'text-emerald-400'">{{ annFrame === null ? '未保存' : annFrame + 1 }}</span>
           </span>
           <button @click="savePoints" class="ml-2 bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 text-sm font-medium">💾 保存</button>
@@ -1046,6 +1070,153 @@ window.__tapApp = createApp({
     const discoverSelCount = computed(() => discoverSel.value.filter(Boolean).length);
     const savedThisFrame = ref(false);
 
+    // ===== 结果修正（推理后）：选点后点目标位置移动，不增删点 =====
+    const predLoaded = ref(false);    // 当前帧是否已成功载入预测
+    const predEdited = ref(false);    // 当前帧是否存在 <pred>.orig（改过）
+    const predDirty = ref(false);     // 内存里有未保存的改动
+    const predStatus = ref('选择视频和帧后载入预测');
+    const predFrames = ref({});       // `${videoKey}|${frame}` -> true（已从磁盘载入，避免覆盖内存改动）
+    let dragPred = null;              // {id, idx}
+    let dragMoved = false;
+    let dragStart = null;             // 按下时的屏幕坐标（用于区分点击与拖动）
+    let dragEndAt = 0;                // 拖动结束后吞掉随之而来的 click
+
+    function predKey() { return `${vkey()}|${frameIdx.value}`; }
+
+    function _predCounts() {
+      const bag = (store.value[vkey()]?.result_points || {})[frameIdx.value] || {};
+      let ids = 0, pts = 0;
+      Object.values(bag).forEach(rows => {
+        const valid = (rows || []).filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
+        if (valid.length) ids += 1;
+        pts += valid.length;
+      });
+      return { ids, pts };
+    }
+
+    function _setPredStatus(extra) {
+      const { ids, pts } = _predCounts();
+      const tag = predEdited.value ? ' · 已手工修改' : '';
+      predStatus.value = `${ids} 个 ID · ${pts} 个点${tag}${extra ? ' · ' + extra : ''}`;
+    }
+
+    async function loadResultFrame(f) {
+      predLoaded.value = false;
+      predEdited.value = false;
+      predDirty.value = false;
+      dragPred = null;
+      dragStart = null;
+      dragMoved = false;
+      const key = `${vkey()}|${f}`;
+      if (predFrames.value[key]) {
+        predLoaded.value = true;
+        _setPredStatus();
+        redraw();
+        return;
+      }
+      predStatus.value = '载入预测中…';
+      try {
+        const r = await API(`/annotate/pred/points/${curProject.value}/${curRole.value}/${curVideoName.value}?frame=${f}`);
+        // 帧号在预测起点之前（anchor 之前的帧没有预测）：直接跳到第一帧有预测的位置
+        if (!r.exists && r.available && f < r.available[0]) {
+          const target = r.available[0];
+          notify(`第 ${target} 帧及之前没有预测，已跳到第一帧有结果的位置`, 'success');
+          await setFrame(target);
+          return;
+        }
+        const vk = vkey();
+        if (!store.value[vk]) store.value[vk] = { prompt_points: {}, anchor_points: {}, correct_points: {}, result_points: {} };
+        if (!store.value[vk].result_points) store.value[vk].result_points = {};
+        const bag = {};
+        Object.entries(r.ids || {}).forEach(([id, rows]) => {
+          bag[id] = (rows || []).map(p => p
+            ? { x: Number(p[0]), y: Number(p[1]) }
+            : { x: NaN, y: NaN });
+        });
+        store.value[vk].result_points[f] = bag;
+        predFrames.value[key] = true;
+        predLoaded.value = !!r.exists;
+        predEdited.value = (r.edited || []).length > 0;
+        if (r.exists) _setPredStatus();
+        else predStatus.value = r.available
+          ? `这一帧没有预测——预测覆盖帧 ${r.available[0]}–${r.available[1]}（0 起）`
+          : '这一段视频还没有预测，请先跑推理';
+        redraw();
+      } catch (e) {
+        predStatus.value = '载入预测失败：' + (e.message || String(e));
+        notify(predStatus.value, 'error');
+      }
+    }
+
+    async function restorePredFrame() {
+      const bag = (store.value[vkey()]?.result_points || {})[frameIdx.value] || {};
+      const ids = Object.keys(bag);
+      if (!ids.length) return;
+      try {
+        await API(`/annotate/pred/save/${curProject.value}/${curRole.value}/${curVideoName.value}`,
+                  { method: 'POST', body: JSON.stringify({ frame: frameIdx.value, ids: Object.fromEntries(ids.map(i => [i, []])), restore: true }) });
+        delete predFrames.value[predKey()];
+        await loadResultFrame(frameIdx.value);
+        notify('已还原这一帧的预测', 'success');
+      } catch (e) {
+        notify('还原失败：' + (e.message || String(e)), 'error');
+      }
+    }
+
+    // 物理像素坐标 + 命中半径（screen px -> image px）
+    function _canvasCoords(e) {
+      const canvas = cv.value;
+      const rect = canvas.getBoundingClientRect();
+      const x = ((e.clientX - rect.left) / rect.width) * canvas.width;
+      const y = ((e.clientY - rect.top) / rect.height) * canvas.height;
+      const hitR = 12 * (canvas.width / Math.max(rect.width, 1));
+      return { x, y, hitR };
+    }
+
+    function onCanvasDown(e) {
+      if (kind.value !== 'result_points' || !predLoaded.value) return;
+      const { x, y, hitR } = _canvasCoords(e);
+      const hit = hitTestPoint(x, y, hitR);
+      if (!hit) return;
+      selPt.value = { id: hit.id, idx: hit.idx };
+      curId.value = hit.id;
+      dragPred = { id: hit.id, idx: hit.idx };
+      dragMoved = false;
+      dragStart = { x: e.clientX, y: e.clientY };
+      e.preventDefault();
+      redraw();
+    }
+
+    function onCanvasMove(e) {
+      if (!dragPred) return;
+      // 小于 3 屏幕像素视为点击而不是拖动，避免"点一下"把点挪出零点几像素
+      if (!dragMoved) {
+        if (!dragStart || Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) < 3) return;
+        dragMoved = true;
+      }
+      const { x, y } = _canvasCoords(e);
+      const rows = (curFrameAnn(false)[dragPred.id] || []);
+      const p = rows[dragPred.idx];
+      if (!p) return;
+      p.x = Math.round(x * 10) / 10;
+      p.y = Math.round(y * 10) / 10;
+      predDirty.value = true;
+      savedThisFrame.value = false;
+      e.preventDefault();
+      redraw();
+    }
+
+    function onCanvasUp() {
+      if (!dragPred) return;
+      dragPred = null;
+      dragStart = null;
+      if (dragMoved) {
+        dragEndAt = performance.now();
+        _setPredStatus();
+      }
+    }
+
+
     // ===== 全局 toast =====
     const toasts = ref([]);
     let _toastSeq = 0;
@@ -1427,6 +1598,10 @@ window.__tapApp = createApp({
       dirty.value = {};
       loadedAnn.value = {};
       corrFrames.value = [];
+      predFrames.value = {};
+      predLoaded.value = false;
+      predEdited.value = false;
+      predDirty.value = false;
       const idsArr = curProjectCfg.value.dataset?.ids || [];
       if (idsArr.length) curId.value = idsArr[0];
       loadParams(curProjectCfg.value);
@@ -1650,6 +1825,8 @@ window.__tapApp = createApp({
         ? `/api/results/${curProject.value}/seg_overlay/${encodeURIComponent(curVideoName.value)}/${encodeURIComponent(fn)}?role=${curRole.value}&alpha=0.5`
         : frameFallbackRaw.value;
       frameLoading.value = true;
+      // 结果修正模式：换帧即从预测文件载入该帧的点
+      if (kind.value === 'result_points') loadResultFrame(idx);
       console.log('  → setFrame', idx, 'url=', imgUrl.value);
       // 等待 <img> 加载完成（由 onImgLoad 触发 redraw）
       // 看门狗：请求挂起（如端口转发断开）时 load/error 都不会触发，超时后给出可重试的错误
@@ -1898,6 +2075,8 @@ window.__tapApp = createApp({
         ctx.strokeStyle = '#fff';
         ctx.lineWidth = 2;
         pts.forEach((p, i) => {
+          // nan 行（预测缺失 / 手工置无效）不画
+          if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return;
           const neg = p.label === 0;
           ctx.beginPath();
           ctx.arc(p.x, p.y, curId.value === id ? 7 : 5, 0, Math.PI * 2);
@@ -1963,6 +2142,7 @@ window.__tapApp = createApp({
 
     function checkSaved() {
       if (!videoSelected.value) return false;
+      if (kind.value === 'result_points') return predLoaded.value && !predDirty.value;
       if (kind.value === 'correct_points') {
         return !dirty.value[akey()] && corrFrames.value.includes(frameIdx.value);
       }
@@ -1996,6 +2176,29 @@ window.__tapApp = createApp({
       const ci = discoverCands.value.findIndex(c => Math.hypot(c.x - x, c.y - y) <= hitR);
       if (ci >= 0) { toggleCand(ci); return; }
 
+      // 2) 结果修正模式：先选中一个点，再点目标位置把它移过去；不增删点
+      //    （行数必须与 anchor 关键点一致）
+      if (kind.value === 'result_points') {
+        // 拖动刚结束时的 click 忽略（拖动结束时已记录时间）
+        if (performance.now() - dragEndAt < 250) return;
+        const hit = hitTestPoint(x, y, hitR);
+        if (hit) {
+          selPt.value = { id: hit.id, idx: hit.idx };
+          curId.value = hit.id;
+          redraw();
+          return;
+        }
+        if (!selPt.value) return;
+        const rows = curFrameAnn(false)[selPt.value.id] || [];
+        if (!rows[selPt.value.idx]) return;
+        rows[selPt.value.idx] = { x: Math.round(x*10)/10, y: Math.round(y*10)/10 };
+        predDirty.value = true;
+        savedThisFrame.value = false;
+        _setPredStatus();
+        redraw();
+        return;
+      }
+
       // 2) 选择模式：点已有点只做选中；点空白不新增，避免误标
       if (selectMode.value) {
         const hit = hitTestPoint(x, y, hitR);
@@ -2021,7 +2224,15 @@ window.__tapApp = createApp({
       redraw();
     }
 
-    function onCanvasRightClick() { removeLastOf(curId.value); }
+    function onCanvasRightClick(e) {
+      if (kind.value === 'result_points') {
+        // 结果修正不允许删点，右键只用来取消选中
+        selPt.value = null;
+        redraw();
+        return;
+      }
+      removeLastOf(curId.value);
+    }
     function removeLastOf(id) {
       const bag = curFrameAnn(false);
       if (!bag[id] || !bag[id].length) return;
@@ -2051,6 +2262,13 @@ window.__tapApp = createApp({
     function switchKind(k, reloadImg = true) {
       if (kind.value === k) return;
       kind.value = k;
+      // 结果修正的数据来自推理产物而不是标注文件，走独立加载路径
+      if (k === 'result_points') {
+        predStatus.value = '载入预测中…';
+        if (frameList.value.length) { setFrame(frameIdx.value); return; }
+        redraw();
+        return;
+      }
       // 只按需加载新模式的标注文件，不重载帧列表、不重置当前帧，内存标注全部保留
       loadAnnotationIfNeeded().then(() => {
         redraw();
@@ -2083,6 +2301,32 @@ window.__tapApp = createApp({
 
     async function savePoints() {
       if (!videoSelected.value) return;
+
+      // 结果修正：把当前帧的点写回 frameB_*_pred.txt（行数不变，nan 保持 nan）
+      if (kind.value === 'result_points') {
+        if (!predLoaded.value) { notify('这一帧没有载入预测', 'error'); return; }
+        const vk = vkey(), f = frameIdx.value;
+        const bag = (store.value[vk]?.result_points || {})[f] || {};
+        const ids = {};
+        Object.entries(bag).forEach(([id, rows]) => {
+          ids[id] = (rows || []).map(p => (Number.isFinite(p.x) && Number.isFinite(p.y)) ? [p.x, p.y] : null);
+        });
+        try {
+          const r = await API(`/annotate/pred/save/${curProject.value}/${curRole.value}/${curVideoName.value}`,
+                              { method: 'POST', body: JSON.stringify({ frame: f, ids }) });
+          if ((r.written || []).length) predEdited.value = true;
+          predDirty.value = false;
+          savedThisFrame.value = true;
+          _setPredStatus((r.written || []).length ? '已保存' : '无改动');
+          notify((r.written || []).length
+                 ? `已保存修正：第 ${f} 帧，ID ${r.written.join(', ')}`
+                 : '没有需要保存的改动', 'success');
+        } catch (e) {
+          notify('保存失败：' + (e.message || String(e)), 'error');
+        }
+        return;
+      }
+
       const bag = curFrameAnn(false);
 
       // 修正模式：按 label 拆成正/负点，提交到 /correct 端点
@@ -3015,6 +3259,8 @@ window.__tapApp = createApp({
       ids, videos,
       curRole, curVideoName, curRoleLabel, videoSelected,
       idColor, openProject, onVideoChange, onCanvasClick, onCanvasRightClick,
+      onCanvasDown, onCanvasMove, onCanvasUp,
+      predLoaded, predEdited, predStatus, restorePredFrame,
       removeLastOf, removePointAt, clearId, switchKind, savePoints, applyPromptToAnchor,
       runDiscover, acceptDiscover, clearDiscover, toggleCand, setAllCands, discoverSelCount,
       discoverBusy, discoverCands, discoverMsg, discoverPreview,

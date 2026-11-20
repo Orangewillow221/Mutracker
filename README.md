@@ -27,7 +27,7 @@ Web GUI 使用说明见 [WEB_GUIDE.md](WEB_GUIDE.md)；英文文档见 [README_E
 | `segment` | `--stage segment` | SAM3 fused（播种帧近邻修复 + 双向传播）+ ID 交换修复 | 每个视频的帧目录 + prompt JSON | `outputs/<name>/segmentation/<video>/masks*/` |
 | `prepare` | `--stage prepare` | mask → 方形裁剪 material → 模拟验证对 → 生成 dataset config | 训练视频 mask | `outputs/<name>/preparation/`、`configs/data/generated_<name>.py` |
 | `train` | `--stage train` | EloFTR 训练（质心点增广默认关闭），每 epoch 存 ckpt | generated dataset config | `logs/tb_logs/<exp_name>/version_*/checkpoints/` |
-| `infer` | `--stage infer` | 从锚点帧向全视频传播关键点（距离限制/他虫遮挡/描边全部 config 化） | 测试视频 mask + anchor JSON + ckpt | `outputs/<name>/match*/<video>/id_*/...pred.txt` |
+| `infer` | `--stage infer` | 从锚点帧向全视频双向传播关键点（前后两个方向；距离限制/他虫遮挡/描边全部 config 化） | 测试视频 mask + anchor JSON + ckpt | `outputs/<name>/match*/<video>/id_*/...pred.txt` |
 | `eval` | `--stage eval` | 稀疏 GT 上的 RMSE 与 HOTA | GT CSV + 预测 | `outputs/<name>/metrics*/{per_video.csv,summary.json}` |
 | `cycle` | `--stage cycle` | 循环一致性遮挡检测：反向匹配回锚点，回投距离 > `inference.cycle_thr` 判为遮挡 | 预测 + mask + ckpt | 同目录 `*_cycle.txt` sidecar（不改 pred） |
 
@@ -228,7 +228,9 @@ python run_pipeline.py --config configs/my_video.yaml --stage infer --only test1
 ```
 
 - **内部**：对每个测试视频，从它的 `anchor_points`（`anchor_frame` + `id_points`）出发，
-  用 `inference/multimouse_match_anchor_to_all_frames.py` 逐帧链式匹配，把关键点传播到全视频；
+  用 `inference/multimouse_match_anchor_to_all_frames.py` 逐帧链式匹配，把关键点传播到全视频：
+  锚点帧之后按正序、之前按倒序各跑一趟（反向日志为 `<video>.backward.log`），锚点帧本身不写 frameB；
+  已有预测会按方向检测，只补跑缺失的方向；
   依赖该测试视频的 mask（描边 + 他虫遮挡）。**ckpt 由 `inference.ckpt` 决定**：
   `best` = 在 `logs/tb_logs/<exp_name>` 下自动选 val_loss 最低的 ckpt；也可填具体 `.ckpt` 路径（绝对路径或相对仓库根）。
   模型结构取 `inference.model_config`（缺省继承 `training.model_config`），两者必须一致。

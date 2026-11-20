@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -31,6 +32,17 @@ def _as_bool(v, default: bool = False) -> bool:
     return bool(v)
 
 
+def _frame_numbers(frames_dir: Path) -> list[int]:
+    """帧目录里所有（按文件名数字排序的）物理帧号。"""
+    nums: list[int] = []
+    for p in Path(frames_dir).iterdir():
+        if p.is_file() and p.suffix.lower() in _FRAME_EXTS:
+            m = re.fullmatch(r"0*(\d+)", p.stem)
+            if m:
+                nums.append(int(m.group(1)))
+    return sorted(nums)
+
+
 def _frame_number_offset(frames_dir: Path) -> int:
     """帧文件名数字 → SAM3 逻辑帧号 的偏移量（物理帧号 = 逻辑帧号 + offset）。
 
@@ -38,15 +50,18 @@ def _frame_number_offset(frames_dir: Path) -> int:
     0 起的逻辑帧号。但原始帧目录常见 00001.png 起（1-based），此时
     offset = 1，需要同时偏移 anchor_frame、mask 索引和输出帧号。
     """
-    import re
-
-    nums: list[int] = []
-    for p in Path(frames_dir).iterdir():
-        if p.is_file() and p.suffix.lower() in _FRAME_EXTS:
-            m = re.fullmatch(r"0*(\d+)", p.stem)
-            if m:
-                nums.append(int(m.group(1)))
+    nums = _frame_numbers(frames_dir)
     return min(nums) if nums else 0
+
+
+def _pred_phys_frames(out_dir: Path, frame_off: int) -> set[int]:
+    """已有预测覆盖的物理帧号（预测文件名里是逻辑帧号，加回偏移）。"""
+    tags: set[int] = set()
+    for p in out_dir.glob("id_*/frameB_*_pred.txt"):
+        m = re.search(r"frameB_(\d+)_", p.name)
+        if m:
+            tags.add(int(m.group(1)) + frame_off)
+    return tags
 
 
 def _auto_multiplier(cfg: ProjectConfig) -> float:
@@ -167,9 +182,6 @@ def _model_cfg(cfg: ProjectConfig) -> str:
 def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> None:
     ic = cfg.sec("inference")
     out_dir = out_root / v.name
-    if out_dir.is_dir() and any(out_dir.glob("id_*/frameB_*_pred.txt")):
-        log("infer", f"[{v.name}] predictions already exist, skipping (delete the directory to re-run)")
-        return
 
     # 单模板模式：所有形态相同的动物只标一只，用它的点跟每帧每个实例分别匹配
     shared_template = _as_bool(ic.get("shared_template", False))
@@ -208,7 +220,6 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
         "--output_dir", str(out_dir),
         "--gpu_id", str(gpu),
         "--thr", str(ic["thr"]),
-        "--step", str(ic["step"]),
         "--maskB_dilate", str(ic["maskB_dilate"]),
     ]
     if frame_off:
@@ -245,7 +256,36 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
                 "--centroid_dot_marker", str(cd.get("marker", "circle")),
                 "--centroid_dot_radius_px", str(cd.get("radius_px", 4))]
 
-    run_cmd(cmd, log_path=out_root / f"{v.name}.log", cwd=REPO)
+    # 双向推理：从模板帧分别向后（正序）和向前（倒序）链式匹配。
+    # 匹配本身是「模板 ↔ 单帧」，两个方向互不依赖，分两趟跑即可；
+    # 倒序时 prev_kpts 从模板点出发逐帧回退，空间约束窗口仍然只跨一帧。
+    ic_step = max(1, int(ic["step"]))
+    nums = _frame_numbers(v.frames)
+    anchor_phys = anchor_frame + frame_off
+    have = _pred_phys_frames(out_dir, frame_off) if out_dir.is_dir() else set()
+    avail = set(nums)
+    fwd = [f for f in range(anchor_phys + 1, (nums[-1] + 1) if nums else anchor_phys + 1, ic_step)
+           if f in avail]
+    bwd = [f for f in range(anchor_phys - 1, (nums[0] - 1) if nums else anchor_phys, -ic_step)
+           if f in avail]
+
+    passes = []
+    for name, seq, step in (("forward", fwd, ic_step), ("backward", bwd, -ic_step)):
+        missing = [f for f in seq if f not in have]
+        if missing:
+            passes.append((name, seq, step, len(missing)))
+    if not passes:
+        log("infer", f"[{v.name}] predictions already cover the whole video, skipping")
+        return
+
+    for name, seq, step, n_missing in passes:
+        log("infer", f"[{v.name}] {name} pass: frames {seq[0]}..{seq[-1]} "
+                     f"(step {step:+d}), {n_missing}/{len(seq)} frames missing")
+        pcmd = cmd + ["--start_frame", str(seq[0]), "--end_frame", str(seq[-1]),
+                      "--step", str(step)]
+        log_path = out_root / (f"{v.name}.log" if name == "forward"
+                               else f"{v.name}.backward.log")
+        run_cmd(pcmd, log_path=log_path, cwd=REPO)
     log("infer", f"[{v.name}] -> {out_dir}")
 
 
