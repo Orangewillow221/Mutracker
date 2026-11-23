@@ -90,7 +90,7 @@ DEFAULTS: Dict[str, Any] = {
         "blackout_other_ids": True,
         "other_id_fill": "bg_mean",  # bg_mean | zero
         "draw_edge": True,           # 是否描边
-        "edge_width": 1,             # 描边宽度 px
+        "edge_width": 2,             # 描边宽度 px（832 空间；训练/推理/遮挡共用）
         "maskB_dilate": 6,
         "thr": 0.1,
         "step": 1,

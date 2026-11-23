@@ -73,7 +73,7 @@ inference:
   blackout_other_ids: true
   other_id_fill: bg_mean
   draw_edge: true
-  edge_width: 1
+  edge_width: 2
   maskB_dilate: 6
   thr: 0.1
   step: 1           # 逐帧传播

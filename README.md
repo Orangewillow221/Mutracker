@@ -367,8 +367,8 @@ cfg.LOFTR.COARSE.SPARSE_QUERY = True
 | `search_radius_auto_multiplier` | `2` | auto 半径乘数；环境变量 `TAP_AUTO_RADIUS_MULT` 优先（便于扫描实验） |
 | `blackout_other_ids` | `true` | 是否遮挡其他目标 |
 | `other_id_fill` | `bg_mean` | 遮挡填充：`bg_mean`/`zero` |
-| `draw_edge` | `true` | 是否绘制 mask 轮廓描边 |
-| `edge_width` | `1` | 描边宽度（px） |
+| `draw_edge` | `true` | 是否绘制 mask 轮廓描边（训练、推理、遮挡检测共用） |
+| `edge_width` | `2` | 描边宽度（px，832 空间；训练/推理/评估渲染共用此参数） |
 | `maskB_dilate` | `6` | maskB 膨胀半径 |
 | `thr` / `step` | `0.1` / `1` | 匹配阈值 / 帧步长 |
 | `always_return` | `true` | 无匹配也返回最近候选 |

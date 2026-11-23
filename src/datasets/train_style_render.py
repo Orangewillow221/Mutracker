@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -47,13 +48,17 @@ def render_train_style_frame(
     mask_dir: Path,
     sparse_stem: int,
     target_size: Tuple[int, int] = (832, 832),
-    outline_thickness: int = 2,
+    outline_thickness: Optional[int] = None,
 ) -> Tuple[np.ndarray, np.ndarray, Tuple[int, int]]:
     """SAM3 mask + findContours black outline on native image, then resize.
 
     Matches training ``draw_object_outline`` and multimouse inference style.
+    Width defaults to ``ELOFTR_EDGE_WIDTH`` so training, inference and evaluation
+    share a single parameter (project.yaml ``inference.edge_width``).
     RMSE is reported in resized train-style 832 space (GT transformed accordingly).
     """
+    if outline_thickness is None:
+        outline_thickness = int(os.environ.get("ELOFTR_EDGE_WIDTH", "2"))
     mask_path = resolve_mask_path(mask_dir, sparse_stem)
     if mask_path is None:
         raise FileNotFoundError(

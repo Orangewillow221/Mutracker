@@ -366,8 +366,8 @@ Key points:
 | `search_radius_auto_multiplier` | `2` | Auto radius multiplier; environment variable `TAP_AUTO_RADIUS_MULT` takes precedence (for sweep experiments) |
 | `blackout_other_ids` | `true` | Whether to occlude other targets |
 | `other_id_fill` | `bg_mean` | Occlusion fill: `bg_mean`/`zero` |
-| `draw_edge` | `true` | Whether to draw mask contour edges |
-| `edge_width` | `1` | Edge width (px) |
+| `draw_edge` | `true` | Whether to draw mask contour edges (shared by training, inference and cycle detection) |
+| `edge_width` | `2` | Edge width (px, 832 space; shared by training, inference and evaluation rendering) |
 | `maskB_dilate` | `6` | maskB dilation radius |
 | `thr` / `step` | `0.1` / `1` | Matching threshold / frame step |
 | `always_return` | `true` | Return nearest candidate even without a match |

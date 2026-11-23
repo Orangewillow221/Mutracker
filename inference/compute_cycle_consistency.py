@@ -123,7 +123,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--other_id_fill", choices=["black", "bg_mean"], default="black")
     p.add_argument("--no_draw_edge_input", action="store_true")
     p.add_argument("--edge_value", type=int, default=0)
-    p.add_argument("--edge_width", type=int, default=3)
+    p.add_argument("--edge_width", type=int, default=2)
     return p.parse_args()
 
 
@@ -139,12 +139,18 @@ def build_input(gray: np.ndarray, mask: np.ndarray, masks_dir: Path, mask_idx: i
             mp = masks_dir / f"frame_{mask_idx:06d}_id_{oid}.png"
             if mp.exists():
                 blackout_other_except_current(img, read_mask_bin(mp), mask, fill_value=fill)
+    img_r = cv2.resize(img, target_size)
+    mask_r = None
+    if not args.no_draw_edge_input or args.masked_only:
+        mask_r = cv2.resize((mask > 0).astype(np.uint8), target_size,
+                            interpolation=cv2.INTER_NEAREST)
     if not args.no_draw_edge_input:
-        img = draw_edge_on_gray(img, mask, edge_value=int(args.edge_value),
-                               edge_width=int(args.edge_width))
+        # 与训练一致：描边在 832 空间做，宽度由同一个 edge_width 控制
+        img_r = draw_edge_on_gray(img_r, mask_r, edge_value=int(args.edge_value),
+                                  edge_width=int(args.edge_width))
     if args.masked_only:
-        img = apply_masked_only(img, mask)
-    return cv2.resize(img, target_size)
+        img_r = apply_masked_only(img_r, mask_r)
+    return img_r
 
 
 def main() -> int:

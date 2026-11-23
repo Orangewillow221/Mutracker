@@ -145,6 +145,7 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
     idx_max = min(11, n_tmpl - 1)
     if idx_max < 0:
         raise RuntimeError(f"no template jpg in valsrc: {valsrc}")
+    ic = cfg.sec("inference")
     run_cmd([sys.executable, str(GENVAL),
              "--source_dir", str(valsrc),
              "--output_dir", str(valpairs),
@@ -154,7 +155,8 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
              "--num_keypoints", str(pcfg["num_keypoints"]),
              "--min_keypoints", str(pcfg["min_keypoints"]),
              "--kpt_sampling", "spread"],
-            log_path=base / "genval.log", cwd=REPO)
+            log_path=base / "genval.log", cwd=REPO,
+            env_extra={"ELOFTR_EDGE_WIDTH": str(ic["edge_width"]) if ic.get("draw_edge", True) else "0"})
 
     # 4) dataset config（MegaDepth 索引路径在我们的数据分支不使用，置空）
     cfg_path = REPO / "configs" / "data" / f"generated_{cfg.name}.py"

@@ -53,7 +53,7 @@ inference:
   blackout_other_ids: true       # 遮挡其他目标
   other_id_fill: bg_mean         # bg_mean | zero
   draw_edge: true                # 是否绘制 mask 轮廓描边
-  edge_width: 1                  # 描边宽度 px
+  edge_width: 2                  # 描边宽度 px
   maskB_dilate: 6
   thr: 0.1
   step: 1

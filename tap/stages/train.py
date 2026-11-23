@@ -22,9 +22,12 @@ def run(cfg: ProjectConfig, gpus: str = "0") -> None:
         raise FileNotFoundError(f"missing {data_cfg}; run the prepare stage first")
 
     n_gpu = len([g for g in gpus.split(",") if g.strip()])
+    ic = cfg.sec("inference")
     env = {
         "CUDA_VISIBLE_DEVICES": gpus,
         "ELOFTR_DRAW_CENTROID_DOT": "0",   # 发布方法不含质心点增广
+        # 训练时的目标描边宽度与推理共用同一参数（inference.edge_width）
+        "ELOFTR_EDGE_WIDTH": str(ic["edge_width"]) if ic.get("draw_edge", True) else "0",
         "TMPDIR": "/tmp",
         "MASTER_PORT": str(10000 + (hash(cfg.name) % 50000)),
         "NCCL_IB_DISABLE": "1",

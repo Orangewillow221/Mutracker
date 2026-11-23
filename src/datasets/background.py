@@ -796,6 +796,9 @@ class AugmentedObjectDataset(Dataset):
         super().__init__()
         assert num_views in (2, 3), f"num_views must be 2 or 3, got {num_views}"
         self.outline_object = True
+        # 描边宽度：与推理/遮挡检测共用 project.yaml 的 inference.edge_width，
+        # 由 train/prepare 阶段注入 ELOFTR_EDGE_WIDTH（0 = 不描边）。默认 1 px，832 空间。
+        self.outline_thickness = int(os.environ.get("ELOFTR_EDGE_WIDTH", "2"))
         # Draw a red solid centroid dot on the object crop (before placing on background)
         # so the visual signature propagates through paste + resize consistently.
         self.draw_centroid_dot = bool(
@@ -1065,8 +1068,9 @@ class AugmentedObjectDataset(Dataset):
         final_obj_mask = np.zeros((bg_h, bg_w), dtype=np.uint8)
         final_obj_mask[pos_y:pos_y+obj_h, pos_x:pos_x+obj_w] = obj_mask
 
-        if self.outline_object:
-            result = draw_object_outline(result, final_obj_mask)
+        if self.outline_object and self.outline_thickness > 0:
+            result = draw_object_outline(
+                result, final_obj_mask, outline_thickness=self.outline_thickness)
 
         # 4th value: object mask on the background canvas (pre-resize), so callers
         # can locate the pasted object (e.g. centroid-dot drawing on final image).
@@ -1123,8 +1127,9 @@ class AugmentedObjectDataset(Dataset):
             ).astype(np.uint8)
             final_obj_mask[dst_y0:dst_y1, dst_x0:dst_x1] = patch_mask
 
-        if self.outline_object:
-            result = draw_object_outline(result, final_obj_mask)
+        if self.outline_object and self.outline_thickness > 0:
+            result = draw_object_outline(
+                result, final_obj_mask, outline_thickness=self.outline_thickness)
 
         bbox = (pos_x, pos_y, pos_x + obj_w, pos_y + obj_h)
         return result, bbox, scale_factor, final_obj_mask

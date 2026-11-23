@@ -867,10 +867,8 @@ def main() -> None:
                 p_o = masks_dir / f"frame_{anchor_mask_idx:06d}_id_{oid}.png"
                 if p_o.exists():
                     blackout_other_except_current(imgA_used, read_mask_bin(p_o), maskA, fill_value=fa)
+        # 与训练同步：描边在 resize 之后的 832 画布上做，宽度由同一个 edge_width 控制
         imgA_edge = None
-        if args.draw_edge_input:
-            imgA_edge = draw_edge_on_gray(imgA_used, maskA, edge_value=int(args.edge_value), edge_width=int(args.edge_width))
-            imgA_used = imgA_edge
 
         # ---- Centroid dot on ANCHOR input ----
         # 与训练 background.py 完全一致：黑点画在 resize 后的 832 画布上、灰度化之前，
@@ -887,11 +885,19 @@ def main() -> None:
             )
         )
 
-        # store unmasked edge+dot drawn for visualization
-        anchor_vis_unmasked[obj_id] = imgA_edge if imgA_edge is not None else imgA_used
-        if args.masked_only:
-            imgA_used = apply_masked_only(imgA_used, maskA)
         imgA_r = cv2.resize(imgA_used, target_size)
+        maskA_r0 = None
+        if args.draw_edge_input or args.masked_only:
+            maskA_r0 = cv2.resize(
+                (maskA > 0).astype(np.uint8), target_size, interpolation=cv2.INTER_NEAREST)
+        if args.draw_edge_input:
+            imgA_r = draw_edge_on_gray(imgA_r, maskA_r0, edge_value=int(args.edge_value),
+                                       edge_width=int(args.edge_width))
+            imgA_edge = imgA_r
+        # store unmasked edge+dot drawn for visualization
+        anchor_vis_unmasked[obj_id] = imgA_edge if imgA_edge is not None else imgA_r
+        if args.masked_only:
+            imgA_r = apply_masked_only(imgA_r, maskA_r0)
         if not anchor_skip_dot:
             maskA_r = cv2.resize(
                 (maskA > 0).astype(np.uint8), target_size, interpolation=cv2.INTER_NEAREST
@@ -1028,9 +1034,6 @@ def main() -> None:
                             other_mm = read_mask_bin(p_o)
                         blackout_other_except_current(imgB_used, other_mm, maskB, fill_value=fb)
             imgB_edge = None
-            if args.draw_edge_input:
-                imgB_edge = draw_edge_on_gray(imgB_used, maskB, edge_value=int(args.edge_value), edge_width=int(args.edge_width))
-                imgB_used = imgB_edge
 
             # ---- Centroid dot on frameB input ----
             # 与训练一致：黑点画在 resize 后的 832 画布上（下方 imgB_r）、灰度化之前；
@@ -1049,10 +1052,14 @@ def main() -> None:
                     min_area=args.centroid_dot_skip_min_area,
                 )
 
-            if args.masked_only:
-                imgB_used = apply_masked_only(imgB_used, maskB)
             imgB_r = cv2.resize(imgB_used, target_size)
             maskB_r = cv2.resize((maskB > 0).astype(np.uint8), target_size, interpolation=cv2.INTER_NEAREST)
+            if args.draw_edge_input:
+                imgB_r = draw_edge_on_gray(imgB_r, maskB_r, edge_value=int(args.edge_value),
+                                           edge_width=int(args.edge_width))
+                imgB_edge = imgB_r
+            if args.masked_only:
+                imgB_r = apply_masked_only(imgB_r, maskB_r)
             if cdot_enabled and not frameB_skip_dot:
                 draw_centroid_dot_on_gray(imgB_r, maskB_r, radius_px=cdot_radius, marker_type=args.centroid_dot_marker)
 
