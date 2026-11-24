@@ -79,16 +79,16 @@
       </select>
       <span class="mx-2 text-slate-600">|</span>
       <div class="flex rounded overflow-hidden border border-slate-600">
-        <button @click="switchKind('prompt_points')" :class="['px-3 py-1 text-sm', kind==='prompt_points'?'bg-sky-600':'bg-slate-700 hover:bg-slate-600']">Prompt (SAM3)</button>
-        <button @click="switchKind('anchor_points')" :class="['px-3 py-1 text-sm', kind==='anchor_points'?'bg-sky-600':'bg-slate-700 hover:bg-slate-600']">Anchor (EloFTR)</button>
+        <button @click="switchKind('prompt_points')" :class="['px-3 py-1 text-sm', kind==='prompt_points'?'bg-sky-600':'bg-slate-700 hover:bg-slate-600']">Segment by prompts</button>
+        <button @click="switchKind('correct_points')" :class="['px-3 py-1 text-sm', kind==='correct_points'?'bg-violet-600':'bg-slate-700 hover:bg-slate-600']">Refine segmentation</button>
+        <button @click="switchKind('anchor_points')" :class="['px-3 py-1 text-sm', kind==='anchor_points'?'bg-sky-600':'bg-slate-700 hover:bg-slate-600']">Label all animals</button>
         <button @click="switchKind('shared_template_points')" :class="['px-3 py-1 text-sm', kind==='shared_template_points'?'bg-amber-600':'bg-slate-700 hover:bg-slate-600']"
                 title="Label one animal only: animals with the same shape share this point set, and each instance is matched per frame at inference">
-          Shared template (one animal)
+          Label one animal
         </button>
-        <button @click="switchKind('correct_points')" :class="['px-3 py-1 text-sm', kind==='correct_points'?'bg-violet-600':'bg-slate-700 hover:bg-slate-600']">Correct (extra prompt)</button>
         <button @click="switchKind('result_points')" :class="['px-3 py-1 text-sm', kind==='result_points'?'bg-rose-600':'bg-slate-700 hover:bg-slate-600']"
                 title="After inference: click a point, then click the correct position to move it there (dragging also works)">
-          Result (fix predictions)
+          Refine predictions
         </button>
       </div>
       <button v-if="kind==='prompt_points' && videoSelected" @click="applyPromptToAnchor"
@@ -223,7 +223,10 @@
             <span :class="corrFrames.length ? 'text-violet-300' : 'text-slate-500'">{{ corrFrames.length }} frames</span>
           </span>
           <span v-else-if="kind!=='result_points'" class="text-xs text-slate-400 ml-2">Annotated frame:
-            <span :class="annFrame===null ? 'text-slate-500' : 'text-emerald-400'">{{ annFrame === null ? 'Not saved' : annFrame + 1 }}</span>
+            <button v-if="annFrame!==null" @click="goFrame(annFrame)"
+                    class="text-emerald-400 hover:text-emerald-300 underline underline-offset-2 cursor-pointer"
+                    title="Jump to this annotated frame">{{ annFrame + 1 }}</button>
+            <span v-else class="text-slate-500">Not saved</span>
           </span>
           <button @click="savePoints" class="ml-2 bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 text-sm font-medium">💾 Save</button>
           <!-- AI 推荐锚帧按钮 -->
@@ -1504,8 +1507,8 @@ window.__tapApp = createApp({
       const s = JSON.stringify(d);
       return s.length > 180 ? s.slice(0, 180) + '…' : s;
     }
-    const STAGE_LABELS = { segment: 'Segment (SAM3)', prepare: 'Prepare dataset', train: 'Train (EloFTR)',
-                           infer: 'Inference (keypoint propagation)', correct: 'Correct', all: 'All stages' };
+    const STAGE_LABELS = { segment: 'Segment instances', prepare: 'Prepare dataset', train: 'Train matcher',
+                           infer: 'Propagate keypoints', correct: 'Refine segmentation', all: 'All stages' };
     function stageLabel(k) { return STAGE_LABELS[k] || (k || ''); }
     function barWidth(p) { return p && p.total ? Math.max(p.pct, 2) + '%' : '100%'; }
     function barClass(p) { return p && p.total ? 'bg-sky-500' : 'bg-sky-700 animate-pulse'; }

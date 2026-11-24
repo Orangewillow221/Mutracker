@@ -79,16 +79,16 @@
       </select>
       <span class="mx-2 text-slate-600">|</span>
       <div class="flex rounded overflow-hidden border border-slate-600">
-        <button @click="switchKind('prompt_points')" :class="['px-3 py-1 text-sm', kind==='prompt_points'?'bg-sky-600':'bg-slate-700 hover:bg-slate-600']">Prompt (SAM3)</button>
-        <button @click="switchKind('anchor_points')" :class="['px-3 py-1 text-sm', kind==='anchor_points'?'bg-sky-600':'bg-slate-700 hover:bg-slate-600']">Anchor (EloFTR)</button>
+        <button @click="switchKind('prompt_points')" :class="['px-3 py-1 text-sm', kind==='prompt_points'?'bg-sky-600':'bg-slate-700 hover:bg-slate-600']">提示点分割</button>
+        <button @click="switchKind('correct_points')" :class="['px-3 py-1 text-sm', kind==='correct_points'?'bg-violet-600':'bg-slate-700 hover:bg-slate-600']">修正分割</button>
+        <button @click="switchKind('anchor_points')" :class="['px-3 py-1 text-sm', kind==='anchor_points'?'bg-sky-600':'bg-slate-700 hover:bg-slate-600']">标注全部动物</button>
         <button @click="switchKind('shared_template_points')" :class="['px-3 py-1 text-sm', kind==='shared_template_points'?'bg-amber-600':'bg-slate-700 hover:bg-slate-600']"
                 title="只标一只动物：形态相同的动物共用这套点，推理时逐帧对每个实例分别匹配">
-          单模板（只标一只）
+          标注单只动物
         </button>
-        <button @click="switchKind('correct_points')" :class="['px-3 py-1 text-sm', kind==='correct_points'?'bg-violet-600':'bg-slate-700 hover:bg-slate-600']">修正 (额外 Prompt)</button>
         <button @click="switchKind('result_points')" :class="['px-3 py-1 text-sm', kind==='result_points'?'bg-rose-600':'bg-slate-700 hover:bg-slate-600']"
                 title="推理完成后使用：点击预测点选中，再点正确位置即可把该点移过去（也可直接拖动）">
-          结果修正（推理后）
+          修正预测
         </button>
       </div>
       <button v-if="kind==='prompt_points' && videoSelected" @click="applyPromptToAnchor"
@@ -223,7 +223,10 @@
             <span :class="corrFrames.length ? 'text-violet-300' : 'text-slate-500'">{{ corrFrames.length }} 帧</span>
           </span>
           <span v-else-if="kind!=='result_points'" class="text-xs text-slate-400 ml-2">标注帧:
-            <span :class="annFrame===null ? 'text-slate-500' : 'text-emerald-400'">{{ annFrame === null ? '未保存' : annFrame + 1 }}</span>
+            <button v-if="annFrame!==null" @click="goFrame(annFrame)"
+                    class="text-emerald-400 hover:text-emerald-300 underline underline-offset-2 cursor-pointer"
+                    title="跳转到该标注帧">{{ annFrame + 1 }}</button>
+            <span v-else class="text-slate-500">未保存</span>
           </span>
           <button @click="savePoints" class="ml-2 bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 text-sm font-medium">💾 保存</button>
           <!-- AI 推荐锚帧按钮 -->
@@ -1504,8 +1507,8 @@ window.__tapApp = createApp({
       const s = JSON.stringify(d);
       return s.length > 180 ? s.slice(0, 180) + '…' : s;
     }
-    const STAGE_LABELS = { segment: '分割（SAM3）', prepare: '准备数据集', train: '训练（EloFTR）',
-                           infer: '推理（关键点传播）', correct: '修正', all: '全部阶段' };
+    const STAGE_LABELS = { segment: '分割实例', prepare: '准备数据集', train: '训练匹配器',
+                           infer: '传播关键点', correct: '修正分割', all: '全部阶段' };
     function stageLabel(k) { return STAGE_LABELS[k] || (k || ''); }
     function barWidth(p) { return p && p.total ? Math.max(p.pct, 2) + '%' : '100%'; }
     function barClass(p) { return p && p.total ? 'bg-sky-500' : 'bg-sky-700 animate-pulse'; }

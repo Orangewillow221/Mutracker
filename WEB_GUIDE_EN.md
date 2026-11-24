@@ -158,21 +158,21 @@ Add at least one video (training and inference share the same set — this proje
 
 **Annotate** page:
 
-- Pick a video in the top dropdown → switch between Prompt (for SAM3 segmentation) and Anchor (for EloFTR inference) modes.
+- Pick a video in the top dropdown → switch to **Segment by prompts** (for segmentation) or **Label all animals** (for inference).
 - Select an ID in the right panel → click on the canvas to add keypoints; right-click removes the last point.
 - ➕ **Add ID**: appends the next number (8 → 9 → 10 …); add as many as you need at any time.
 - ✏️ **Rename**: select an ID → rename it (existing annotation keys follow automatically, nothing is lost).
-- Click 💾 **Save** after annotating each frame; Prompt and Anchor modes are saved independently.
+- Click 💾 **Save** after annotating each frame; Segment-by-prompts and Label-all-animals modes are saved independently.
 
 **Annotation shortcuts**: `←`/`→` previous/next frame · `1–9` switch ID · `Ctrl+S` save current frame · `Ctrl+Z` undo / `Ctrl+Y` redo (undo/redo apply to the current frame only and are cleared when switching frame or mode).
 
-**Minimum annotation**: segmentation only needs Prompt points; Anchor points are only used during **inference**, so you can add them after the segmentation result looks right.
+**Minimum annotation**: segmentation only needs **Segment by prompts** points; **Label all animals** points are only used during **inference**, so you can add them after the segmentation result looks right.
 (The pipeline validates inputs per stage: `segment` is not blocked by missing anchors; they are only required by `infer`.)
 
 Annotation files live in `<project>/annotations/`, e.g. `train_<video>_prompt_points.json`, `train_<video>_anchor_points.json`.
 Saving writes the path back into the matching video entry of `project.yaml`, so the pipeline reads exactly what you just saved.
 
-**Segmentation correction (extra prompts)**: if some frames end up with wrong masks, switch to **Correct (extra prompt)** mode on the right side of the annotation page:
+**Refine segmentation**: if some frames end up with wrong masks, switch to **Refine segmentation** mode on the annotation page:
 
 - Choose "positive point (on target)" or "negative point (false-positive region)", then click on the canvas; positive points are filled colored dots, negative points are red crosses.
 - You can add points for multiple IDs on the same frame (switch IDs in the right panel); click 💾 **Save** when done (writes `<project>/annotations/video_<video>_correct_points.json`).
@@ -188,9 +188,9 @@ Saving writes the path back into the matching video entry of `project.yaml`, so 
 - 1–3 positive points are enough for fine adjustment (place them on the target); add negative points for false positives. Because correction works on the original mask, a single point will not turn a whole worm into a huge background blob.
 - After re-running, **prepare / train / infer must be re-run** (masks changed, old artifacts no longer match).
 
-**Result correction (after inference)**: inference writes one prediction file per frame and ID. If a few frames are off, switch to **Result (fix predictions)** on the annotation page:
+**Refine predictions**: inference writes one prediction file per frame and ID. If a few frames are off, switch to **Refine predictions** on the annotation page:
 
-- The current frame's `frameB_<frame>_id_<ID>_pred.txt` is loaded for every ID and drawn on the raw frame (the anchor frame itself has no `frameB` file — it is the template, so edit it in Anchor / Shared-template mode).
+- The current frame's `frameB_<frame>_id_<ID>_pred.txt` is loaded for every ID and drawn on the raw frame (the anchor frame itself has no `frameB` file — it is the template, so edit it in **Label all animals** / **Label one animal** mode).
 - **Click a point to select it, then click the correct location** to move it there. Dragging a point also works; right-click cancels the current selection.
 - 💾 **Save corrections** writes the coordinates back into the prediction files in place. Row count is fixed (one row per anchor keypoint); points cannot be added or deleted, only moved.
 - The first edit of a file leaves `<file>.orig`; ↺ **Restore predictions** returns that frame to the pre-edit state (including the occlusion sidecar).
@@ -201,11 +201,11 @@ Saving writes the path back into the matching video entry of `project.yaml`, so 
 **Annotation helpers**:
 
 - **Select mode** (switch in the right panel): when on, clicking only selects an existing point and never adds one; when off, every click adds a point (duplicates at the same position allowed). Recommended for dense point sets.
-- **Delete ID**: removes that ID's points from prompt / anchor / shared-template / correction annotations and renumbers the remaining IDs automatically.
+- **Delete ID**: removes that ID's points from Segment-by-prompts / Label-all-animals / Label-one-animal / Refine-segmentation annotations and renumbers the remaining IDs automatically.
 - **Add, remove, and rename IDs here only**: each save writes `dataset.ids` back to `project.yaml`; neither project creation nor Settings maintains an ID list.
-- **Shared template (one animal)**: switch to this mode in the top bar and annotate just one animal on any single ID. At inference the template is matched against every instance in every frame, and outputs are named by instance mask ID. Saved to `annotations/train_<video>_shared_template_points.json`, independent of anchor annotations. Enable "Shared template" in Settings (equivalent to CLI `--shared_template`).
-- **Discover instances**: in Prompt mode click **Discover**. The backend derives a sample box from the current ID's mask (or from the bounding box of existing points), then SAM3 finds all same-class instances in the current frame; candidates appear as cyan hollow circles with numbers. Candidates are suggestions only — click **Accept selected** to write them into the current frame; **Select all / Clear** are also available. A persistent SAM3 worker is kept warm: ~13 s on the first call, sub-second afterwards.
-- **Suggest anchor frame (🎯)**: in Anchor mode click 🎯 and pick one:
+- **Label one animal** (shared template): switch to this mode in the top bar and annotate just one animal on any single ID. At inference the template is matched against every instance in every frame, and outputs are named by instance mask ID. Saved to `annotations/train_<video>_shared_template_points.json`, independent of Label-all-animals annotations. Enable "Shared template" in Settings (equivalent to CLI `--shared_template`).
+- **Discover instances**: in Segment-by-prompts mode click **Discover**. The backend derives a sample box from the current ID's mask (or from the bounding box of existing points), then SAM3 finds all same-class instances in the current frame; candidates appear as cyan hollow circles with numbers. Candidates are suggestions only — click **Accept selected** to write them into the current frame; **Select all / Clear** are also available. A persistent SAM3 worker is kept warm: ~13 s on the first call, sub-second afterwards.
+- **Suggest anchor frame (🎯)**: in Label-all-animals mode click 🎯 and pick one:
   - **Geom (seconds)**: mask-shape features only, no GPU.
   - **Geom + Dense (GPU)**: geom shortlists 30 candidates, then EloFTR matches each against 10 uniformly sampled reference frames (12 query points sampled along the mask PCA axis, 8 px alignment threshold, `score = z(hits) + 0.5 × z(mean conf)`). Requires the torch pipeline env; slow on long videos.
   Both require existing segmentation masks for that video; clicking a candidate jumps to that frame.
@@ -213,7 +213,7 @@ Saving writes the path back into the matching video entry of `project.yaml`, so 
 
 ### 4. Segment
 
-**Run** page → **Segmentation (SAM3)** card → ▶ **Run**.
+**Run** page → **Segment instances** card → ▶ **Run**.
 
 When finished the card turns green; click the purple 🔍 **View segmentation preview** button to inspect the mask overlay (adjustable opacity, frame stepping). **This is the quality gate** — if masks are merged or missed, go back to the annotation page, change the prompts, and re-run.
 
@@ -228,13 +228,13 @@ Preview characteristics (read-only, does not affect annotations):
 
 ### 6. Train
 
-**Run** page → **Training (EloFTR)**. Multi-GPU supported: select multiple cards in the training card's GPU dropdown (DDP), or leave empty to use the global top-bar GPU.
+**Run** page → **Train matcher**. Multi-GPU supported: select multiple cards in the training card's GPU dropdown (DDP), or leave empty to use the global top-bar GPU.
 
 The curve page 📈 shows train/loss and val/mae_px (tfevents are fully flushed after training completes).
 
 ### 7. Infer
 
-**Run** page → **Inference (keypoint propagation)**. Inference propagates the anchor/template keypoints both forward (ascending) and backward (descending) from the anchor frame, so the whole video is covered except the anchor frame itself. Model-related options in Settings:
+**Run** page → **Propagate keypoints**. Inference propagates the anchor/template keypoints both forward (ascending) and backward (descending) from the anchor frame, so the whole video is covered except the anchor frame itself. Model-related options in Settings:
 
 - **model_config (training)**: `eloftr_full` (original dense coarse matching) / `eloftr_full_sparse` (accelerated sparse coarse matching)
 - **backbone (training)**: `RepVGG` (default) / `HRNet-W32` (ImageNet pretrained). Orthogonal to model_config; each of the four combinations has its own output directory suffix and does not overwrite the others.
