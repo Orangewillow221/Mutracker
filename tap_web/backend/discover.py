@@ -13,6 +13,7 @@ import select
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -21,6 +22,10 @@ WORKER = REPO / "inference" / "discover_instances.py"
 LOG = Path(tempfile.gettempdir()) / "tap_discover_worker.log"
 CKPT = os.environ.get("TAP_SAM3_CKPT", str(REPO / "checkpoints" / "sam3.pt"))
 
+# Worker is killed after this many seconds without a request, to free GPU memory.
+IDLE_TIMEOUT = 15 * 60
+_SWEEP_INTERVAL = 60
+
 
 class _Worker:
     def __init__(self, python: str, gpu: str):
@@ -28,6 +33,7 @@ class _Worker:
         self.gpu = gpu
         self.proc: Optional[subprocess.Popen] = None
         self.lock = threading.Lock()
+        self.last_used = 0.0
 
     def _spawn(self) -> None:
         LOG.parent.mkdir(parents=True, exist_ok=True)
@@ -46,6 +52,7 @@ class _Worker:
                 raise RuntimeError("Auto-discovery worker failed to start, see " + str(LOG))
             if "SAM3 ready" in line:
                 break
+        self.last_used = time.time()
 
     def _alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -81,10 +88,13 @@ class _Worker:
             if not self._alive():
                 self._kill()
                 self._spawn()
+            self.last_used = time.time()
             try:
                 self.proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
                 self.proc.stdin.flush()
-                return self._read_json(timeout)
+                res = self._read_json(timeout)
+                self.last_used = time.time()
+                return res
             except Exception:
                 # 进程可能已崩：杀掉，下次请求重建（同一个请求不重试，避免卡双倍时间）
                 self._kill()
@@ -94,9 +104,34 @@ class _Worker:
 _WORKERS: Dict[str, _Worker] = {}
 _REG: Dict[str, None] = {}
 _REG_LOCK = threading.Lock()
+_SWEEPER_STARTED = False
+_SWEEPER_LOCK = threading.Lock()
+
+
+def _sweep_loop() -> None:
+    while True:
+        time.sleep(_SWEEP_INTERVAL)
+        now = time.time()
+        with _REG_LOCK:
+            workers = list(_WORKERS.values())
+        for w in workers:
+            with w.lock:
+                if w._alive() and now - w.last_used > IDLE_TIMEOUT:
+                    w._kill()
+
+
+def _ensure_sweeper() -> None:
+    global _SWEEPER_STARTED
+    with _SWEEPER_LOCK:
+        if not _SWEEPER_STARTED:
+            threading.Thread(
+                target=_sweep_loop, name="tap-discover-sweeper", daemon=True
+            ).start()
+            _SWEEPER_STARTED = True
 
 
 def get_worker(python: str, gpu: str) -> _Worker:
+    _ensure_sweeper()
     key = f"{python}|{gpu}"
     with _REG_LOCK:
         w = _WORKERS.get(key)
