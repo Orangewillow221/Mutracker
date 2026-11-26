@@ -2262,8 +2262,54 @@ window.__tapApp = createApp({
       touch(); redraw();
     }
 
-    function switchKind(k, reloadImg = true) {
+    // ---- 未保存守卫：切页/切模式前提示 ----
+    function _hasUnsaved() {
+      if (!videoSelected.value) return false;
+      const k = akey();
+      if (kind.value === 'result_points') return predDirty.value;
+      if (dirty.value[k]) return true;
+      if (kind.value === 'correct_points' && (unsavedFrames.value[k] || []).length) return true;
+      return false;
+    }
+
+    // confirm 只有「是 / 否 / 取消」三档；用两次 confirm 拼出 保存 / 丢弃 / 取消 的效果。
+    // 返回值：'save' / 'discard' / 'cancel'
+    function _askLeaveWithSave() {
+      if (!_hasUnsaved()) return 'discard'; // 没脏，直接放行
+      if (confirm('当前标注有未保存的修改，切换前要先保存吗？\n\n确定 = 保存并切换\n取消 = 再问一次 / 不切换')) {
+        return 'save';
+      }
+      // 用户在第一关选了「取消」：再确认一次是否真的丢掉改动
+      if (confirm('不保存改动，确认切换？')) return 'discard';
+      return 'cancel';
+    }
+
+    async function _maybeSaveBeforeLeave() {
+      const choice = _askLeaveWithSave();
+      if (choice === 'cancel') return false;
+      if (choice === 'save') {
+        try {
+          if (kind.value === 'correct_points') {
+            await saveAllCorrections(true);
+          } else {
+            await savePoints();
+          }
+        } catch (e) {
+          notify('保存失败：' + (e.message || e), 'error');
+          return false;
+        }
+      }
+      return true;
+    }
+
+    // 浏览器级：关闭/刷新标签页时提醒
+    window.addEventListener('beforeunload', (e) => {
+      if (_hasUnsaved()) { e.preventDefault(); e.returnValue = ''; }
+    });
+
+    async function switchKind(k, reloadImg = true) {
       if (kind.value === k) return;
+      if (!(await _maybeSaveBeforeLeave())) return;
       kind.value = k;
       // 结果修正的数据来自推理产物而不是标注文件，走独立加载路径
       if (k === 'result_points') {
@@ -2378,7 +2424,11 @@ window.__tapApp = createApp({
 
     // ===== 页签切换 =====
     let runTabTimer = null;
-    function switchTab(t) {
+    async function switchTab(t) {
+      // 标注页才需要守卫；切去其它页前检查未保存修改
+      if (tab.value === 'annotate' && t !== 'annotate') {
+        if (!(await _maybeSaveBeforeLeave())) return;
+      }
       tab.value = t;
       if (t === 'run') {
         refreshStatus();

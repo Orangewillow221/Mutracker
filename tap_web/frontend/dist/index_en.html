@@ -2263,8 +2263,53 @@ window.__tapApp = createApp({
       touch(); redraw();
     }
 
-    function switchKind(k, reloadImg = true) {
+    // ---- Unsaved-edit guard: warn before switching page or mode ----
+    function _hasUnsaved() {
+      if (!videoSelected.value) return false;
+      const k = akey();
+      if (kind.value === 'result_points') return predDirty.value;
+      if (dirty.value[k]) return true;
+      if (kind.value === 'correct_points' && (unsavedFrames.value[k] || []).length) return true;
+      return false;
+    }
+
+    // confirm() has only Yes/No/Cancel; chain two to get Save / Discard / Cancel.
+    // Returns: 'save' / 'discard' / 'cancel'
+    function _askLeaveWithSave() {
+      if (!_hasUnsaved()) return 'discard';
+      if (confirm('Current annotations are unsaved. Save before switching?\n\nOK = save and switch\nCancel = stop here / do not switch')) {
+        return 'save';
+      }
+      if (confirm('Discard unsaved changes and switch anyway?')) return 'discard';
+      return 'cancel';
+    }
+
+    async function _maybeSaveBeforeLeave() {
+      const choice = _askLeaveWithSave();
+      if (choice === 'cancel') return false;
+      if (choice === 'save') {
+        try {
+          if (kind.value === 'correct_points') {
+            await saveAllCorrections(true);
+          } else {
+            await savePoints();
+          }
+        } catch (e) {
+          notify('Save failed: ' + (e.message || e), 'error');
+          return false;
+        }
+      }
+      return true;
+    }
+
+    // Browser-level: warn on tab close / refresh
+    window.addEventListener('beforeunload', (e) => {
+      if (_hasUnsaved()) { e.preventDefault(); e.returnValue = ''; }
+    });
+
+    async function switchKind(k, reloadImg = true) {
       if (kind.value === k) return;
+      if (!(await _maybeSaveBeforeLeave())) return;
       kind.value = k;
       // 结果修正的数据来自推理产物而不是标注文件，走独立加载路径
       if (k === 'result_points') {
@@ -2379,7 +2424,11 @@ window.__tapApp = createApp({
 
     // ===== 页签切换 =====
     let runTabTimer = null;
-    function switchTab(t) {
+    async function switchTab(t) {
+      // Only the annotate page needs guarding
+      if (tab.value === 'annotate' && t !== 'annotate') {
+        if (!(await _maybeSaveBeforeLeave())) return;
+      }
       tab.value = t;
       if (t === 'run') {
         refreshStatus();
