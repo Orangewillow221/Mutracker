@@ -14,11 +14,15 @@ __pycache__/
 .ipynb_checkpoints/
 
 # 数据/大文件（发布时只保留代码与配置）
-data/
+/data/
 workspace/
 *.mp4
 *.avi
 val_visualizations/
+
+# prepare 阶段按项目生成的 dataset 配置（含本机绝对路径）
+configs/data/generated_*.py
+configs/data/debug/
 
 # 项目标注数据（不随代码发布）
 configs/*_inputs/

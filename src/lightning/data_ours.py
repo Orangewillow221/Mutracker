@@ -332,12 +332,17 @@ class OurDataModule(pl.LightningDataModule):
             if self.world_size > 1
             else None
         )
+        # 每 epoch 重新抽样依赖 worker 在 epoch 间重新 fork：persistent_workers 会让
+        # worker 一直持有首次 fork 时的 obj_files 副本，主进程 resample() 对它无效。
+        _train_params = dict(self.train_loader_params)
+        if getattr(self.train_dataset, '_subsample_per_epoch', False):
+            _train_params.pop('persistent_workers', None)
         dataloader = DataLoader(
             self.train_dataset,
             sampler=sampler,
             shuffle=(sampler is None),
             collate_fn=custom_collate_fn,
-            **self.train_loader_params,
+            **_train_params,
         )
         return dataloader
     

@@ -84,10 +84,11 @@ _CN.DATASET.TRAIN_NPZ_ROOT = None
 _CN.DATASET.TRAIN_LIST_PATH = None
 _CN.DATASET.TRAIN_INTRINSIC_PATH = None
 # If set to int N: randomly sample N crop frames for training (reproducible seed below).
-# None = use all frames under TRAIN_DATA_ROOT.
-_CN.DATASET.TRAIN_SUBSAMPLE_SIZE = None
+# None = use all frames under TRAIN_DATA_ROOT. Defaults to 500 so that a config which
+# forgets to set it does not silently iterate the whole material every epoch.
+_CN.DATASET.TRAIN_SUBSAMPLE_SIZE = 500
 _CN.DATASET.TRAIN_SUBSAMPLE_SEED = 66
-_CN.DATASET.TRAIN_SUBSAMPLE_PER_EPOCH = False
+_CN.DATASET.TRAIN_SUBSAMPLE_PER_EPOCH = True
 _CN.DATASET.VAL_DATA_ROOT = None
 _CN.DATASET.VAL_POSE_ROOT = None  # (optional directory for poses)
 _CN.DATASET.VAL_NPZ_ROOT = None
