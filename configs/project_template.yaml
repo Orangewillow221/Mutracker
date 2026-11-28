@@ -32,7 +32,7 @@ preparation:
   workers: 8                     # prepare 裁剪导出的帧级并行进程数（1 = 串行）
 
 training:
-  epochs: 400
+  epochs: 600
   batch_size: 4     # per-GPU batch；单卡 48GB 显存可跑 bs4（峰值约 42GB）
   seed: 42
   # 匹配方式（configs/loftr/ 下文件名，不含 .py）：
@@ -45,10 +45,11 @@ training:
   backbone: repvgg
 
 inference:
-  # auto(默认/缺省) = 相邻帧质心位移 p99.9 × search_radius_auto_multiplier(默认2，可用环境变量
-  # TAP_AUTO_RADIUS_MULT 覆盖)，换算到 832 推理空间，结果缓存于 outputs/<name>/auto_search_radius.json；
-  # 填数值 = 固定像素距离限制；0 或 null = 不限制。约束同时作用于 coarse 与 fine matching。
-  search_radius_px: auto
+  # 0/null = 不限制（默认，建议先用默认跑通）；auto = 相邻帧质心位移 p99.9 × search_radius_auto_multiplier
+  # （默认2，可用环境变量 TAP_AUTO_RADIUS_MULT 覆盖），换算到 832 推理空间，结果缓存于
+  # outputs/<name>/auto_search_radius.json；填数值 = 固定像素距离限制。
+  # 约束同时作用于 coarse 与 fine matching。
+  search_radius_px: 0
   search_radius_auto_multiplier: 2
   blackout_other_ids: true       # 遮挡其他目标
   other_id_fill: bg_mean         # bg_mean | zero

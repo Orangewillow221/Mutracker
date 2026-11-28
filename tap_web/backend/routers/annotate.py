@@ -140,10 +140,74 @@ def apply_prompt_to_anchor(project_name: str, role: str, video_name: str):
     }
 
 
+def _count_frames(project_name: str, role: str, video_name: str) -> int:
+    frames_dir = _resolve_video_frames(project_name, video_name, role)
+    exts = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
+    return sum(1 for f in frames_dir.iterdir() if f.is_file() and f.suffix.lower() in exts)
+
+
+def _validate_points_body(body: dict, kind: str, n_frames: int) -> int:
+    """严格校验标注请求：单帧、帧号在范围内、至少一个点、坐标有限。
+
+    历史文件里出现多帧结构（frames / frame_points）时也一律拒绝，
+    避免"看起来都保存了、实际只有一帧生效"。
+    """
+    for key in ("frames", "frame_points", "multi_frame"):
+        if key in body:
+            raise HTTPException(400, f"multi-frame annotation ('{key}') is not supported; "
+                                     f"annotate exactly one seed frame")
+    fkey = "ann_frame_idx" if kind == "prompt_points" else "frame"
+    present = [k for k in ("ann_frame_idx", "frame") if k in body]
+    if not present:
+        raise HTTPException(400, f"missing '{fkey}' (single seed frame)")
+    fkey = present[0]
+    try:
+        frame = int(body[fkey])
+    except (TypeError, ValueError):
+        raise HTTPException(400, f"'{fkey}' must be an integer, got {body[fkey]!r}")
+    if len(present) == 2:
+        try:
+            other = int(body[present[1]])
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"'{present[1]}' must be an integer, got {body[present[1]]!r}")
+        if other != frame:
+            raise HTTPException(400, f"conflicting seed frames "
+                                     f"({present[0]}={frame} vs {present[1]}={other})")
+    if not (0 <= frame < n_frames):
+        raise HTTPException(400, f"frame {frame} out of range "
+                                 f"(video has {n_frames} frames, valid 0..{n_frames - 1})")
+    idp = body.get("id_points")
+    if not isinstance(idp, dict) or not idp:
+        raise HTTPException(400, "'id_points' must be a non-empty object")
+    n_nonempty = 0
+    for k, v in idp.items():
+        try:
+            oid = int(k)
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"ID key {k!r} is not an integer")
+        if not isinstance(v, list):
+            raise HTTPException(400, f"ID {oid}: points must be a list")
+        for i, pt in enumerate(v):
+            if not (isinstance(pt, (list, tuple)) and len(pt) == 2):
+                raise HTTPException(400, f"ID {oid} point #{i}: expected [x, y], got {pt!r}")
+            try:
+                x, y = float(pt[0]), float(pt[1])
+            except (TypeError, ValueError):
+                raise HTTPException(400, f"ID {oid} point #{i}: coordinates must be numbers")
+            if not (math.isfinite(x) and math.isfinite(y)):
+                raise HTTPException(400, f"ID {oid} point #{i}: non-finite coordinate")
+        if v:
+            n_nonempty += 1
+    if n_nonempty == 0:
+        raise HTTPException(400, "annotation contains no points at all")
+    return frame
+
+
 @router.post("/{project_name}/{role}/{video_name}/{kind}")
 def save_annotation(project_name: str, role: str, video_name: str, kind: str, body: dict):
     if kind not in _KINDS:
         raise HTTPException(400, f"kind must be one of {_KIND_DESC}")
+    _validate_points_body(body, kind, _count_frames(project_name, role, video_name))
     # 单模板标注只允许一只动物（空表示已清空，删除该 ID 时会出现）
     if kind == "shared_template_points":
         idp = body.get("id_points") or {}

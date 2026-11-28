@@ -151,6 +151,7 @@ class Job:
     stage: str
     gpus: str = "0"
     only: Optional[str] = None
+    shared_template: Optional[str] = None   # infer/cycle: "on" 单模板 / "off" 多模板 / None 自动
     status: str = "pending"
     created_at: float = field(default_factory=time.time)
     started_at: Optional[float] = None
@@ -171,6 +172,7 @@ class Job:
             "stage": self.stage,
             "gpus": self.gpus,
             "only": self.only,
+            "shared_template": self.shared_template,
             "status": self.status,
             "created_at": self.created_at,
             "started_at": self.started_at,
@@ -211,9 +213,10 @@ class JobManager:
         return f"j{self._next_id:04d}"
 
     async def submit(self, project_name: str, stage: str, gpus: str = "0",
-                     only: Optional[str] = None) -> Job:
+                     only: Optional[str] = None,
+                     shared_template: Optional[str] = None) -> Job:
         job = Job(id=self.new_id(), project_name=project_name, stage=stage,
-                  gpus=gpus, only=only)
+                  gpus=gpus, only=only, shared_template=shared_template)
         self._jobs[job.id] = job
         asyncio.create_task(self._run(job))
         return job
@@ -348,6 +351,7 @@ class JobManager:
                 "stage": job.stage,
                 "gpus": job.gpus,
                 "only": job.only,
+                "shared_template": job.shared_template,
                 "pid": pid,
                 "log_path": str(job.log_path) if job.log_path else None,
                 "log_start_offset": log_start_offset,
@@ -446,6 +450,7 @@ class JobManager:
                     stage=str(data.get("stage") or "segment"),
                     gpus=str(data.get("gpus") or "0"),
                     only=data.get("only"),
+                    shared_template=data.get("shared_template"),
                     pid=pid,
                 )
                 job.status = "running"
@@ -513,6 +518,9 @@ class JobManager:
                 # prepare / train 始终按 role 的全量训练集执行，不接受视频筛选
                 if job.only and job.stage in ("segment", "infer", "correct", "cycle"):
                     cmd += ["--only", job.only]
+                # 推理模式由标注界面决定：单模板标注传 on，多模板标注传 off
+                if job.shared_template in ("on", "off") and job.stage in ("infer", "cycle"):
+                    cmd += ["--shared-template", job.shared_template]
 
                 env = os.environ.copy()
                 env["CUDA_VISIBLE_DEVICES"] = job.gpus

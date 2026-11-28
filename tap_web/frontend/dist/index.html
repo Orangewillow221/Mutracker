@@ -59,38 +59,194 @@
 
   <!-- 主区 -->
   <main class="flex-1 flex flex-col overflow-hidden" v-if="curProject">
-    <!-- 顶部页签 -->
+    <!-- 顶部页签 + 全局操作 -->
     <div class="bg-slate-900 border-b border-slate-700 px-3 flex items-center gap-1 shrink-0">
       <button v-for="t in tabs" :key="t.key" @click="switchTab(t.key)"
               :class="['px-4 py-2 text-sm font-medium border-b-2',
                        tab===t.key ? 'border-sky-500 text-sky-400' : 'border-transparent text-slate-400 hover:text-slate-200']">
         {{ t.label }}
       </button>
-      <span class="ml-auto text-xs text-slate-500 font-mono">{{ curProject }}</span>
+      <div class="ml-auto flex items-center gap-2">
+        <button @click="runAll" :disabled="!!activeJob"
+                class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-30 disabled:cursor-not-allowed rounded px-3 py-1 text-xs font-medium"
+                title="按 segment → prepare → train → infer（含遮挡检测）全部跑一遍">
+          ▶ 运行全部
+        </button>
+        <button @click="showLog = !showLog"
+                :class="['rounded px-2 py-1 text-xs border',
+                         showLog ? 'bg-slate-700 border-slate-500 text-slate-200' : 'bg-slate-800 border-slate-600 text-slate-400']"
+                title="显示 / 隐藏任务日志">日志</button>
+        <button @click="switchTab('settings')"
+                :class="['rounded px-2 py-1 text-sm border',
+                         tab==='settings' ? 'bg-sky-600 border-sky-500 text-white' : 'bg-slate-800 border-slate-600 text-slate-300 hover:bg-slate-700']"
+                title="设置">⚙</button>
+        <span class="text-xs text-slate-500 font-mono">{{ curProject }}</span>
+      </div>
     </div>
 
-    <!-- ===== 标注 ===== -->
-    <div v-show="tab==='annotate'" class="flex-1 flex flex-col overflow-hidden">
+    <!-- 全局运行选项（三个页面共用） -->
+    <div class="bg-slate-800 border-b border-slate-700 px-3 py-1.5 flex items-center gap-3 flex-wrap text-sm shrink-0">
+      <button @click="refreshStatus" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1 text-xs">↻ 刷新状态</button>
+      <gpu-select v-model="gpuInput" :gpus="gpuList" :loading="gpuLoading" :error="gpuError"
+                  label="GPU"></gpu-select>
+      <details class="relative">
+        <summary class="cursor-pointer select-none bg-slate-900 rounded px-2 py-1 text-slate-300 text-xs flex items-center gap-1">
+          视频范围：<span class="text-sky-400">{{ runVideoSummary }}</span>
+        </summary>
+        <div class="absolute z-40 mt-1 w-72 bg-slate-900 border border-slate-600 rounded p-2 shadow-xl">
+          <div class="flex items-center gap-2 mb-1">
+            <button @click="selectAllRunVideos" class="text-[11px] px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600">全选</button>
+            <button @click="runVideos = []" class="text-[11px] px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600">清空(=全部)</button>
+          </div>
+          <label v-for="v in allVideoNames" :key="v" class="flex items-center gap-2 py-0.5 text-xs cursor-pointer">
+            <input type="checkbox" :checked="runVideos.includes(v)" @change="toggleRunVideo(v)" class="accent-sky-500">
+            <span class="font-mono">{{ v }}</span>
+            <span class="ml-auto text-[10px]"
+                  :class="trainVideoNames.includes(v) ? 'text-emerald-400' : 'text-amber-400'">
+              {{ trainVideoNames.includes(v) ? '训练+推理' : '仅推理' }}
+            </span>
+          </label>
+          <div class="text-[10px] text-slate-500 pt-1 mt-1 border-t border-slate-700 leading-relaxed">
+            只作用于 分割 / 推理 / 修正；prepare 与 train 始终按项目配置里的
+            train / test 角色执行。
+          </div>
+        </div>
+      </details>
+      <span class="text-xs text-slate-500 ml-auto font-mono truncate" :title="status.repo_root">repo: {{ shortPath(status.repo_root) }} · py: {{ status.python }}</span>
+    </div>
+
+    <!-- 全局进度条：有任务在跑时常驻显示 -->
+    <div v-if="activeJob && activeJob.status==='running'"
+         class="bg-slate-800 border-b border-sky-800 px-4 py-2 shrink-0">
+      <div class="flex items-center gap-2 text-xs mb-1.5 flex-wrap">
+        <span class="font-semibold text-sky-300">{{ stageLabel(activeJob.stage) }}</span>
+        <span v-if="activeJob.progress && activeJob.progress.stage_index"
+              class="badge bg-slate-700 text-slate-300">
+          阶段 {{ activeJob.progress.stage_index }}/{{ activeJob.progress.n_stages }}
+          · {{ stageLabel(activeJob.progress.stage) }}
+        </span>
+        <span class="ml-auto font-mono text-sky-300">{{ pctText(activeJob.progress) }}</span>
+      </div>
+      <div class="h-2 bg-slate-900 rounded overflow-hidden">
+        <div class="h-full transition-all duration-500 rounded" :class="barClass(activeJob.progress)"
+             :style="{width: barWidth(activeJob.progress)}"></div>
+      </div>
+      <div class="mt-1 text-[11px] text-slate-400 flex gap-3 flex-wrap">
+        <span>{{ progressLabel(activeJob.progress) }}</span>
+        <span class="ml-auto font-mono">已运行 {{ elapsed(activeJob) }}</span>
+      </div>
+    </div>
+
+    <!-- 页面宿主：左侧页面内容 + 右侧全局任务日志 -->
+    <div class="flex-1 flex overflow-hidden min-h-0">
+    <div class="flex-1 flex flex-col overflow-hidden min-w-0">
+
+    <!-- ===== 页① 加载视频 ===== -->
+    <div v-show="tab==='load'" class="flex-1 overflow-y-auto bg-slate-900">
+      <div class="p-4 space-y-4 max-w-5xl">
+        <div class="text-xs text-slate-400">
+          从视频文件自动抽帧，或直接使用已有的图片文件夹。导入后在「分割与数据准备」页选择该视频开始标注。
+        </div>
+
+        <section class="bg-slate-800 border border-slate-700 rounded p-3">
+          <div v-for="grp in videoGroups" :key="grp.role" class="mb-4 last:mb-0">
+            <h3 class="text-sm font-semibold mb-2">数据：{{ grp.label }}</h3>
+            <div v-if="!grp.videos.length" class="text-xs text-slate-500">暂无视频</div>
+            <table v-else class="w-full text-xs">
+              <thead class="text-slate-400 border-b border-slate-700">
+                <tr>
+                  <th class="text-left px-2 py-1 font-medium">名称</th>
+                  <th class="text-left px-2 py-1 font-medium">帧目录</th>
+                  <th class="text-left px-2 py-1 font-medium">prompt</th>
+                  <th class="text-left px-2 py-1 font-medium">anchor</th>
+                  <th class="text-left px-2 py-1 font-medium">GT</th>
+                  <th class="text-right px-2 py-1 font-medium">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="v in grp.videos" :key="v.name" class="border-b border-slate-800">
+                  <td class="px-2 py-1 font-medium">{{ v.name }}</td>
+                  <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ v.frames }}</td>
+                  <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ short(v.prompt_points) }}</td>
+                  <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ short(v.anchor_points) }}</td>
+                  <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ short(v.gt) }}</td>
+                  <td class="px-2 py-1 text-right">
+                    <button @click="removeVideo(grp.role, v.name)" class="text-red-400 hover:text-red-300">删除</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="bg-slate-800 border border-slate-700 rounded p-3">
+          <h3 class="text-sm font-semibold mb-2">从视频导入</h3>
+          <div class="flex items-end gap-2 flex-wrap text-sm">
+            <label class="text-slate-400 text-xs">角色
+              <select v-model="newVidFile.role" class="block bg-slate-900 rounded px-2 py-1 mt-1">
+                <option value="train">train</option>
+                <option value="test">test</option>
+              </select>
+            </label>
+            <label class="text-slate-400 text-xs flex-1 min-w-64">视频文件（绝对路径）
+              <input v-model="newVidFile.path" class="block w-full bg-slate-900 rounded px-2 py-1 mt-1 font-mono" placeholder="/path/to/video.mp4">
+            </label>
+            <label class="text-slate-400 text-xs">短名
+              <input v-model="newVidFile.name" class="block bg-slate-900 rounded px-2 py-1 mt-1" placeholder="可留空">
+            </label>
+            <label class="text-slate-400 text-xs">fps
+              <input v-model="newVidFile.fps" class="block w-16 bg-slate-900 rounded px-2 py-1 mt-1" placeholder="原始">
+            </label>
+            <label class="text-slate-400 text-xs" title="按时间切片并行编码，长视频提速约 5 倍；留空自动">
+              并行数
+              <input v-model="newVidFile.workers" class="block w-16 bg-slate-900 rounded px-2 py-1 mt-1" placeholder="自动">
+            </label>
+            <button @click="importVidFile" :disabled="vidFileBusy"
+                    class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 disabled:opacity-40">
+              {{ vidFileBusy ? '抽帧中…' : '导入并抽帧' }}
+            </button>
+          </div>
+          <div class="text-xs text-slate-500 mt-1">长视频抽帧会自动分片并行编码（可调「并行数」，留空=自动），帧落在项目 data/&lt;短名&gt;/frames/</div>
+          <div v-if="vidFileMsg" class="text-xs mt-2" :class="vidFileOk ? 'text-emerald-400' : 'text-red-400'">{{ vidFileMsg }}</div>
+        </section>
+
+        <section class="bg-slate-800 border border-slate-700 rounded p-3">
+          <h3 class="text-sm font-semibold mb-2">从图片文件夹导入</h3>
+          <div class="flex items-end gap-2 flex-wrap text-sm">
+            <label class="text-slate-400 text-xs">角色
+              <select v-model="newVideo.role" class="block bg-slate-900 rounded px-2 py-1 mt-1">
+                <option value="train">train</option>
+                <option value="test">test</option>
+              </select>
+            </label>
+            <label class="text-slate-400 text-xs flex-1 min-w-64">图片文件夹（绝对路径）
+              <input v-model="newVideo.frames" class="block w-full bg-slate-900 rounded px-2 py-1 mt-1 font-mono" placeholder="/path/to/frames">
+            </label>
+            <label class="text-slate-400 text-xs">短名
+              <input v-model="newVideo.name" class="block bg-slate-900 rounded px-2 py-1 mt-1" placeholder="可留空">
+            </label>
+            <button @click="addVideo" class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1">添加</button>
+          </div>
+          <div v-if="newVideoError" class="text-xs text-red-400 mt-2">{{ newVideoError }}</div>
+        </section>
+      </div>
+    </div><!-- /页① 加载视频 -->
+
+    <!-- ===== 页② 分割与数据准备 ===== -->
+    <div v-show="tab==='segment'" class="flex-1 overflow-y-auto bg-slate-900">
+    <div class="p-4 space-y-4">
+
+    <!-- 标注 -->
+    <section class="bg-slate-800 border border-slate-700 rounded overflow-hidden">
     <div class="bg-slate-800 border-b border-slate-700 px-4 py-2 flex items-center gap-3 flex-wrap">
       <span class="text-xs text-slate-400">视频</span>
       <select v-model="curVideo" @change="onVideoChange()" class="bg-slate-700 rounded px-2 py-1 text-sm">
         <option v-for="v in videos" :key="v.name" :value="v.name">{{ v.name }}</option>
         <option value="">—</option>
       </select>
-      <span class="mx-2 text-slate-600">|</span>
-      <div class="flex rounded overflow-hidden border border-slate-600">
-        <button @click="switchKind('prompt_points')" :class="['px-3 py-1 text-sm', kind==='prompt_points'?'bg-sky-600':'bg-slate-700 hover:bg-slate-600']">提示点分割</button>
-        <button @click="switchKind('correct_points')" :class="['px-3 py-1 text-sm', kind==='correct_points'?'bg-violet-600':'bg-slate-700 hover:bg-slate-600']">修正分割</button>
-        <button @click="switchKind('anchor_points')" :class="['px-3 py-1 text-sm', kind==='anchor_points'?'bg-sky-600':'bg-slate-700 hover:bg-slate-600']">标注全部动物</button>
-        <button @click="switchKind('shared_template_points')" :class="['px-3 py-1 text-sm', kind==='shared_template_points'?'bg-amber-600':'bg-slate-700 hover:bg-slate-600']"
-                title="只标一只动物：形态相同的动物共用这套点，推理时逐帧对每个实例分别匹配">
-          标注单只动物
-        </button>
-        <button @click="switchKind('result_points')" :class="['px-3 py-1 text-sm', kind==='result_points'?'bg-rose-600':'bg-slate-700 hover:bg-slate-600']"
-                title="推理完成后使用：点击预测点选中，再点正确位置即可把该点移过去（也可直接拖动）">
-          修正预测
-        </button>
-      </div>
+    </div>
+    <div class="bg-slate-800 border-b border-slate-700 px-4 py-2 flex items-center gap-3 flex-wrap">
+      <span class="text-sm font-semibold text-sky-300">① 首次分割</span>
       <button v-if="kind==='prompt_points' && videoSelected" @click="applyPromptToAnchor"
               class="ml-2 bg-indigo-600 hover:bg-indigo-500 rounded px-3 py-1 text-sm"
               title="把当前视频的 Prompt 点原样复制为 Anchor 点（两者使用同一套点的场景）">
@@ -102,11 +258,29 @@
               title="用这一帧已标注的一只动物当样例，让 SAM3 找出这一帧所有同类个体；只给候选，采纳后自动保存">
         {{ discoverBusy ? '正在发现…' : '自动发现同类' }}
       </button>
-      <span v-if="kind==='shared_template_points' && videoSelected"
-            class="ml-2 text-xs text-amber-300 bg-slate-900 rounded px-2 py-1"
-            title="形态相同的动物只用这一套点；推理时逐帧与每个实例分别匹配">
-        只标 1 只动物（当前选中的 ID 即模板），保存后其余 ID 的点将被忽略
-      </span>
+      <button v-if="kind==='prompt_points' && videoSelected" @click="runAutoSeed"
+              :disabled="discoverBusy"
+              class="ml-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded px-3 py-1 text-sm"
+              title="全自动：按一批文字提示自动挑提示词和播种帧，生成所有动物的种子点并直接保存，不需要先打任何点">
+        {{ autoSeedBusy ? '正在自动分割…' : '自动分割' }}
+      </button>
+      <div class="ml-auto flex items-center gap-2">
+        <template v-if="segStage && segStage.active_job && (!activeJob || activeJob.stage === 'segment')">
+          <span class="text-xs text-sky-300">分割运行中…</span>
+          <button @click="cancelJob(segStage.active_job)"
+                  class="bg-red-700 hover:bg-red-600 rounded px-3 py-1 text-sm font-medium">■ 取消分割</button>
+        </template>
+        <template v-else>
+          <button v-if="segStage && (segStage.done || stageHasAny(segStage))" @click="openSegPreview()"
+                  class="bg-violet-600 hover:bg-violet-500 rounded px-3 py-1 text-sm">🔍 分割预览</button>
+          <button @click="runStage('segment')"
+                  :class="segStage && segStage.ready ? 'bg-sky-600 hover:bg-sky-500' : 'bg-amber-700 hover:bg-amber-600'"
+                  class="rounded px-3 py-1 text-sm font-medium"
+                  :title="segStage && segStage.ready ? '按当前视频范围运行分割' : '未就绪，点击仍会提交任务，错误见日志'">
+            ▶ 运行分割
+          </button>
+        </template>
+      </div>
     </div>
 
     <!-- 自动发现：候选实例确认条（候选只画在画布上，采纳后才进当前帧标注） -->
@@ -126,53 +300,10 @@
       <button @click="clearDiscover" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1">清除</button>
     </div>
 
-    <!-- 修正模式：正/负点 + 已修正帧管理 + 重跑分割 -->
-    <div v-if="videoSelected && kind==='correct_points'"
-         class="bg-slate-800 border-b border-slate-700 px-3 py-1.5 flex items-center gap-3 text-xs flex-wrap">
-      <span class="text-slate-400">加点类型</span>
-      <div class="flex rounded overflow-hidden border border-slate-600">
-        <button @click="fixLabel = 1" :class="['px-2 py-0.5', fixLabel===1?'bg-emerald-600':'bg-slate-700 hover:bg-slate-600']">正点（目标身上）</button>
-        <button @click="fixLabel = 0" :class="['px-2 py-0.5', fixLabel===0?'bg-red-600':'bg-slate-700 hover:bg-slate-600']">负点（误检区域）</button>
-      </div>
-      <span class="text-slate-500">当前帧已加 {{ corrCountThisFrame }} 点 · 保存后生效</span>
-      <span class="text-slate-500 ml-2">已修正帧:</span>
-      <span v-if="!corrFrames.length" class="text-slate-600">无</span>
-      <button v-for="f in corrFrames" :key="f" @click="goFrame(f)"
-              class="px-2 py-0.5 rounded bg-slate-700 hover:bg-slate-600 font-mono">
-        {{ f + 1 }}<span @click.stop="delCorrection(f)" class="text-red-400 ml-1" title="删除该帧修正">✕</span>
-      </button>
-      <button v-if="unsavedCorrCount" @click="saveAllCorrections(false)"
-              class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 font-medium"
-              title="把内存里所有改过但没保存的帧一次性写入修正点文件">
-        💾 保存全部（{{ unsavedCorrCount }} 帧未保存）
-      </button>
-      <span v-else class="text-slate-600">✔ 修正点已全部保存</span>
-      <button @click="runCorrect(curVideoName)"
-              class="ml-auto bg-violet-600 hover:bg-violet-500 rounded px-3 py-1 font-medium">
-        ⚡ 用修正点重跑分割
-      </button>
-    </div>
-
-    <!-- 结果修正：推理完成后逐帧改点 -->
-    <div v-if="videoSelected && kind==='result_points'"
-         class="bg-slate-800 border-b border-slate-700 px-3 py-1.5 flex items-center gap-3 text-xs flex-wrap">
-      <span :class="predLoaded ? 'text-rose-300' : 'text-slate-500'">{{ predStatus }}</span>
-      <span class="text-slate-500">点一个预测点选中，再点正确位置把它移过去 · 也可直接拖动 · 右键取消选中</span>
-      <button @click="savePoints" :disabled="!predLoaded"
-              class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 rounded px-3 py-1 font-medium">
-        💾 保存修正
-      </button>
-      <button @click="restorePredFrame" :disabled="!predLoaded || !predEdited"
-              class="bg-slate-700 hover:bg-slate-600 disabled:opacity-40 rounded px-3 py-1"
-              title="用首次手工修改前留下的备份还原这一帧的预测">
-        ↺ 还原预测
-      </button>
-    </div>
-
-    <div class="flex-1 flex overflow-hidden">
+    <div class="flex h-[70vh] min-h-[480px]">
       <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden">
         <div class="flex-1 flex items-center justify-center p-2 relative">
-          <div v-if="!videoSelected" class="text-slate-600 text-sm">请在顶部选择 train 或 test 视频</div>
+          <div v-if="!videoSelected" class="text-slate-600 text-sm">请在上方选择视频</div>
           <div v-else-if="!imgUrl" class="text-slate-500 text-sm">等待视频…</div>
           <div v-else class="flex flex-col items-center gap-2 fadein relative">
             <!-- 状态覆盖层：加载中 / 错误。注意 <img> 必须常驻 DOM，
@@ -196,9 +327,9 @@
                    @load="onImgLoad" @error="onImgError"
                    class="max-w-full max-h-full"
                    style="object-fit: contain;" />
-              <canvas ref="cv"
-                      @click="onCanvasClick"
-                      @mousedown="onCanvasDown"
+              <canvas ref="cvSeg"
+                      @click="onSegCanvasClick"
+                      @mousedown="ensureKind('prompt_points'); onCanvasDown($event)"
                       @mousemove="onCanvasMove"
                       @mouseup="onCanvasUp"
                       @mouseleave="onCanvasUp"
@@ -229,6 +360,11 @@
             <span v-else class="text-slate-500">未保存</span>
           </span>
           <button @click="savePoints" class="ml-2 bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 text-sm font-medium">💾 保存</button>
+          <button v-if="multiAnnFrames.length" @click="clearOtherFrames"
+                  class="ml-2 bg-rose-700 hover:bg-rose-600 rounded px-3 py-1 text-sm font-medium"
+                  :title="`清空第 ${multiAnnFrames.map(f => f + 1).join(', ')} 帧的点，保证只有一个播种帧`">
+            清空其它帧 ({{ multiAnnFrames.length }})
+          </button>
           <!-- AI 推荐锚帧按钮 -->
           <div class="ml-2 relative" v-if="kind==='prompt_points' || kind==='anchor_points'">
             <button @click="toggleAnchorSuggest"
@@ -331,85 +467,208 @@
           <div>Ctrl+S 保存</div>
           <div>Ctrl+Z 撤销 · Ctrl+Y 重做</div>
           <div v-if="kind==='correct_points'" class="mt-2 text-violet-300">
-            修正模式：先选正/负点，在画面上点目标（绿实心）或误检区（红叉），保存后点顶部「用修正点重跑分割」。
+            修正模式：先选正/负点，在画面上点目标（绿实心）或误检区（红叉），保存后点页面最后「Refine 分割」里的「用修正点重跑分割」。
             重跑会在原 mask 轨迹上做修正，只影响第一个修正帧及之后的帧。
           </div>
         </div>
       </aside>
     </div>
-    </div><!-- /标注 -->
+    </section><!-- /首次分割 -->
 
-    <!-- ===== 运行 ===== -->
-    <div v-show="tab==='run'" class="flex-1 flex overflow-hidden">
-      <div class="flex-1 overflow-y-auto p-4 space-y-3">
-        <div class="bg-slate-800 rounded p-3 flex items-center gap-4 flex-wrap text-sm">
-          <button @click="refreshStatus" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1">↻ 刷新状态</button>
-          <button @click="runAll" :disabled="!!activeJob"
-                  class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-30 disabled:cursor-not-allowed rounded px-3 py-1 font-medium">
-            ▶ 运行全部（segment→infer）
-          </button>
-          <gpu-select v-model="gpuInput" :gpus="gpuList" :loading="gpuLoading" :error="gpuError"
-                      label="GPU"></gpu-select>
-          <label class="flex items-center gap-1 text-slate-300 text-sm"
-                 title="形态相同的动物只标一只：推理时用这只的点跟每帧的每个实例分别匹配。开启后推理改用「单模板」标注">
-            <input type="checkbox" :checked="sharedTemplate"
-                   @change="setSharedTemplate($event.target.checked)" class="accent-amber-500">
-            单模型多实例
-          </label>
-          <details class="relative">
-            <summary class="cursor-pointer select-none bg-slate-900 rounded px-2 py-1 text-slate-300 flex items-center gap-1">
-              视频范围：<span class="text-sky-400">{{ runVideoSummary }}</span>
-            </summary>
-            <div class="absolute z-40 mt-1 w-72 bg-slate-900 border border-slate-600 rounded p-2 shadow-xl">
-              <div class="flex items-center gap-2 mb-1">
-                <button @click="selectAllRunVideos" class="text-[11px] px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600">全选</button>
-                <button @click="runVideos = []" class="text-[11px] px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600">清空(=全部)</button>
+
+    <!-- 数据准备 阶段（分割在标注工具条里运行） -->
+    <div class="space-y-2">
+        <div class="flex items-center gap-2 text-xs text-slate-400">
+          <span class="font-semibold text-slate-300">数据准备</span>
+          <span class="text-slate-500">分割在上方标注工具条运行；完成后在这里跑 prepare</span>
+        </div>
+        <div v-if="!status.stages.length" class="text-slate-500 text-sm p-4 text-center">加载中…</div>
+
+        <div v-for="s in segStages" :key="s.key"
+             class="bg-slate-800 border border-slate-700 rounded p-3">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="font-semibold text-sm">{{ s.label }}</span>
+            <span v-if="s.done" class="badge bg-emerald-900/60 text-emerald-300">已完成</span>
+            <span v-if="s.active_job" class="badge bg-sky-900/60 text-sky-300">运行中</span>
+            <span v-if="!s.ready && !s.active_job" class="badge bg-amber-900/60 text-amber-300">未就绪</span>
+            <span v-if="s.ready && !s.done && !s.active_job" class="badge bg-slate-700 text-slate-300">可运行</span>
+            <div class="ml-auto flex gap-2 items-center">
+              <span v-if="s.key === 'segment'" class="text-[10px] text-slate-500">仅用第一张卡</span>
+              <gpu-select v-model="stageGpus[s.key]" :gpus="gpuList" :loading="gpuLoading" :error="gpuError"
+                          label="GPU" compact></gpu-select>
+              <button v-if="s.done && s.key === 'segment'" @click="openSegPreview()"
+                      class="bg-violet-600 hover:bg-violet-500 rounded px-3 py-1 text-xs font-medium">
+                🔍 查看分割预览
+              </button>
+              <select v-if="!s.active_job && s.key === 'segment'"
+                      v-model="clearVideo[s.key]"
+                      class="bg-slate-900 border border-slate-600 rounded px-1 py-1 text-[11px] text-slate-300"
+                      title="清空范围：默认删除该阶段全部视频的产物；选某个视频则只删这个视频的产物">
+                <option value="">全部视频</option>
+                <option v-for="v in allVideoNames" :key="v" :value="v">{{ v }}</option>
+              </select>
+              <button v-if="(s.done || stageHasAny(s)) && !s.active_job" @click="clearStage(s.key, clearVideo[s.key] || '')"
+                      class="bg-slate-700 hover:bg-red-600 rounded px-2 py-1 text-xs"
+                      title="删除该阶段产物，以便重新运行">清空</button>
+              <button v-if="!s.active_job" @click="runStage(s.key)"
+                      :class="s.ready ? 'bg-sky-600 hover:bg-sky-500' : 'bg-amber-700 hover:bg-amber-600'"
+                      class="rounded px-3 py-1 text-xs font-medium"
+                      :title="s.ready ? '' : '未就绪，点击仍会提交任务，错误会在日志中显示'">
+                ▶ 运行
+              </button>
+              <button v-else @click="cancelJob(s.active_job)"
+                      class="bg-red-700 hover:bg-red-600 rounded px-3 py-1 text-xs font-medium">■ 取消</button>
+            </div>
+          </div>
+          <div class="mt-2 text-xs text-slate-400">{{ s.hint }}</div>
+          <div class="mt-1 text-xs font-mono text-slate-500 break-all">{{ detailText(s.detail) }}</div>
+          <div v-if="s.active_job && activeJob && activeJob.id === s.active_job" class="mt-2">
+            <div class="h-1.5 bg-slate-900 rounded overflow-hidden">
+              <div class="h-full transition-all duration-500" :class="barClass(activeJob.progress)"
+                   :style="{width: barWidth(activeJob.progress)}"></div>
+            </div>
+            <div class="mt-1 text-[11px] text-slate-400 flex gap-2">
+              <span>{{ progressLabel(activeJob.progress) }}</span>
+              <span class="ml-auto font-mono">{{ pctText(activeJob.progress) }}</span>
+            </div>
+          </div>
+          <ul v-if="s.blockers.length" class="mt-2 text-xs text-amber-400 space-y-0.5 list-disc list-inside">
+            <li v-for="(b, i) in s.blockers" :key="i">{{ b }}</li>
+          </ul>
+          <div v-if="s.blockers.some(b => b.includes('annotation'))" class="mt-2">
+            <button @click="switchTab(annoPageFor(s.key))"
+                    class="text-xs bg-amber-900/40 hover:bg-amber-800/50 text-amber-300 rounded px-2 py-0.5">
+              → 去「标注」页补齐
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <!-- ===== Refine 分割（可选，页面最后一步） ===== -->
+    <section class="bg-slate-800 border border-slate-700 rounded overflow-hidden">
+      <div class="bg-slate-800 border-b border-slate-700 px-4 py-2 flex items-center gap-3 flex-wrap">
+        <span class="text-sm font-semibold text-violet-300">Refine 分割（可选，最后一步）</span>
+        <span class="text-xs text-slate-500">先在「① 首次分割」跑出结果，再在这里加正/负点并重跑</span>
+        <button v-if="videoSelected" @click="openSegPreview()"
+                class="ml-2 bg-slate-700 hover:bg-slate-600 rounded px-3 py-1 text-sm">🔍 查看分割结果</button>
+        <span class="mx-1 text-slate-600">|</span>
+        <span class="text-xs text-slate-400">加点类型</span>
+        <div class="flex rounded overflow-hidden border border-slate-600">
+          <button @click="ensureKind('correct_points'); fixLabel = 1" :class="['px-2 py-0.5 text-xs', fixLabel===1?'bg-emerald-600':'bg-slate-700 hover:bg-slate-600']">正点（目标身上）</button>
+          <button @click="ensureKind('correct_points'); fixLabel = 0" :class="['px-2 py-0.5 text-xs', fixLabel===0?'bg-red-600':'bg-slate-700 hover:bg-slate-600']">负点（误检区域）</button>
+        </div>
+        <span class="text-xs text-slate-500">当前帧 {{ corrCountFix }} 点 · 保存后生效</span>
+        <div class="ml-auto flex items-center gap-2">
+          <button v-if="unsavedCorrCount" @click="saveAllCorrections(false)"
+                  class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 text-sm font-medium">💾 保存全部（{{ unsavedCorrCount }} 帧）</button>
+          <span v-else class="text-xs text-slate-600">✔ 修正点已全部保存</span>
+          <button @click="runCorrect(curVideoName)" :disabled="!videoSelected || !corrFrames.length"
+                  class="bg-violet-600 hover:bg-violet-500 disabled:opacity-40 rounded px-3 py-1 text-sm font-medium">⚡ 用修正点重跑分割</button>
+        </div>
+      </div>
+
+      <div v-if="videoSelected" class="bg-slate-800 border-b border-slate-700 px-3 py-1.5 flex items-center gap-2 text-xs flex-wrap">
+        <span class="text-slate-400">已修正帧:</span>
+        <span v-if="!corrFrames.length" class="text-slate-600">无</span>
+        <button v-for="f in corrFrames" :key="f" @click="goFrame(f)"
+                class="px-2 py-0.5 rounded bg-slate-700 hover:bg-slate-600 font-mono">
+          {{ f + 1 }}<span @click.stop="delCorrection(f)" class="text-red-400 ml-1" title="删除该帧修正">✕</span>
+        </button>
+        <span class="text-slate-500 ml-2">重跑会先把原始 mask 重放到首个修正帧，再向前后双向传播重写轨迹</span>
+      </div>
+
+      <div v-if="videoSelected" class="flex h-[60vh] min-h-[420px]">
+        <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden">
+          <div class="flex-1 flex items-center justify-center p-2 relative">
+            <div v-if="!imgUrl" class="text-slate-500 text-sm">等待视频…</div>
+            <div v-else class="flex flex-col items-center gap-2 fadein">
+              <div class="text-xs text-slate-400">
+                <span>{{ curRoleLabel }}</span>
+                <span class="ml-2">{{ curVideoName }}</span>
+                <span class="ml-2 text-slate-500">·</span>
+                <span class="ml-2">帧 {{ frameIdx + 1 }} / {{ frameList.length }}</span>
+                <span class="ml-2 text-slate-500">·</span>
+                <span class="ml-2 font-mono text-slate-300">{{ frameList[frameIdx] }}</span>
               </div>
-              <label v-for="v in allVideoNames" :key="v" class="flex items-center gap-2 py-0.5 text-xs cursor-pointer">
-                <input type="checkbox" :checked="runVideos.includes(v)" @change="toggleRunVideo(v)" class="accent-sky-500">
-                <span class="font-mono">{{ v }}</span>
-                <span class="ml-auto text-[10px]"
-                      :class="trainVideoNames.includes(v) ? 'text-emerald-400' : 'text-amber-400'">
-                  {{ trainVideoNames.includes(v) ? '训练+推理' : '仅推理' }}
-                </span>
-              </label>
-              <div class="text-[10px] text-slate-500 pt-1 mt-1 border-t border-slate-700 leading-relaxed">
-                只作用于 分割 / 推理 / 遮挡检测 / 修正；prepare 与 train 始终按项目配置里的
-                train / test 角色执行。
+              <div class="relative" :style="{ width: displayW+'px', height: displayH+'px', maxWidth:'100%', maxHeight:'calc(100% - 40px)' }">
+                <img :src="imgUrl" class="max-w-full max-h-full" style="object-fit: contain;" />
+                <canvas ref="cvFix"
+                        @click="onFixCanvasClick"
+                        @mousedown="onFixCanvasDown"
+                        @mousemove="onCanvasMove"
+                        @mouseup="onCanvasUp"
+                        @mouseleave="onCanvasUp"
+                        @contextmenu.prevent="onCanvasRightClick"
+                        class="anno-canvas absolute top-0 left-0 pointer-events-auto"
+                        :width="canvasW" :height="canvasH"
+                        :style="{ width: displayW+'px', height: displayH+'px', cursor: selectMode ? 'default' : 'crosshair' }"></canvas>
               </div>
             </div>
-          </details>
-          <span class="text-xs text-slate-500 ml-auto font-mono" :title="status.repo_root">repo: {{ shortPath(status.repo_root) }}</span>
-        </div>
-        <div class="text-[11px] font-mono text-slate-500 px-1 -mt-1">
-          <div>py: {{ status.python }}</div>
-        </div>
-
-        <!-- 进度条：有任务在跑时常驻显示，占满宽度更醒目 -->
-        <div v-if="activeJob && activeJob.status==='running'"
-             class="bg-slate-800 border border-sky-800 rounded p-3">
-          <div class="flex items-center gap-2 text-xs mb-1.5 flex-wrap">
-            <span class="font-semibold text-sky-300">{{ stageLabel(activeJob.stage) }}</span>
-            <span v-if="activeJob.progress && activeJob.progress.stage_index"
-                  class="badge bg-slate-700 text-slate-300">
-              阶段 {{ activeJob.progress.stage_index }}/{{ activeJob.progress.n_stages }}
-              · {{ stageLabel(activeJob.progress.stage) }}
+          </div>
+          <div class="bg-slate-800 border-t border-slate-700 p-3 flex items-center gap-2 frame-nav flex-wrap">
+            <button @click="goFrame(0)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«</button>
+            <button @click="goFrame(frameIdx-10)" :disabled="frameIdx<10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«10</button>
+            <button @click="goFrame(frameIdx-1)" :disabled="frameIdx<=0" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">←</button>
+            <input type="range" min="0" :max="Math.max(0,frameList.length-1)" v-model.number="frameIdx"
+                   class="flex-1 accent-violet-500">
+            <button @click="goFrame(frameIdx+1)" :disabled="frameIdx>=frameList.length-1" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">→</button>
+            <button @click="goFrame(frameIdx+10)" :disabled="frameIdx>=frameList.length-10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">10»</button>
+            <button @click="goFrame(frameList.length-1)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">»</button>
+            <span class="text-xs text-slate-400 ml-2">已修正:
+              <span :class="corrFrames.length ? 'text-violet-300' : 'text-slate-500'">{{ corrFrames.length }} 帧</span>
             </span>
-            <span class="ml-auto font-mono text-sky-300">{{ pctText(activeJob.progress) }}</span>
-          </div>
-          <div class="h-2.5 bg-slate-900 rounded overflow-hidden">
-            <div class="h-full transition-all duration-500 rounded" :class="barClass(activeJob.progress)"
-                 :style="{width: barWidth(activeJob.progress)}"></div>
-          </div>
-          <div class="mt-1.5 text-[11px] text-slate-400 flex gap-3 flex-wrap">
-            <span>{{ progressLabel(activeJob.progress) }}</span>
-            <span class="ml-auto font-mono">已运行 {{ elapsed(activeJob) }}</span>
+            <button v-if="unsavedCorrCount" @click="saveAllCorrections(false)"
+                    class="ml-2 bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 text-sm font-medium">💾 保存全部</button>
+            <span v-else class="ml-2 text-xs text-slate-600">✔ 已保存</span>
           </div>
         </div>
+        <aside class="w-60 bg-slate-800 border-l border-slate-700 flex flex-col shrink-0">
+          <div class="p-3 border-b border-slate-700">
+            <div class="text-xs text-slate-400 mb-2">选择 ID（点画布为该 ID 加修正点）</div>
+            <div class="grid grid-cols-4 gap-2" v-if="ids.length">
+              <button v-for="id in ids" :key="id"
+                      @click="curId=id; redraw()"
+                      :class="['rounded py-1 text-sm font-medium border-2', curId===id?'selected-id':'opacity-80 hover:opacity-100']"
+                      :style="{backgroundColor: idColor(id)}">{{ id }}</button>
+            </div>
+            <div v-else class="text-xs text-slate-500">还没有 ID</div>
+            <label class="flex items-center gap-1 text-[11px] text-slate-300 mt-2 cursor-pointer select-none">
+              <input type="checkbox" v-model="selectMode" class="accent-violet-500">
+              <span>选择模式（只选点，不新增）</span>
+            </label>
+          </div>
+          <div class="p-3 text-xs overflow-y-auto">
+            <div class="text-slate-400 mb-2">当前修正点</div>
+            <div v-if="curId && (bagForKind('correct_points')[curId]||[]).length">
+              <div v-for="(pt, i) in bagForKind('correct_points')[curId]" :key="i"
+                   @click="ensureKind('correct_points'); selectPoint(curId, i)"
+                   :class="['flex items-center gap-1 rounded px-1.5 py-0.5 mb-0.5 font-mono text-[11px] cursor-pointer',
+                            isSelPt(curId, i) ? 'bg-sky-700' : 'bg-slate-900 hover:bg-slate-700']">
+                <span class="text-slate-500">#{{ i }}</span>
+                <span :class="pt.label===0?'text-red-400':'text-emerald-400'">{{ pt.label===0?'负':'正' }}</span>
+                <span>{{ pt.x.toFixed(1) }}, {{ pt.y.toFixed(1) }}</span>
+                <button @click.stop="ensureKind('correct_points'); removePointAt(curId, i)" class="ml-auto text-red-400 hover:text-red-300">✕</button>
+              </div>
+            </div>
+            <div v-else class="text-slate-500">暂无修正点</div>
+            <div class="mt-2 text-slate-500 leading-relaxed">
+              正点=目标身上，负点=误检区域；改完保存，再点「用修正点重跑分割」。
+            </div>
+          </div>
+        </aside>
+      </div>
+      <div v-else class="p-6 text-slate-500 text-sm text-center">请先在「① 首次分割」里选择视频</div>
+    </section><!-- /Refine 分割 -->
+
+    </div><!-- /页② 分割与数据准备 -->
+
+    <!-- ===== 页③ 训练 ===== -->
+    <div v-show="tab==='train'" class="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-900">
+      <div class="text-xs text-slate-400">训练：先跑 prepare，再跑 train；训练曲线与产物在下方</div>
 
         <div v-if="!status.stages.length" class="text-slate-500 text-sm p-6 text-center">加载中…</div>
 
-        <div v-for="s in status.stages" :key="s.key"
+        <div v-for="s in trainStages" :key="s.key"
              class="bg-slate-800 border border-slate-700 rounded p-3">
           <div class="flex items-center gap-2 flex-wrap">
             <span class="font-semibold text-sm">{{ s.label }}</span>
@@ -470,7 +729,7 @@
             <li v-for="(b, i) in s.blockers" :key="i">{{ b }}</li>
           </ul>
           <div v-if="s.blockers.some(b => b.includes('annotation'))" class="mt-2">
-            <button @click="switchTab('annotate')"
+            <button @click="switchTab(annoPageFor(s.key))"
                     class="text-xs bg-amber-900/40 hover:bg-amber-800/50 text-amber-300 rounded px-2 py-0.5">
               → 去「标注」页补齐
             </button>
@@ -493,28 +752,283 @@
             </div>
           </div>
         </div>
-      </div>
-
-      <aside class="w-[42%] border-l border-slate-700 flex flex-col shrink-0 bg-slate-950">
-        <div class="p-2 border-b border-slate-700 flex items-center gap-2 text-xs">
-          <span class="font-semibold text-slate-300">任务日志</span>
-          <button @click="loadJobs" class="text-slate-500 hover:text-slate-300">↻</button>
-          <span v-if="activeJob" class="badge"
-                :class="activeJob.status==='running' ? 'bg-sky-900/60 text-sky-300'
-                       : activeJob.status==='done' ? 'bg-emerald-900/60 text-emerald-300'
-                       : 'bg-red-900/60 text-red-300'">{{ activeJob.id }} · {{ activeJob.status }}</span>
-          <button v-if="activeJob" @click="cancelJob(activeJob.id)" class="ml-auto text-red-400 hover:text-red-300">取消</button>
+      <!-- 训练曲线 -->
+      <section class="bg-slate-800 border border-slate-700 rounded p-3">
+        <div class="flex items-center gap-3 flex-wrap">
+          <h2 class="text-sm font-semibold">训练曲线</h2>
+          <button @click="loadCurves(true)" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1 text-xs">↻ 刷新</button>
+          <label class="text-xs text-slate-400 flex items-center gap-1">
+            指标:
+            <select v-model="curveTag" @change="renderChart" class="bg-slate-700 rounded px-2 py-1 text-xs">
+              <option v-for="t in curveTags" :key="t" :value="t">{{ t }}</option>
+            </select>
+          </label>
+          <label class="text-xs text-slate-400 flex items-center gap-1">
+            Run:
+            <select v-model="curveRun" @change="renderChart" class="bg-slate-700 rounded px-2 py-1 text-xs">
+              <option value="">全部叠加</option>
+              <option v-for="r in curveRunNames" :key="r" :value="r">{{ r }}</option>
+            </select>
+          </label>
+          <span class="ml-auto text-xs text-slate-500 font-mono">{{ curveLogDir }}</span>
         </div>
-        <pre ref="logBox" class="flex-1 overflow-auto p-2 text-[11px] leading-5 text-slate-300 font-mono whitespace-pre-wrap">{{ jobLog || '（暂无日志，运行阶段后在这里查看）' }}</pre>
-      </aside>
+        <div v-if="curveError" class="bg-red-900/30 border border-red-700 text-red-300 rounded p-3 text-xs mt-2">{{ curveError }}</div>
+        <div v-else-if="!curveTags.length" class="text-slate-500 text-sm p-6 text-center">
+          还没有训练日志。先运行 train 阶段。
+        </div>
+        <div v-else class="bg-slate-900 border border-slate-700 rounded p-3 mt-2" style="height:52vh;">
+          <canvas ref="curveCanvas" class="w-full h-full"></canvas>
+        </div>
+        <div v-if="curveTags.length" class="text-xs text-slate-500 mt-2">
+          共 {{ curveRuns.length }} 个 run，可选 {{ curveTags.length }} 个 tag。
+          数据来自 tensorboard events 文件，最多采样 1000 个点。
+        </div>
+      </section>
+
+      <!-- 训练产物 -->
+      <section class="bg-slate-800 border border-slate-700 rounded p-3">
+        <div class="flex items-center gap-2 mb-2">
+          <h3 class="text-sm font-semibold">产物</h3>
+          <button @click="loadResults" class="ml-auto text-xs bg-slate-700 hover:bg-slate-600 rounded px-2 py-0.5">↻ 刷新</button>
+          <span class="text-xs text-slate-500 font-mono">{{ results.artifacts ? results.artifacts.outputs_root : '' }}</span>
+        </div>
+        <div class="grid grid-cols-5 gap-2 text-xs">
+          <div v-for="(a, k) in (results.artifacts ? results.artifacts.artifacts : {})" :key="k"
+               class="bg-slate-900 rounded p-2">
+            <div class="font-medium text-slate-300">{{ k }}</div>
+            <div :class="a.exists ? 'text-emerald-400' : 'text-slate-600'">
+              {{ a.exists ? a.n_files + ' 个文件 · ' + a.size_mb + ' MB' : '未生成' }}
+            </div>
+            <button v-if="a.exists" @click="downloadZip(k)"
+                    class="mt-1 text-sky-400 hover:text-sky-300">下载 zip</button>
+          </div>
+        </div>
+      </section>
+    </div><!-- /页③ 训练 -->
+
+    <!-- ===== 页④ 推理 ===== -->
+    <div v-show="tab==='infer'" class="flex-1 overflow-y-auto bg-slate-900">
+    <div class="p-4 space-y-4">
+    <section class="bg-slate-800 border border-slate-700 rounded overflow-hidden">
+    <div class="bg-slate-800 border-b border-slate-700 px-4 py-2 flex items-center gap-3 flex-wrap">
+      <span class="text-xs text-slate-400">视频</span>
+      <select v-model="curVideo" @change="onVideoChange()" class="bg-slate-700 rounded px-2 py-1 text-sm">
+        <option v-for="v in videos" :key="v.name" :value="v.name">{{ v.name }}</option>
+        <option value="">—</option>
+      </select>
+    </div>
+    <div class="bg-slate-800 border-b border-slate-700 px-4 py-2 flex items-center gap-3 flex-wrap">
+      <div class="flex rounded overflow-hidden border border-slate-600">
+        <button @click="switchKind('anchor_points')" :class="['px-3 py-1 text-sm', annoKindActive==='anchor_points'?'bg-sky-600':'bg-slate-700 hover:bg-slate-600']">标注全部动物</button>
+        <button @click="switchKind('shared_template_points')" :class="['px-3 py-1 text-sm', annoKindActive==='shared_template_points'?'bg-amber-600':'bg-slate-700 hover:bg-slate-600']"
+                title="只标一只动物：形态相同的动物共用这套点，推理时逐帧对每个实例分别匹配">
+          标注单只动物
+        </button>
+      </div>
+      <span v-if="annoKindActive==='shared_template_points' && videoSelected"
+            class="ml-2 text-xs text-amber-300 bg-slate-900 rounded px-2 py-1"
+            title="形态相同的动物只用这一套点；推理时逐帧与每个实例分别匹配">
+        只标 1 只动物（当前选中的 ID 即模板），保存后其余 ID 的点将被忽略
+      </span>
+      <div class="ml-auto flex items-center gap-2">
+        <template v-if="inferStage && inferStage.active_job && (!activeJob || activeJob.stage === 'infer')">
+          <span class="text-xs text-sky-300">推理中（含遮挡检测）…</span>
+          <button @click="cancelJob(inferStage.active_job)"
+                  class="bg-red-700 hover:bg-red-600 rounded px-3 py-1 text-sm font-medium">■ 取消推理</button>
+        </template>
+        <button v-else-if="annoKindActive==='anchor_points'" @click="runStage('infer', false)"
+                class="bg-sky-600 hover:bg-sky-500 rounded px-3 py-1 text-sm font-medium"
+                title="用「标注全部动物」的逐只 anchor 点跑多模板推理，结束后自动做遮挡检测">
+          ▶ 运行多模板推理
+        </button>
+        <button v-else-if="annoKindActive==='shared_template_points'" @click="runStage('infer', true)"
+                class="bg-amber-600 hover:bg-amber-500 rounded px-3 py-1 text-sm font-medium"
+                title="用「标注单只动物」的模板点跑单模板推理，结束后自动做遮挡检测">
+          ▶ 运行单模板推理
+        </button>
+      </div>
     </div>
 
-    <!-- ===== 结果 ===== -->
-    <div v-show="tab==='results'" class="flex-1 overflow-y-auto p-4 space-y-4">
-      <div class="flex items-center gap-2">
-        <button @click="loadResults" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1 text-sm">↻ 刷新</button>
-        <span class="text-xs text-slate-500 font-mono">{{ results.artifacts ? results.artifacts.outputs_root : '' }}</span>
+    <div class="flex h-[70vh] min-h-[480px]">
+      <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden">
+        <div class="flex-1 flex items-center justify-center p-2 relative">
+          <div v-if="!videoSelected" class="text-slate-600 text-sm">请在上方选择视频</div>
+          <div v-else-if="!imgUrl" class="text-slate-500 text-sm">等待视频…</div>
+          <div v-else class="flex flex-col items-center gap-2 fadein relative">
+            <div v-if="frameError" class="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 text-red-400 bg-slate-950/85 min-w-64 min-h-40">
+              <div>{{ frameError }}</div>
+              <button @click="retryFrame" class="bg-slate-700 rounded px-2 py-1 text-xs">重试</button>
+            </div>
+            <div v-else-if="frameLoading" class="absolute inset-0 z-10 flex items-center justify-center text-slate-500 text-sm bg-slate-950/60 min-w-64 min-h-40">加载帧中…</div>
+            <div class="text-xs text-slate-400">
+              <span>{{ curRoleLabel }}</span>
+              <span class="ml-2">{{ curVideoName }}</span>
+              <span class="ml-2 text-slate-500">·</span>
+              <span class="ml-2">帧 {{ frameIdx + 1 }} / {{ frameList.length }}</span>
+              <span class="ml-2 text-slate-500">·</span>
+              <span class="ml-2 font-mono text-slate-300">{{ frameList[frameIdx] }}</span>
+              <span v-if="savedThisFrame" class="ml-2 text-emerald-400 badge bg-emerald-900/50">已保存</span>
+            </div>
+            <div class="relative" :style="{ width: displayW+'px', height: displayH+'px', maxWidth:'100%', maxHeight:'calc(100% - 40px)' }">
+              <img :src="imgUrl"
+                   @load="onImgLoad" @error="onImgError"
+                   class="max-w-full max-h-full"
+                   style="object-fit: contain;" />
+              <canvas ref="cvInf"
+                      @click="onInfCanvasClick"
+                      @mousedown="onInfCanvasDown"
+                      @mousemove="onCanvasMove"
+                      @mouseup="onCanvasUp"
+                      @mouseleave="onCanvasUp"
+                      @contextmenu.prevent="onCanvasRightClick"
+                      class="anno-canvas absolute top-0 left-0 pointer-events-auto"
+                      :width="canvasW" :height="canvasH"
+                      :style="{ width: displayW+'px', height: displayH+'px', cursor: selectMode ? 'default' : 'crosshair' }"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="videoSelected" class="bg-slate-800 border-t border-slate-700 p-3 flex items-center gap-2 frame-nav flex-wrap">
+          <button @click="goFrame(0)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«</button>
+          <button @click="goFrame(frameIdx-10)" :disabled="frameIdx<10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«10</button>
+          <button @click="goFrame(frameIdx-1)" :disabled="frameIdx<=0" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">←</button>
+          <input type="range" min="0" :max="Math.max(0,frameList.length-1)" v-model.number="frameIdx"
+                 class="flex-1 accent-sky-500">
+          <button @click="goFrame(frameIdx+1)" :disabled="frameIdx>=frameList.length-1" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">→</button>
+          <button @click="goFrame(frameIdx+10)" :disabled="frameIdx>=frameList.length-10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">10»</button>
+          <button @click="goFrame(frameList.length-1)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">»</button>
+          <span class="text-xs text-slate-400 ml-2">标注帧:
+            <button v-if="annFrame!==null" @click="goFrame(annFrame)"
+                    class="text-emerald-400 hover:text-emerald-300 underline underline-offset-2 cursor-pointer"
+                    title="跳转到该标注帧">{{ annFrame + 1 }}</button>
+            <span v-else class="text-slate-500">未保存</span>
+          </span>
+          <button @click="savePoints" class="ml-2 bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 text-sm font-medium">💾 保存</button>
+          <button v-if="multiAnnFrames.length" @click="clearOtherFrames"
+                  class="ml-2 bg-rose-700 hover:bg-rose-600 rounded px-3 py-1 text-sm font-medium"
+                  :title="`清空第 ${multiAnnFrames.map(f => f + 1).join(', ')} 帧的点，保证只有一个播种帧`">
+            清空其它帧 ({{ multiAnnFrames.length }})
+          </button>
+          <div class="ml-2 relative" v-if="annoKindActive==='anchor_points'">
+            <button @click="toggleAnchorSuggest"
+                    :class="['rounded px-3 py-1 text-sm font-medium',
+                             anchorSuggestLoading ? 'bg-slate-600' : 'bg-amber-600 hover:bg-amber-500']">
+              🎯 推荐锚帧
+              <span v-if="anchorSuggestLoading" class="ml-1">...</span>
+              <span v-if="anchorSuggestRows.length" class="ml-1 text-xs opacity-80">({{ anchorSuggestRows.length }})</span>
+            </button>
+            <div v-if="anchorSuggestShow"
+                 class="absolute right-0 bottom-full mb-2 w-72 bg-slate-800 border border-slate-600 rounded-lg shadow-xl z-50 p-2">
+              <div class="flex gap-1 mb-2">
+                <button @click="runAnchorSuggest('geom')"
+                        :class="['flex-1 rounded px-2 py-1 text-xs font-medium',
+                                 anchorSuggestMethod==='geom' ? 'bg-amber-600 text-white' : 'bg-slate-700 hover:bg-slate-600 text-slate-300']">
+                  几何（秒级）
+                </button>
+                <button @click="runAnchorSuggest('dense')"
+                        :class="['flex-1 rounded px-2 py-1 text-xs font-medium',
+                                 anchorSuggestMethod==='dense' ? 'bg-amber-600 text-white' : 'bg-slate-700 hover:bg-slate-600 text-slate-300']">
+                  几何 + Dense（GPU）
+                </button>
+              </div>
+              <div v-if="anchorSuggestLoading" class="text-xs text-slate-400 text-center py-4">分析中...</div>
+              <div v-else-if="anchorSuggestError" class="text-xs text-rose-400 p-2">{{ anchorSuggestError }}</div>
+              <div v-else-if="!anchorSuggestRows.length" class="text-xs text-slate-500 text-center py-4">暂无推荐（请先跑分割）</div>
+              <div v-else class="space-y-1 max-h-56 overflow-y-auto">
+                <button v-for="(r,i) in anchorSuggestRows" :key="r.frame_idx"
+                        @click="useAnchorSuggest(r.frame_idx)"
+                        class="w-full text-left px-2 py-1.5 rounded hover:bg-slate-700 transition">
+                  <div class="flex justify-between items-center">
+                    <span class="text-sm font-medium text-emerald-400">
+                      {{ i+1 }}. 帧 {{ r.frame_idx + 1 }}
+                    </span>
+                    <span class="text-xs text-slate-400">{{ r.score.toFixed(2) }}</span>
+                  </div>
+                  <div class="text-xs text-slate-500 mt-0.5">
+                    elong {{ (r.elong||0).toFixed(2) }} · solidity {{ (r.solidity||0).toFixed(2) }} · ecc {{ (r.eccentricity||0).toFixed(3) }}
+                  </div>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
+
+      <aside class="w-64 bg-slate-800 border-l border-slate-700 flex flex-col shrink-0">
+        <div class="p-3 border-b border-slate-700">
+          <div class="text-xs text-slate-400 mb-2">选择 ID（点击画布为该 ID 添加点）</div>
+          <label class="flex items-start gap-1 text-[11px] text-slate-300 mb-2 cursor-pointer select-none"
+                 title="开启后点击已有点只做选中/删除，不会新增点；关闭时点击总是新增点，因此不同 ID 可以在同一位置各标一个点">
+            <input type="checkbox" v-model="selectMode" class="accent-sky-500 mt-0.5">
+            <span>选择模式<span class="text-slate-500">（只选点，不新增）</span></span>
+          </label>
+          <div class="grid grid-cols-4 gap-2" v-if="ids.length">
+            <button v-for="id in ids" :key="id"
+                    @click="curId=id; redraw()"
+                    :class="['rounded py-1 text-sm font-medium border-2', curId===id?'selected-id':'opacity-80 hover:opacity-100']"
+                    :style="{backgroundColor: idColor(id)}">{{ id }}</button>
+          </div>
+          <div v-else class="text-xs text-slate-500 mb-2">还没有 ID</div>
+          <div class="mt-2 flex gap-1 flex-wrap">
+            <button @click="addNewId()"
+                    class="bg-emerald-700 hover:bg-emerald-600 rounded px-2 py-1 text-xs font-medium">➕ 新增 ID</button>
+            <button @click="renameId()" :disabled="!curId"
+                    class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs font-medium disabled:opacity-40">✏️ 重命名</button>
+            <button @click="removeId(curId)" :disabled="!curId"
+                    class="bg-slate-700 hover:bg-red-700 rounded px-2 py-1 text-xs font-medium disabled:opacity-40">➖ 删除 ID</button>
+          </div>
+        </div>
+        <div class="p-3 border-b border-slate-700 text-xs overflow-y-auto">
+          <div class="text-slate-400 mb-2">当前点</div>
+          <div v-if="curId && (annoBag[curId]||[]).length">
+            <div v-for="(pt, i) in annoBag[curId]" :key="i"
+                 @click="annoSelect(curId, i)"
+                 :class="['flex items-center gap-1 rounded px-1.5 py-0.5 mb-0.5 font-mono text-[11px] cursor-pointer',
+                          isSelPt(curId, i) ? 'bg-sky-700' : 'bg-slate-900 hover:bg-slate-700']">
+              <span class="text-slate-500">#{{ i }}</span>
+              <span>{{ pt.x.toFixed(1) }}, {{ pt.y.toFixed(1) }}</span>
+              <button @click.stop="annoRemoveAt(curId, i)" class="ml-auto text-red-400 hover:text-red-300">✕</button>
+            </div>
+            <div class="mt-2 flex gap-1">
+              <button @click="annoRemoveLast(curId)" class="flex-1 bg-slate-700 hover:bg-red-700 rounded py-1">删最后</button>
+              <button @click="annoDeleteSelected()" :disabled="!selPt"
+                      class="flex-1 bg-slate-700 hover:bg-red-700 disabled:opacity-40 rounded py-1">删除选中</button>
+              <button @click="annoClear(curId)" class="flex-1 bg-slate-700 hover:bg-red-700 rounded py-1">清空</button>
+            </div>
+          </div>
+          <div v-else-if="curId" class="text-slate-500">暂无点</div>
+          <div v-else class="text-slate-500">请先选 ID</div>
+        </div>
+        <div class="p-3 text-xs text-slate-400">
+          <div class="mb-2 font-semibold text-slate-300">快捷键</div>
+          <div>← / → 前后帧</div>
+          <div>左键 添加点 · 点已有点=选中</div>
+          <div>Delete 删除选中点</div>
+          <div>右键 删除最后</div>
+          <div>1-9 切换 ID</div>
+          <div>Ctrl+S 保存</div>
+          <div>Ctrl+Z 撤销 · Ctrl+Y 重做</div>
+          <div v-if="kind==='result_points'" class="mt-2 text-rose-300">
+            结果修正：点预测点选中，再点正确位置或拖动；保存写入预测文件。
+          </div>
+          <div v-if="kind==='shared_template_points'" class="mt-2 text-amber-300">
+            单模板：只在当前 ID 上标一只动物，其余 ID 的点保存时被忽略。
+          </div>
+        </div>
+      </aside>
+    </div>
+    </section><!-- /推理标注 -->
+
+    <!-- 推理阶段 + 推理结果 -->
+    <div class="space-y-4">
+      <div class="flex items-center gap-2 text-xs text-slate-400">
+        <span class="font-semibold text-slate-300">推理</span>
+        <span class="text-slate-500">「标注全部动物」对应多模板推理，「标注单只动物」对应单模板推理；推理结束后自动做遮挡检测，结果在下方</span>
+        <span class="ml-auto font-mono text-slate-500">{{ results.artifacts ? results.artifacts.outputs_root : '' }}</span>
+        <button @click="loadResults" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1">↻ 刷新结果</button>
+      </div>
+
+      <div v-if="!status.stages.length" class="text-slate-500 text-sm p-6 text-center">加载中…</div>
 
       <section class="bg-slate-800 border border-slate-700 rounded p-3">
         <h3 class="text-sm font-semibold mb-2">产物</h3>
@@ -638,123 +1152,99 @@
       </section>
     </div>
 
-    <!-- ===== 训练曲线 ===== -->
-    <div v-show="tab==='curves'" class="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-900">
-      <div class="flex items-center gap-3 flex-wrap">
-        <h2 class="text-sm font-semibold">训练曲线</h2>
-        <button @click="loadCurves(true)" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1 text-xs">↻ 刷新</button>
-        <label class="text-xs text-slate-400 flex items-center gap-1">
-          指标:
-          <select v-model="curveTag" @change="renderChart" class="bg-slate-700 rounded px-2 py-1 text-xs">
-            <option v-for="t in curveTags" :key="t" :value="t">{{ t }}</option>
-          </select>
-        </label>
-        <label class="text-xs text-slate-400 flex items-center gap-1">
-          Run:
-          <select v-model="curveRun" @change="renderChart" class="bg-slate-700 rounded px-2 py-1 text-xs">
-            <option value="">全部叠加</option>
-            <option v-for="r in curveRunNames" :key="r" :value="r">{{ r }}</option>
-          </select>
-        </label>
-        <span class="ml-auto text-xs text-slate-500 font-mono">{{ curveLogDir }}</span>
+    <!-- ===== Refine 预测（可选，页面最后一步） ===== -->
+    <section class="bg-slate-800 border border-slate-700 rounded overflow-hidden">
+      <div class="bg-slate-800 border-b border-slate-700 px-4 py-2 flex items-center gap-3 flex-wrap">
+        <span class="text-sm font-semibold text-rose-300">Refine 预测（可选，最后一步）</span>
+        <span class="text-xs text-slate-500">使用页面顶部选择的视频；推理完成后在这里逐帧修正错点</span>
+        <span :class="predLoaded ? 'text-rose-300' : 'text-slate-500'">{{ predStatus }}</span>
+        <div class="ml-auto flex items-center gap-2">
+          <button @click="savePoints" :disabled="!predLoaded"
+                  class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 rounded px-3 py-1 text-sm font-medium">💾 保存修正</button>
+          <button @click="restorePredFrame" :disabled="!predLoaded || !predEdited"
+                  class="bg-slate-700 hover:bg-slate-600 disabled:opacity-40 rounded px-3 py-1 text-sm"
+                  title="用首次手工修改前留下的备份还原这一帧的预测">↺ 还原预测</button>
+        </div>
       </div>
-      <div v-if="curveError" class="bg-red-900/30 border border-red-700 text-red-300 rounded p-3 text-xs">{{ curveError }}</div>
-      <div v-else-if="!curveTags.length" class="text-slate-500 text-sm p-6 text-center">
-        还没有训练日志。先在「运行」页执行 train 阶段。
+
+      <div v-if="!videoSelected" class="p-6 text-slate-500 text-sm text-center">请先在页面顶部选择视频</div>
+      <div v-else class="flex h-[60vh] min-h-[420px]">
+        <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden">
+          <div class="flex-1 flex items-center justify-center p-2 relative">
+            <div v-if="!imgUrl" class="text-slate-500 text-sm">等待视频…</div>
+            <div v-else class="flex flex-col items-center gap-2 fadein">
+              <div class="text-xs text-slate-400">
+                <span>{{ curRoleLabel }}</span>
+                <span class="ml-2">{{ curVideoName }}</span>
+                <span class="ml-2 text-slate-500">·</span>
+                <span class="ml-2">帧 {{ frameIdx + 1 }} / {{ frameList.length }}</span>
+                <span class="ml-2 text-slate-500">·</span>
+                <span class="ml-2 font-mono text-slate-300">{{ frameList[frameIdx] }}</span>
+              </div>
+              <div class="relative" :style="{ width: displayW+'px', height: displayH+'px', maxWidth:'100%', maxHeight:'calc(100% - 40px)' }">
+                <img :src="imgUrl" class="max-w-full max-h-full" style="object-fit: contain;" />
+                <canvas ref="cvPred"
+                        @click="onPredCanvasClick"
+                        @mousedown="onPredCanvasDown"
+                        @mousemove="onCanvasMove"
+                        @mouseup="onCanvasUp"
+                        @mouseleave="onCanvasUp"
+                        @contextmenu.prevent="onCanvasRightClick"
+                        class="anno-canvas absolute top-0 left-0 pointer-events-auto"
+                        :width="canvasW" :height="canvasH"
+                        :style="{ width: displayW+'px', height: displayH+'px', cursor: 'crosshair' }"></canvas>
+              </div>
+            </div>
+          </div>
+          <div class="bg-slate-800 border-t border-slate-700 p-3 flex items-center gap-2 frame-nav flex-wrap">
+            <button @click="goPredFrame(0)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«</button>
+            <button @click="goPredFrame(frameIdx-10)" :disabled="frameIdx<10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«10</button>
+            <button @click="goPredFrame(frameIdx-1)" :disabled="frameIdx<=0" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">←</button>
+            <input type="range" min="0" :max="Math.max(0,frameList.length-1)" :value="frameIdx"
+                   @input="goPredFrame(Number($event.target.value))" class="flex-1 accent-rose-500">
+            <button @click="goPredFrame(frameIdx+1)" :disabled="frameIdx>=frameList.length-1" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">→</button>
+            <button @click="goPredFrame(frameIdx+10)" :disabled="frameIdx>=frameList.length-10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">10»</button>
+            <button @click="goPredFrame(frameList.length-1)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">»</button>
+            <span class="text-xs text-slate-400 ml-2">预测帧修正</span>
+            <button @click="savePoints" :disabled="!predLoaded" class="ml-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 rounded px-3 py-1 text-sm font-medium">💾 保存</button>
+          </div>
+        </div>
+        <aside class="w-60 bg-slate-800 border-l border-slate-700 flex flex-col shrink-0">
+          <div class="p-3 border-b border-slate-700">
+            <div class="text-xs text-slate-400 mb-2">选择 ID（点预测点选中后，再点正确位置或拖动）</div>
+            <div class="grid grid-cols-4 gap-2" v-if="ids.length">
+              <button v-for="id in ids" :key="id"
+                      @click="pickPredId(id)"
+                      :class="['rounded py-1 text-sm font-medium border-2', curId===id?'selected-id':'opacity-80 hover:opacity-100']"
+                      :style="{backgroundColor: idColor(id)}">{{ id }}</button>
+            </div>
+            <div v-else class="text-xs text-slate-500">还没有 ID</div>
+          </div>
+          <div class="p-3 text-xs overflow-y-auto">
+            <div class="text-slate-400 mb-2">当前帧预测点</div>
+            <div v-if="curId && (bagForKind('result_points')[curId]||[]).length">
+              <div v-for="(pt, i) in bagForKind('result_points')[curId]" :key="i"
+                   @click="pickPredPoint(curId, i)"
+                   :class="['flex items-center gap-1 rounded px-1.5 py-0.5 mb-0.5 font-mono text-[11px] cursor-pointer',
+                            isSelPt(curId, i) ? 'bg-sky-700' : 'bg-slate-900 hover:bg-slate-700']">
+                <span class="text-slate-500">#{{ i }}</span>
+                <span>{{ pt.x.toFixed(1) }}, {{ pt.y.toFixed(1) }}</span>
+              </div>
+            </div>
+            <div v-else class="text-slate-500">没有预测点</div>
+            <div class="mt-2 text-slate-500 leading-relaxed">
+              预测点只能移动、不能增删；修改后点「保存修正」写入预测文件，再用下方「生成轨迹视频」查看效果。
+            </div>
+          </div>
+        </aside>
       </div>
-      <div v-else class="bg-slate-800 border border-slate-700 rounded p-3" style="height:60vh;">
-        <canvas ref="curveCanvas" class="w-full h-full"></canvas>
-      </div>
-      <div v-if="curveTags.length" class="text-xs text-slate-500">
-        共 {{ curveRuns.length }} 个 run，可选 {{ curveTags.length }} 个 tag。
-        数据来自 tensorboard events 文件，最多采样 1000 个点。
-      </div>
+    </section><!-- /Refine 预测 -->
+
     </div>
+    </div><!-- /页④ 推理 -->
 
     <!-- ===== 设置 ===== -->
     <div v-show="tab==='settings'" class="flex-1 overflow-y-auto p-4 space-y-4">
-      <section class="bg-slate-800 border border-slate-700 rounded p-3">
-        <div v-for="grp in videoGroups" :key="grp.role" class="mb-4 last:mb-0">
-          <h3 class="text-sm font-semibold mb-2">数据：{{ grp.label }}</h3>
-          <div v-if="!grp.videos.length" class="text-xs text-slate-500">暂无视频</div>
-          <table v-else class="w-full text-xs">
-            <thead class="text-slate-400 border-b border-slate-700">
-              <tr>
-                <th class="text-left px-2 py-1 font-medium">名称</th>
-                <th class="text-left px-2 py-1 font-medium">帧目录</th>
-                <th class="text-left px-2 py-1 font-medium">prompt</th>
-                <th class="text-left px-2 py-1 font-medium">anchor</th>
-                <th class="text-left px-2 py-1 font-medium">GT</th>
-                <th class="text-right px-2 py-1 font-medium">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="v in grp.videos" :key="v.name" class="border-b border-slate-800">
-                <td class="px-2 py-1 font-medium">{{ v.name }}</td>
-                <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ v.frames }}</td>
-                <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ short(v.prompt_points) }}</td>
-                <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ short(v.anchor_points) }}</td>
-                <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ short(v.gt) }}</td>
-                <td class="px-2 py-1 text-right">
-                  <button @click="removeVideo(grp.role, v.name)" class="text-red-400 hover:text-red-300">删除</button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section class="bg-slate-800 border border-slate-700 rounded p-3">
-        <h3 class="text-sm font-semibold mb-2">添加视频</h3>
-        <div class="flex items-end gap-2 flex-wrap text-sm">
-          <label class="text-slate-400 text-xs">角色
-            <select v-model="newVideo.role" class="block bg-slate-900 rounded px-2 py-1 mt-1">
-              <option value="train">train</option>
-              <option value="test">test</option>
-            </select>
-          </label>
-          <label class="text-slate-400 text-xs flex-1 min-w-64">帧目录（绝对路径）
-            <input v-model="newVideo.frames" class="block w-full bg-slate-900 rounded px-2 py-1 mt-1 font-mono" placeholder="/path/to/frames">
-          </label>
-          <label class="text-slate-400 text-xs">短名
-            <input v-model="newVideo.name" class="block bg-slate-900 rounded px-2 py-1 mt-1" placeholder="可留空">
-          </label>
-          <button @click="addVideo" class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1">添加</button>
-        </div>
-        <div v-if="newVideoError" class="text-xs text-red-400 mt-2">{{ newVideoError }}</div>
-      </section>
-
-      <section class="bg-slate-800 border border-slate-700 rounded p-3">
-        <h3 class="text-sm font-semibold mb-2">从视频文件导入（自动抽帧）</h3>
-        <div class="flex items-end gap-2 flex-wrap text-sm">
-          <label class="text-slate-400 text-xs">角色
-            <select v-model="newVidFile.role" class="block bg-slate-900 rounded px-2 py-1 mt-1">
-              <option value="train">train</option>
-              <option value="test">test</option>
-            </select>
-          </label>
-          <label class="text-slate-400 text-xs flex-1 min-w-64">视频文件（绝对路径）
-            <input v-model="newVidFile.path" class="block w-full bg-slate-900 rounded px-2 py-1 mt-1 font-mono" placeholder="/path/to/video.mp4">
-          </label>
-          <label class="text-slate-400 text-xs">短名
-            <input v-model="newVidFile.name" class="block bg-slate-900 rounded px-2 py-1 mt-1" placeholder="可留空">
-          </label>
-          <label class="text-slate-400 text-xs">fps
-            <input v-model="newVidFile.fps" class="block w-16 bg-slate-900 rounded px-2 py-1 mt-1" placeholder="原始">
-          </label>
-          <label class="text-slate-400 text-xs" title="按时间切片并行编码，长视频提速约 5 倍；留空自动">
-            并行数
-            <input v-model="newVidFile.workers" class="block w-16 bg-slate-900 rounded px-2 py-1 mt-1" placeholder="自动">
-          </label>
-          <button @click="importVidFile" :disabled="vidFileBusy"
-                  class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 disabled:opacity-40">
-            {{ vidFileBusy ? '抽帧中…' : '导入并抽帧' }}
-          </button>
-        </div>
-        <div class="text-xs text-slate-500 mt-1">长视频抽帧会自动分片并行编码（可调「并行数」，留空=自动），帧落在项目 data/&lt;短名&gt;/frames/</div>
-        <div v-if="vidFileMsg" class="text-xs mt-2" :class="vidFileOk ? 'text-emerald-400' : 'text-red-400'">{{ vidFileMsg }}</div>
-      </section>
-
       <section class="bg-slate-800 border border-slate-700 rounded p-3">
         <h3 class="text-sm font-semibold mb-2">流水线参数</h3>
         <div v-if="curProjectCfg" class="grid grid-cols-3 gap-3 text-xs">
@@ -777,7 +1267,25 @@
           <span v-if="configError" class="text-xs text-red-400">{{ configError }}</span>
         </div>
       </section>
-    </div>
+    </div><!-- /设置 -->
+    </div><!-- /页面内容 -->
+
+    <!-- 全局任务日志 -->
+    <aside v-show="showLog && tab!=='settings'"
+           class="w-[30%] min-w-[260px] max-w-[520px] border-l border-slate-700 flex flex-col shrink-0 bg-slate-950">
+      <div class="p-2 border-b border-slate-700 flex items-center gap-2 text-xs">
+        <span class="font-semibold text-slate-300">任务日志</span>
+        <button @click="loadJobs" class="text-slate-500 hover:text-slate-300">↻</button>
+        <span v-if="activeJob" class="badge"
+              :class="activeJob.status==='running' ? 'bg-sky-900/60 text-sky-300'
+                     : activeJob.status==='done' ? 'bg-emerald-900/60 text-emerald-300'
+                     : 'bg-red-900/60 text-red-300'">{{ activeJob.id }} · {{ activeJob.status }}</span>
+        <button v-if="activeJob" @click="cancelJob(activeJob.id)" class="ml-auto text-red-400 hover:text-red-300">取消</button>
+        <button @click="showLog=false" class="text-slate-500 hover:text-slate-300" title="隐藏日志">✕</button>
+      </div>
+      <pre ref="logBox" class="flex-1 overflow-auto p-2 text-[11px] leading-5 text-slate-300 font-mono whitespace-pre-wrap">{{ jobLog || '（暂无日志，运行阶段后在这里查看）' }}</pre>
+    </aside>
+    </div><!-- /页面宿主 -->
   </main>
 
   <main v-else class="flex-1 flex items-center justify-center text-slate-600">
@@ -994,7 +1502,22 @@ window.__tapApp = createApp({
 
     const curVideo = ref('');
     const role = ref('video');  // URL 路径占位：统一 video（不再区分 train/test）
-    const kind = ref('prompt_points');
+    // 两个标注页面各自保留自己的标注类型，互不覆盖
+    const INFER_KINDS = ['anchor_points', 'shared_template_points', 'result_points'];
+    let _lastAnnoPage = 'segment';
+    const kindSeg = ref('prompt_points');
+    const kindInf = ref('anchor_points');
+    const kind = computed({
+      get() {
+        if (tab.value === 'segment') return kindSeg.value;
+        if (tab.value === 'infer') return kindInf.value;
+        return _lastAnnoPage === 'infer' ? kindInf.value : kindSeg.value;
+      },
+      set(v) {
+        if (INFER_KINDS.includes(v)) kindInf.value = v;
+        else kindSeg.value = v;
+      },
+    });
 
     // 标注存储：store[videoKey][kind][frameIdx][id] = [{x,y}...]
     // 切帧 / 切 prompt-anchor 模式 / 切视频互不影响，内存中的标注始终保留
@@ -1056,7 +1579,33 @@ window.__tapApp = createApp({
     const frameFallbackRaw = ref(''); // 修正模式 overlay 失败时回退用的原始帧 URL
     const imgNaturalW = ref(0);
     const imgNaturalH = ref(0);
-    const cv = ref(null);
+    // 两个标注页面各有一块画布，绘制时取当前页面那块；页② 另有 Refine 画布，页④ 另有预测修正画布
+    const cvSeg = ref(null);
+    const cvInf = ref(null);
+    const cvFix = ref(null);
+    const cvPred = ref(null);
+    // 页④ 顶部画布最近一次使用的标注类型，切到预测修正后再切回来用它
+    const lastAnnoKind = ref('anchor_points');
+    // 顶部标注工具条的“当前标注类型”：处在预测修正时仍显示上一次的标注类型
+    const annoKindActive = computed(() => kind.value === 'result_points' ? lastAnnoKind.value : kind.value);
+    // 顶部侧栏始终显示顶部画布对应的标注点（预测修正时回退到上次标注类型）
+    const annoBag = computed(() => bagForKind(annoKindActive.value));
+    async function ensureAnnoKind() {
+      if (kind.value !== 'result_points') return;
+      kind.value = lastAnnoKind.value;
+      if (!loadedAnn.value[akey()]) await loadAnnotationIfNeeded();
+      redraw();
+    }
+    async function annoSelect(id, i) { await ensureAnnoKind(); selectPoint(id, i); }
+    async function annoRemoveAt(id, i) { await ensureAnnoKind(); removePointAt(id, i); }
+    async function annoRemoveLast(id) { await ensureAnnoKind(); removeLastOf(id); }
+    async function annoDeleteSelected() { await ensureAnnoKind(); deleteSelectedPoint(); }
+    async function annoClear(id) { await ensureAnnoKind(); clearId(id); }
+    const cv = computed(() => {
+      if (tab.value === 'infer') return cvInf.value;
+      if (tab.value === 'segment') return cvSeg.value;
+      return _lastAnnoPage === 'infer' ? cvInf.value : cvSeg.value;
+    });
     const canvasW = ref(614), canvasH = ref(612);
     const displayW = ref(614), displayH = ref(612);
 
@@ -1068,6 +1617,7 @@ window.__tapApp = createApp({
     const discoverSel = ref([]);        // 每个候选是否采纳（点击画布候选圈切换）
     const discoverMsg = ref('');
     const discoverPreview = ref('');
+    const autoSeedBusy = ref(false);
     const selPt = ref(null);            // 画布上选中的点 {id, idx}
     const selectMode = ref(false);      // 选择模式：只选点不改标注；关闭时点击总是新增点（允许同位置叠点）
     const discoverSelCount = computed(() => discoverSel.value.filter(Boolean).length);
@@ -1103,7 +1653,7 @@ window.__tapApp = createApp({
       predStatus.value = `${ids} 个 ID · ${pts} 个点${tag}${extra ? ' · ' + extra : ''}`;
     }
 
-    async function loadResultFrame(f) {
+    async function loadResultFrame(f, jumpIfBefore = true) {
       predLoaded.value = false;
       predEdited.value = false;
       predDirty.value = false;
@@ -1121,7 +1671,7 @@ window.__tapApp = createApp({
       try {
         const r = await API(`/annotate/pred/points/${curProject.value}/${curRole.value}/${curVideoName.value}?frame=${f}`);
         // 帧号在预测起点之前（anchor 之前的帧没有预测）：直接跳到第一帧有预测的位置
-        if (!r.exists && r.available && f < r.available[0]) {
+        if (jumpIfBefore && !r.exists && r.available && f < r.available[0]) {
           const target = r.available[0];
           notify(`第 ${target} 帧及之前没有预测，已跳到第一帧有结果的位置`, 'success');
           await setFrame(target);
@@ -1167,8 +1717,9 @@ window.__tapApp = createApp({
     }
 
     // 物理像素坐标 + 命中半径（screen px -> image px）
-    function _canvasCoords(e) {
-      const canvas = cv.value;
+    // canvasOverride：点击处理里 await 过时 e.currentTarget 会变成 null，需由调用方先捕获画布
+    function _canvasCoords(e, canvasOverride = null) {
+      const canvas = canvasOverride || e.currentTarget || cv.value;
       const rect = canvas.getBoundingClientRect();
       const x = ((e.clientX - rect.left) / rect.width) * canvas.width;
       const y = ((e.clientY - rect.top) / rect.height) * canvas.height;
@@ -1176,9 +1727,9 @@ window.__tapApp = createApp({
       return { x, y, hitR };
     }
 
-    function onCanvasDown(e) {
+    function onCanvasDown(e, canvasOverride = null) {
       if (kind.value !== 'result_points' || !predLoaded.value) return;
-      const { x, y, hitR } = _canvasCoords(e);
+      const { x, y, hitR } = _canvasCoords(e, canvasOverride);
       const hit = hitTestPoint(x, y, hitR);
       if (!hit) return;
       selPt.value = { id: hit.id, idx: hit.idx };
@@ -1262,15 +1813,23 @@ window.__tapApp = createApp({
       _applySnap(e);
     }
 
-    // ===== 页签 =====
+    // ===== 页签（四个工作页 + 右上角设置页）=====
     const tabs = [
-      { key: 'annotate', label: '标注' },
-      { key: 'run', label: '运行' },
-      { key: 'results', label: '结果' },
-      { key: 'curves', label: '曲线' },
-      { key: 'settings', label: '设置' },
+      { key: 'load', label: '① 加载视频' },
+      { key: 'segment', label: '② 分割与数据准备' },
+      { key: 'train', label: '③ 训练' },
+      { key: 'infer', label: '④ 推理' },
     ];
-    const tab = ref('annotate');
+    const tab = ref('load');
+    const showLog = ref(true);
+
+    // 每个页面只展示自己负责的阶段
+    // 分割 / 推理的运行入口在标注工具条里，阶段卡只保留数据准备
+    const segStage = computed(() => (status.value.stages || []).find(s => s.key === 'segment') || null);
+    const inferStage = computed(() => (status.value.stages || []).find(s => s.key === 'infer') || null);
+    const segStages = computed(() => (status.value.stages || []).filter(s => s.key === 'prepare'));
+    const trainStages = computed(() => (status.value.stages || []).filter(s => s.key === 'train'));
+    function annoPageFor(k) { return (k === 'segment' || k === 'prepare') ? 'segment' : 'infer'; }
 
     // ===== 训练曲线 =====
     const curveCanvas = ref(null);
@@ -1388,7 +1947,7 @@ window.__tapApp = createApp({
 
     // ===== 结果 =====
     const results = ref({ artifacts: null, metrics: null, trajectories: null });
-    const pv = ref({ video: '', id: '', ids: [], allIds: false, frames: [], byFrame: {},
+    const pv = ref({ video: '', id: '', ids: [], allIds: true, frames: [], byFrame: {},
                      idx: 0, imgUrl: '', error: '', pointsById: [] });
     const rv = ref({ video: '', trail: 15, fps: 10, busy: false, ok: false, msg: '' });
     // 分割预览
@@ -1612,6 +2171,9 @@ window.__tapApp = createApp({
       curVideo.value = videos.value[0]?.name || '';
       await loadAll();
       refreshStatus();
+      // 阶段卡/进度在三个页面都可能出现，打开项目后即开始轮询
+      if (runTabTimer) clearInterval(runTabTimer);
+      runTabTimer = setInterval(() => { refreshStatus(); loadJobs(); loadGpus(); }, 5000);
     }
 
     // ===== 视频下拉变化 =====
@@ -1771,7 +2333,7 @@ window.__tapApp = createApp({
       }
       activeJob.value = j;
       connectJob(j.id);
-      switchTab('run');
+      switchTab('infer');
       await refreshStatus();
     }
 
@@ -1781,7 +2343,7 @@ window.__tapApp = createApp({
       const v = seg.value.video;
       const targetIdx = seg.value.idx;
       closeSeg();
-      switchTab('annotate');
+      switchTab('segment');
       curVideo.value = v;
       // 先切到修正模式，再加载帧列表；loadAll 末尾会按新模式加载当前帧（mask 叠加图）
       if (kind.value !== 'correct_points') switchKind('correct_points', false);
@@ -1803,6 +2365,11 @@ window.__tapApp = createApp({
 
       // 2. 标注（按需加载，不清空内存）
       await loadAnnotationIfNeeded();
+      // Refine 区需要已保存的修正帧列表（不改变当前编辑的 kind）
+      if (!loadedAnn.value[`${vkey()}|correct_points`]) {
+        await loadCorrections();
+        loadedAnn.value[`${vkey()}|correct_points`] = true;
+      }
       savedThisFrame.value = false;
 
       // 3. 当前帧 URL
@@ -1824,9 +2391,8 @@ window.__tapApp = createApp({
       frameFallbackRaw.value = `/api/annotate/${curProject.value}/${curRole.value}/${curVideoName.value}/frame?filename=${encodeURIComponent(fn)}&_=${Date.now()}`;
       // URL 保持稳定，交给服务端 ETag 校验：mask 没变时 304（不重渲染），
       // correct/segment 改了产物则自动换新图，不会出现「跑完了还是旧图」。
-      imgUrl.value = (kind.value === 'correct_points')
-        ? `/api/results/${curProject.value}/seg_overlay/${encodeURIComponent(curVideoName.value)}/${encodeURIComponent(fn)}?role=${curRole.value}&alpha=0.5`
-        : frameFallbackRaw.value;
+      // 页② 的首次分割与 Refine 两块画布共用原图；mask 叠加图在「查看分割结果」里看
+      imgUrl.value = frameFallbackRaw.value;
       frameLoading.value = true;
       // 结果修正模式：换帧即从预测文件载入该帧的点
       if (kind.value === 'result_points') loadResultFrame(idx);
@@ -1948,6 +2514,49 @@ window.__tapApp = createApp({
       }
     }
 
+    // 一键自动分割：文字提示自动挑词 + 挑帧 + 生成所有动物的种子点，后端直接写入 prompt_points
+    async function runAutoSeed() {
+      if (!curVideoName.value || discoverBusy.value) return;
+      discoverBusy.value = true;
+      autoSeedBusy.value = true;
+      discoverCands.value = [];
+      discoverSel.value = [];
+      discoverPreview.value = '';
+      discoverMsg.value = '正在自动挑选提示词与播种帧（约 30–60 秒）…';
+      try {
+        const r = await API(`/pipeline/${curProject.value}/auto_seed`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ video: curVideoName.value }),
+        });
+        const f = Number(r.ann_frame_idx || 0);
+        const vk = vkey();
+        if (!store.value[vk]) store.value[vk] = {};
+        const bag = {};
+        Object.entries(r.id_points || {}).forEach(([id, pts]) => {
+          bag[id] = (pts || []).map(([x, y]) => ({ x, y }));
+        });
+        store.value[vk]['prompt_points'] = { [f]: bag };
+        // 后端已把 dataset.ids 同步成检出的 1..N，这里同步本地配置好让 ID 按钮立刻刷新
+        if (curProjectCfg.value?.dataset) {
+          curProjectCfg.value.dataset.ids = Array.from({ length: Number(r.n_ids) || 0 }, (_, i) => i + 1);
+        }
+        dirty.value[akey()] = false;
+        unsavedFrames.value[akey()] = [];
+        await setFrame(f);
+        discoverPreview.value = `${r.preview_url}?_=${Date.now()}`;
+        discoverMsg.value = `自动分割完成：提示词「${r.prompt}」，第 ${f + 1} 帧，`
+                          + `${r.n_ids} 只，最小间隙 ${r.gap}px（已保存）`
+                          + (r.warning ? `；${r.warning}` : '');
+        redraw();
+      } catch (e) {
+        discoverMsg.value = '自动分割失败：' + (e.message || String(e));
+        notify(discoverMsg.value, 'error');
+      } finally {
+        discoverBusy.value = false;
+        autoSeedBusy.value = false;
+      }
+    }
+
     function clearDiscover() {
       discoverCands.value = [];
       discoverSel.value = [];
@@ -2053,9 +2662,12 @@ window.__tapApp = createApp({
       }
     }
 
-    function useAnchorSuggest(frameIdx0Based) {
+    async function useAnchorSuggest(frameIdx0Based) {
       goFrame(frameIdx0Based);
       anchorSuggestShow.value = false;
+      // 锚点标注在「推理」页；从分割页点击推荐锚帧时先切页
+      await switchTab('infer');
+      if (tab.value !== 'infer') return;
       kind.value = 'anchor_points';  // 跳到锚帧标注模式
       // 自动保存空帧，让后端创建 anchor 文件（可选；也可以让用户手动保存）
       setTimeout(() => {
@@ -2065,15 +2677,20 @@ window.__tapApp = createApp({
       }, 300);
     }
 
-    function redraw() {
-      const canvas = cv.value;
+    function bagForKind(kindName) {
+      const vk = vkey();
+      return store.value[vk]?.[kindName]?.[frameIdx.value] || {};
+    }
+
+    // 把某个 kind 的点画到一块画布上（首次分割 / Refine / 推理各有自己的画布）
+    function drawPoints(canvas, bag, withCands = false, highlight = true) {
       if (!canvas || !imgNaturalW.value) return;
       const ctx = canvas.getContext('2d');
       // 清屏并画点（图片由 <img> 渲染，canvas 只叠加标注点）
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       // 画所有 ID 的点
       ids.value.forEach(id => {
-        const pts = allPoints.value[id] || [];
+        const pts = bag[id] || [];
         ctx.fillStyle = idColor(id);
         ctx.strokeStyle = '#fff';
         ctx.lineWidth = 2;
@@ -2107,8 +2724,8 @@ window.__tapApp = createApp({
           ctx.font = 'bold 11px sans-serif';
           ctx.textAlign = 'center';
           ctx.fillText((neg ? '-' : '') + i, p.x, p.y - 10);
-          // 选中的点：白色虚线圈
-          if (isSelPt(id, i)) {
+          // 选中的点：白色虚线圈（只画当前正在编辑的那套标注）
+          if (highlight && isSelPt(id, i)) {
             ctx.beginPath();
             ctx.arc(p.x, p.y, 12, 0, Math.PI * 2);
             ctx.strokeStyle = '#fff';
@@ -2120,7 +2737,8 @@ window.__tapApp = createApp({
         });
       });
 
-      // 自动发现的候选实例：青色=采纳，灰色=已排除；点击圈可切换
+      // 自动发现的候选实例只画在首次分割画布上：青色=采纳，灰色=已排除
+      if (!withCands) return;
       discoverCands.value.forEach((c, i) => {
         const on = discoverSel.value[i] !== false;
         ctx.beginPath();
@@ -2141,6 +2759,23 @@ window.__tapApp = createApp({
           ctx.stroke();
         }
       });
+    }
+
+    function redraw() {
+      if (tab.value === 'infer') {
+        // 页④ 同时画：上方标注画布（anchor / shared）与底部预测修正画布
+        const predOn = kind.value === 'result_points';
+        const annoKind = predOn ? lastAnnoKind.value : kind.value;
+        drawPoints(cvInf.value, bagForKind(annoKind), false, !predOn);
+        drawPoints(cvPred.value, bagForKind('result_points'), false, predOn);
+        return;
+      }
+      if (tab.value !== 'segment') return;
+      // 页② 同时画：首次分割（prompt）与 Refine（correct）
+      const segOn = kind.value === 'prompt_points';
+      const fixOn = kind.value === 'correct_points';
+      drawPoints(cvSeg.value, bagForKind('prompt_points'), true, segOn);
+      drawPoints(cvFix.value, bagForKind('correct_points'), false, fixOn);
     }
 
     function checkSaved() {
@@ -2164,8 +2799,8 @@ window.__tapApp = createApp({
     }
 
     // ===== canvas 点击：添加点 =====
-    function onCanvasClick(e) {
-      const canvas = cv.value;
+    function onCanvasClick(e, canvasOverride = null) {
+      const canvas = canvasOverride || e.currentTarget || cv.value;
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
       // 物理像素坐标
@@ -2175,9 +2810,11 @@ window.__tapApp = createApp({
       const scale = canvas.width / Math.max(rect.width, 1);
       const hitR = 12 * scale;
 
-      // 1) 点在候选圈上：切换是否采纳，不新增点
-      const ci = discoverCands.value.findIndex(c => Math.hypot(c.x - x, c.y - y) <= hitR);
-      if (ci >= 0) { toggleCand(ci); return; }
+      // 1) 点在候选圈上：切换是否采纳，不新增点（候选只属于首次分割）
+      if (kind.value === 'prompt_points') {
+        const ci = discoverCands.value.findIndex(c => Math.hypot(c.x - x, c.y - y) <= hitR);
+        if (ci >= 0) { toggleCand(ci); return; }
+      }
 
       // 2) 结果修正模式：先选中一个点，再点目标位置把它移过去；不增删点
       //    （行数必须与 anchor 关键点一致）
@@ -2262,13 +2899,37 @@ window.__tapApp = createApp({
       touch(); redraw();
     }
 
+    // ---- 单帧播种守卫：prompt / anchor / 模板只允许一帧 ----
+    const _SINGLE_FRAME_KINDS = ['prompt_points', 'anchor_points', 'shared_template_points'];
+    function _otherAnnFrames(k) {
+      const bag = store.value[vkey()]?.[k] || {};
+      return Object.keys(bag).map(Number)
+        .filter(f => f !== frameIdx.value
+                  && Object.values(bag[f] || {}).some(arr => (arr || []).length))
+        .sort((a, b) => a - b);
+    }
+    const multiAnnFrames = computed(() => (
+      videoSelected.value && _SINGLE_FRAME_KINDS.includes(kind.value)
+        ? _otherAnnFrames(kind.value) : []));
+    function clearOtherFrames() {
+      const frames = multiAnnFrames.value;
+      if (!frames.length) return;
+      const bag = store.value[vkey()]?.[kind.value] || {};
+      frames.forEach(f => { delete bag[f]; });
+      const kk = akey();
+      unsavedFrames.value[kk] = (unsavedFrames.value[kk] || []).filter(x => x === frameIdx.value);
+      notify(`已清空第 ${frames.map(f => f + 1).join(', ')} 帧的点，播种帧为第 ${frameIdx.value + 1} 帧`, 'success');
+      redraw();
+    }
+
     // ---- 未保存守卫：切页/切模式前提示 ----
     function _hasUnsaved() {
       if (!videoSelected.value) return false;
       const k = akey();
       if (kind.value === 'result_points') return predDirty.value;
       if (dirty.value[k]) return true;
-      if (kind.value === 'correct_points' && (unsavedFrames.value[k] || []).length) return true;
+      // 页② 两块画布：即使当前停在首次分割，也要提示 Refine 的未保存修正
+      if ((unsavedFrames.value[`${vkey()}|correct_points`] || []).length) return true;
       return false;
     }
 
@@ -2293,6 +2954,10 @@ window.__tapApp = createApp({
             await saveAllCorrections(true);
           } else {
             await savePoints();
+            // 首次分割页里可能也改过 Refine 的修正点
+            if ((unsavedFrames.value[`${vkey()}|correct_points`] || []).length) {
+              await saveAllCorrections(true);
+            }
           }
         } catch (e) {
           notify('保存失败：' + (e.message || e), 'error');
@@ -2311,6 +2976,7 @@ window.__tapApp = createApp({
       if (kind.value === k) return;
       if (!(await _maybeSaveBeforeLeave())) return;
       kind.value = k;
+      if (k === 'anchor_points' || k === 'shared_template_points') lastAnnoKind.value = k;
       // 结果修正的数据来自推理产物而不是标注文件，走独立加载路径
       if (k === 'result_points') {
         predStatus.value = '载入预测中…';
@@ -2325,6 +2991,94 @@ window.__tapApp = createApp({
         // 底图来源随模式变化（修正模式=mask 叠加图），必须重载当前帧，否则看到的还是旧底图
         if (reloadImg && frameList.value.length) setFrame(frameIdx.value);
       });
+    }
+
+    // ===== 页② 两块画布各自绑定一种标注 =====
+    // 点哪块画布就把 kind 切到它的标注，加载完再落点，避免首次点击丢点
+    async function ensureKind(k) {
+      if (kind.value === k) return;
+      kind.value = k;
+      const key = akey();
+      if (!loadedAnn.value[key]) await loadAnnotationIfNeeded();
+      redraw();
+      savedThisFrame.value = checkSaved();
+    }
+    async function onSegCanvasClick(e) {
+      const canvas = e.currentTarget;
+      await ensureKind('prompt_points');
+      onCanvasClick(e, canvas);
+    }
+    async function onFixCanvasClick(e) {
+      const canvas = e.currentTarget;
+      await ensureKind('correct_points');
+      onCanvasClick(e, canvas);
+    }
+    async function onFixCanvasDown(e) {
+      const canvas = e.currentTarget;
+      await ensureKind('correct_points');
+      onCanvasDown(e, canvas);
+    }
+
+    // Refine 区当前帧修正点数（不受当前 kind 影响）
+    const corrCountFix = computed(() => {
+      const bag = bagForKind('correct_points');
+      return Object.values(bag).reduce((s, a) => s + ((a && a.length) || 0), 0);
+    });
+
+    // ===== 页④ 预测修正（独立成页面最后一步）=====
+    // 顶部画布始终标注 anchor / shared_template；预测修正只认底部画布。
+    async function ensurePredKind() {
+      kind.value = 'result_points';
+      // 换视频/换帧后缓存键会变，必须重新载入
+      if (!predLoaded.value || !predFrames.value[predKey()]) await loadResultFrame(frameIdx.value);
+      redraw();
+    }
+    // 页④ 底部预测修正画布默认就载入：进入页面 / 切帧 / 换视频时自动加载当前帧预测
+    // （不切换标注类型，也不自动跳到预测起始帧，避免干扰顶部标注）
+    watch(() => [tab.value, frameIdx.value, vkey()], async () => {
+      if (tab.value !== 'infer' || !videoSelected.value) return;
+      if (kind.value === 'result_points') return;   // 该模式下 setFrame 已负责加载
+      if (!predFrames.value[predKey()]) await loadResultFrame(frameIdx.value, false);
+    });
+    async function onInfCanvasClick(e) {
+      const canvas = e.currentTarget;
+      if (kind.value === 'result_points') {
+        kind.value = lastAnnoKind.value;
+        if (!loadedAnn.value[akey()]) await loadAnnotationIfNeeded();
+      }
+      onCanvasClick(e, canvas);
+    }
+    async function onInfCanvasDown(e) {
+      const canvas = e.currentTarget;
+      if (kind.value === 'result_points') {
+        kind.value = lastAnnoKind.value;
+        if (!loadedAnn.value[akey()]) await loadAnnotationIfNeeded();
+      }
+      onCanvasDown(e, canvas);
+    }
+    async function onPredCanvasClick(e) {
+      const canvas = e.currentTarget;
+      await ensurePredKind();
+      onCanvasClick(e, canvas);
+    }
+    async function onPredCanvasDown(e) {
+      const canvas = e.currentTarget;
+      await ensurePredKind();
+      onCanvasDown(e, canvas);
+    }
+    async function pickPredId(id) {
+      await ensurePredKind();
+      curId.value = id;
+      redraw();
+    }
+    async function pickPredPoint(id, i) {
+      await ensurePredKind();
+      curId.value = id;
+      selectPoint(id, i);
+    }
+    async function goPredFrame(i) {
+      await ensurePredKind();
+      goFrame(i);
     }
 
     async function applyPromptToAnchor() {
@@ -2388,6 +3142,20 @@ window.__tapApp = createApp({
         return;
       }
 
+      // 单帧约束：同一文件只能存一帧，多帧会互相覆盖 → 直接拒绝并提示清空
+      if (_SINGLE_FRAME_KINDS.includes(kind.value)) {
+        const others = _otherAnnFrames(kind.value);
+        if (others.length) {
+          notify(`同一标注只能有一帧：第 ${others.map(f => f + 1).join(', ')} 帧也有点，`
+                 + `请先点“清空其它帧”再保存`, 'error');
+          return;
+        }
+        if (!Object.values(curFrameAnn(false)).some(arr => (arr || []).length)) {
+          notify('当前帧没有点可保存', 'error');
+          return;
+        }
+      }
+
       const payload = kind.value === 'prompt_points'
         ? { ann_frame_idx: frameIdx.value, id_points: {} }
         : { frame: frameIdx.value, id_points: {} };
@@ -2425,41 +3193,30 @@ window.__tapApp = createApp({
     // ===== 页签切换 =====
     let runTabTimer = null;
     async function switchTab(t) {
-      // 标注页才需要守卫；切去其它页前检查未保存修改
-      if (tab.value === 'annotate' && t !== 'annotate') {
+      // 涉及标注页时先检查未保存修改（两页标记数据共用同一份存储）
+      if ((tab.value === 'segment' || tab.value === 'infer') && t !== tab.value) {
         if (!(await _maybeSaveBeforeLeave())) return;
       }
       tab.value = t;
-      if (t === 'run') {
+      if (t === 'segment' || t === 'infer') _lastAnnoPage = t;
+
+      if (t === 'load' || t === 'segment' || t === 'train' || t === 'infer') {
         refreshStatus();
         loadGpus();
         if (runTabTimer) clearInterval(runTabTimer);
         runTabTimer = setInterval(() => { refreshStatus(); loadJobs(); loadGpus(); }, 5000);
-      } else {
-        if (runTabTimer) { clearInterval(runTabTimer); runTabTimer = null; }
-        if (t === 'results') loadResults();
-        else if (t === 'curves') loadCurves();
-        else if (t === 'settings') { loadParams(curProjectCfg.value); configSaved.value = false; }
-        else if (t === 'annotate') nextTick(redraw);
+      } else if (runTabTimer) {
+        clearInterval(runTabTimer);
+        runTabTimer = null;
       }
+
+      if (t === 'train') { loadCurves(); loadResults(); }
+      else if (t === 'infer') { loadResults(); nextTick(redraw); }
+      else if (t === 'segment') nextTick(redraw);
+      else if (t === 'settings') { loadParams(curProjectCfg.value); configSaved.value = false; }
     }
 
     // ===== 运行 =====
-    const sharedTemplate = ref(false);
-    async function setSharedTemplate(v) {
-      try {
-        await API(`/pipeline/${curProject.value}/shared_template`,
-                  { method: 'POST', body: JSON.stringify({ enabled: v }) });
-        sharedTemplate.value = v;
-        notify(v ? '已开启「单模型多实例」：只需标一只动物'
-                 : '已关闭「单模型多实例」：每只动物都要标注', 'info');
-        await refreshStatus();
-      } catch (e) {
-        sharedTemplate.value = !v;   // 回滚勾选状态
-        notify('切换失败: ' + (e.message || e), 'error');
-      }
-    }
-
     async function refreshStatus() {
       if (!curProject.value) return;
       try {
@@ -2468,10 +3225,6 @@ window.__tapApp = createApp({
         const q = pick ? `?videos=${encodeURIComponent(pick.join(','))}` : '';
         const r = await API(`/pipeline/${curProject.value}/status${q}`);
         status.value = r;
-        const inf = (r.stages || []).find(s => s.key === 'infer');
-        if (inf && inf.detail && 'shared_template' in inf.detail) {
-          sharedTemplate.value = !!inf.detail.shared_template;
-        }
         if (r.active_job && (!activeJob.value || activeJob.value.id !== r.active_job.id)) {
           activeJob.value = r.active_job;
           connectJob(r.active_job.id);
@@ -2488,7 +3241,7 @@ window.__tapApp = createApp({
     }
 
     async function runAll() {
-      if (!confirm('按顺序运行 segment → prepare → train → infer？已完成阶段会被跳过。')) return;
+      if (!confirm('按顺序运行 segment → prepare → train → infer（含遮挡检测）？已完成阶段会被跳过。')) return;
       await runStage('all');
     }
 
@@ -2536,12 +3289,13 @@ window.__tapApp = createApp({
         else if (st === 'cancelled') notify(`${lbl} 已取消`);
         else notify(`${lbl} 失败${finished.error ? '：' + finished.error : ''}`, 'error');
         refreshStatus();
-        if (tab.value === 'results') loadResults();
+        refreshStatus();
+        if (tab.value === 'train' || tab.value === 'infer') loadResults();
       });
       evtSource.onerror = () => { console.warn('SSE 连接中断，浏览器会自动重连'); };
     }
 
-    async function runStage(stage) {
+    async function runStage(stage, sharedTemplate = null) {
       try {
         // 每阶段独立 GPU，未选则 fallback 全局 gpuInput
         const gpus = _gpuStr(stage);
@@ -2550,6 +3304,7 @@ window.__tapApp = createApp({
           body: JSON.stringify({
             project: curProject.value, stage,
             gpus, only: onlyPayload(),
+            shared_template: sharedTemplate,
           }),
         });
         activeJob.value = j;
@@ -2598,7 +3353,7 @@ window.__tapApp = createApp({
         notify('删除失败：' + (e.message || String(e)), 'error');
       }
       await refreshStatus();
-      if (tab.value === 'results') await loadResults();
+      if (tab.value === 'train' || tab.value === 'infer') await loadResults();
     }
 
     // ===== 结果 =====
@@ -2821,7 +3576,7 @@ window.__tapApp = createApp({
     async function initPredPreview() {
       const opts = pvVideoOptions.value;
       if (!opts.length) {
-        pv.value = { video: '', id: '', ids: [], allIds: false, frames: [], byFrame: {},
+        pv.value = { video: '', id: '', ids: [], allIds: true, frames: [], byFrame: {},
                      idx: 0, imgUrl: '', error: '', pointsById: [] };
         return;
       }
@@ -3258,7 +4013,7 @@ window.__tapApp = createApp({
 
     // ===== 键盘 =====
     function onKey(e) {
-      if (tab.value !== 'annotate') return;
+      if (tab.value !== 'segment' && tab.value !== 'infer') return;
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
       const k = e.key;
       if (k === 'ArrowLeft') { goFrame(frameIdx.value - 1); e.preventDefault(); }
@@ -3289,8 +4044,9 @@ window.__tapApp = createApp({
       repoPath, projects, curProject, curProjectCfg, showCreate, newProj,
       curVideo, role, kind, annFrame, fixLabel, corrFrames, corrCountThisFrame,
       loadCorrections, delCorrection, runCorrect, fixFromSeg,
-      tabs, tab, status, gpuInput, stageGpus, gpuList, gpuLoading, gpuError, loadGpus, batchSuggestion,
-      sharedTemplate, setSharedTemplate,
+      tabs, tab, showLog, segStages, trainStages, annoPageFor,
+      status, gpuInput, stageGpus, gpuList, gpuLoading, gpuError, loadGpus, batchSuggestion,
+      segStage, inferStage, runStage, cancelJob,
       runVideos, runVideoSummary, trainVideoNames, toggleRunVideo, selectAllRunVideos,
       activeJob, jobs, jobLog, logBox,
       stageLabel, barWidth, barClass, pctText, progressLabel, elapsed,
@@ -3302,12 +4058,16 @@ window.__tapApp = createApp({
       toggleSegPlay, onSegImgLoad, segSeek,
       paramValues, paramFields, videoGroups, allVideoNames,
       short, shortPath, pretty, detailText,
-      switchTab, refreshStatus, loadJobs, runAll, runStage, cancelJob, clearStage, connectJob,
+      switchTab, refreshStatus, loadJobs, runAll, clearStage, connectJob,
       clearVideo, stageHasAny,
       loadResults, loadPredVideos, loadPredFrames, onPvImgLoad, drawPv, downloadZip,
       addVideo, removeVideo, saveConfig, addNewId, renameId, removeId,
       frameList, frameIdx, frameLoading, frameError, imgUrl,
-      imgNaturalW, imgNaturalH, cv, canvasW, canvasH, displayW, displayH,
+      imgNaturalW, imgNaturalH, cv, cvSeg, cvInf, cvFix, cvPred, lastAnnoKind, annoKindActive, annoBag, canvasW, canvasH, displayW, displayH,
+      bagForKind, ensureKind, onSegCanvasClick, onFixCanvasClick, onFixCanvasDown, corrCountFix,
+      ensurePredKind, onInfCanvasClick, onInfCanvasDown, onPredCanvasClick, onPredCanvasDown,
+      pickPredId, pickPredPoint, goPredFrame,
+      ensureAnnoKind, annoSelect, annoRemoveAt, annoRemoveLast, annoDeleteSelected, annoClear,
       allPoints, curId, savedThisFrame, selectMode,
       ids, videos,
       curRole, curVideoName, curRoleLabel, videoSelected,
@@ -3315,8 +4075,9 @@ window.__tapApp = createApp({
       onCanvasDown, onCanvasMove, onCanvasUp,
       predLoaded, predEdited, predStatus, restorePredFrame,
       removeLastOf, removePointAt, clearId, switchKind, savePoints, applyPromptToAnchor,
-      runDiscover, acceptDiscover, clearDiscover, toggleCand, setAllCands, discoverSelCount,
-      discoverBusy, discoverCands, discoverMsg, discoverPreview,
+      multiAnnFrames, clearOtherFrames,
+      runDiscover, runAutoSeed, acceptDiscover, clearDiscover, toggleCand, setAllCands, discoverSelCount,
+      discoverBusy, discoverCands, discoverMsg, discoverPreview, autoSeedBusy,
       selPt, selectPoint, isSelPt, deleteSelectedPoint,
       goFrame, retryFrame, redraw, doCreate,
       unsavedCorrCount, saveAllCorrections,

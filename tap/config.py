@@ -72,7 +72,7 @@ DEFAULTS: Dict[str, Any] = {
         "bg_inpaint_radius": 8,
     },
     "training": {
-        "epochs": 400,
+        "epochs": 600,
         "batch_size": 28,
         "seed": 42,
         "ckpt_out": "outputs/training",
@@ -86,7 +86,7 @@ DEFAULTS: Dict[str, Any] = {
         "model_config": "eloftr_full",
     },
     "inference": {
-        "search_radius_px": "auto",   # 距离限制；auto=相邻帧质心位移p99.9×2（默认）；0/null=关闭
+        "search_radius_px": 0,   # 距离限制；默认关闭（0/null）；auto=相邻帧质心位移p99.9×2；数值=固定像素
         "blackout_other_ids": True,
         "other_id_fill": "bg_mean",  # bg_mean | zero
         "draw_edge": True,           # 是否描边
@@ -296,12 +296,20 @@ class ProjectConfig:
         """
         stages = set(stages) if stages else set(_STAGE_INPUTS)
         need_frames = bool(stages & _STAGE_NEEDS_FRAMES)
-        shared_tmpl = _as_bool(self.raw.get("inference", {}).get("shared_template"))
+        ic = self.raw.get("inference", {}) or {}
+        shared_tmpl = _as_bool(ic.get("shared_template"))
+        # 推理模式：auto = 逐视频看标注文件；on/off = 本次运行强制单/多模板
+        mode = str(ic.get("shared_template_mode") or "").strip().lower()
         need_labels = sorted({k for s in stages for k in _STAGE_INPUTS.get(s, ())})
-        if "infer" in stages and shared_tmpl:
+        infer_like = bool(stages & {"infer", "cycle"})
+        single = mode == "on" or (not mode and shared_tmpl)
+        if infer_like and single:
             # 单模板推理只需要「只含 1 个 ID」的那份标注，不再要求逐只 anchor
             need_labels = [l for l in need_labels if l != "anchor_points"]
             need_labels.append("shared_template_points")
+        elif infer_like and mode == "auto":
+            # 自动模式：每个视频用哪种标注由下面逐视频判断
+            need_labels = [l for l in need_labels if l not in ("anchor_points", "shared_template_points")]
         problems = []
         for v in self.videos:
             if only and v.name not in only:
@@ -310,9 +318,17 @@ class ProjectConfig:
                 problems.append(f"[{v.name}] frames directory not found: {v.frames}")
             for label in need_labels:
                 pp = getattr(v, label)
-                if label == "shared_template_points" and shared_tmpl and pp is None:
+                if label == "shared_template_points" and single and pp is None:
                     problems.append(f"[{v.name}] shared-template inference is enabled but no shared-template annotation found")
                 elif pp is not None and not pp.exists():
+                    problems.append(f"[{v.name}] {label} not found: {pp}")
+            if infer_like and mode == "auto":
+                shared = v.shared_template_points
+                label = "shared_template_points" if (shared is not None and shared.is_file()) else "anchor_points"
+                pp = shared if label == "shared_template_points" else v.anchor_points
+                if pp is None:
+                    problems.append(f"[{v.name}] no annotation for inference (need anchor_points or shared_template_points)")
+                elif not pp.exists():
                     problems.append(f"[{v.name}] {label} not found: {pp}")
         if stages & _STAGE_NEEDS_SAM3:
             ck = self.resolve(self.raw["segmentation"]["sam3_ckpt"])

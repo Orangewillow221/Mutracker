@@ -920,9 +920,34 @@ def main() -> None:
     # （单模板模式下所有实例共享同一个模板点集作为初值）
     prev_kpts_832: Dict[int, np.ndarray] = {}
     if use_constraint:
-        _init = resize_points(kpts_by_id[anchor_ids[0]], original_size, target_size).astype(np.float32)
-        for obj_id in ids:
-            prev_kpts_832[obj_id] = _init.copy()
+        # 链式约束的初值必须是「该实例自己在锚点帧的位置」。此前被统一成
+        # kpts_by_id[anchor_ids[0]]，导致逐 ID 模式下所有 ID、单模板模式下所有
+        # 实例都从同一个动物的坐标出发搜索，点会被拉错位（看上去是散的）。
+        if shared_template:
+            t_pts = resize_points(kpts_by_id[anchor_ids[0]], original_size, target_size).astype(np.float32)
+            m_t = cv2.resize((anchor_masks[anchor_ids[0]] > 0).astype(np.uint8), target_size,
+                             interpolation=cv2.INTER_NEAREST)
+            ys_t, xs_t = np.nonzero(m_t)
+            c_t = np.array([xs_t.mean(), ys_t.mean()], np.float32) if len(xs_t) else np.zeros(2, np.float32)
+            off = t_pts - c_t  # 模板关键点相对模板质心的偏移
+            for obj_id in ids:
+                init = t_pts.copy()
+                mp = masks_dir / f"frame_{anchor_mask_idx:06d}_id_{obj_id}.png"
+                if mp.is_file():
+                    m_i = cv2.resize((read_mask_bin(mp) > 0).astype(np.uint8), target_size,
+                                     interpolation=cv2.INTER_NEAREST)
+                    ys_i, xs_i = np.nonzero(m_i)
+                    if len(xs_i):
+                        init = np.array([xs_i.mean(), ys_i.mean()], np.float32) + off
+                init[:, 0] = np.clip(init[:, 0], 0, target_size[0] - 1)
+                init[:, 1] = np.clip(init[:, 1], 0, target_size[1] - 1)
+                prev_kpts_832[obj_id] = init.astype(np.float32)
+        else:
+            # 逐 ID：每个 ID 用自己的锚点当约束中心
+            for obj_id in ids:
+                prev_kpts_832[obj_id] = resize_points(
+                    kpts_by_id[obj_id], original_size, target_size
+                ).astype(np.float32)
 
     # 后台预取：读下一帧原图 + 该帧所有 ID 的 mask，与当前帧的匹配计算重叠。
     # mouse 2048×1536 实测读帧 27 ms + 5 个 mask 60 ms，可完全藏进 GPU 时间里。

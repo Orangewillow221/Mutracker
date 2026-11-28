@@ -6,9 +6,9 @@
   python run_pipeline.py --config X.yaml --stage segment --gpus 0
   python run_pipeline.py --config X.yaml --stage infer --gpus 0,1 --only test1,test2
 
-阶段: segment -> prepare -> train -> infer -> eval（cycle 为可选的推理后处理）
+阶段: segment -> prepare -> train -> infer -> eval
 每阶段产物在 outputs/<dataset.name>/ 下，已完成的分割/推理目录自动跳过。
-cycle 需要额外一次反向匹配（耗时≈一次推理），所以不并入 all，需显式 --stage cycle。
+infer 结束后会自动执行一次遮挡检测（cycle）并生成 *_cycle.txt sidecar。
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from tap.util import log, parse_only  # noqa: E402
 from tap.stages import eval as st_eval, infer as st_infer, prepare as st_prepare
 from tap.stages import correct as st_correct, cycle as st_cycle, segment as st_segment, train as st_train
 
-# all 阶段按这个顺序跑；cycle 不在其中
+# all 阶段按这个顺序跑；cycle 已并入 infer（推理后自动遮挡检测）
 STAGES = ["segment", "prepare", "train", "infer", "eval"]
 OPTIONAL_STAGES = ["correct", "cycle"]
 
@@ -37,9 +37,14 @@ def main() -> int:
     ap.add_argument("--gpus", default="0", help="comma-separated, e.g. 0 or 0,1,2,3,4")
     ap.add_argument("--only", default=None,
                     help="process only the given videos (comma-separated names); train/prepare still run on all videos by role")
+    ap.add_argument("--shared-template", dest="shared_template", default="auto",
+                    choices=["auto", "on", "off"],
+                    help="inference mode: auto = per-video by annotation, on = single-template, off = multi-template")
     args = ap.parse_args()
 
     cfg = ProjectConfig.load(args.config)
+    # 推理模式：GUI 会按标注方式显式传 on/off；未指定时按每个视频的标注自动判断
+    cfg.raw.setdefault("inference", {})["shared_template_mode"] = args.shared_template
     problems = cfg.validate_inputs(None if args.stage == "all" else [args.stage],
                                    only=parse_only(args.only))
     if problems:
@@ -63,6 +68,8 @@ def main() -> int:
             st_train.run(cfg, gpus=args.gpus)
         elif stage == "infer":
             st_infer.run(cfg, gpus=args.gpus, only=args.only)
+            # 推理完成后自动做遮挡检测（反向匹配），产物为 *_cycle.txt sidecar
+            st_cycle.run(cfg, gpus=args.gpus, only=args.only)
         elif stage == "eval":
             st_eval.run(cfg, only=args.only)
         elif stage == "correct":

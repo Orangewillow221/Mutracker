@@ -317,7 +317,7 @@ def stage_status(project: str, videos: Optional[str] = None):
     seg_done = bool(eval_videos) and all(seg_counts.get(v.get("name", "?"), {}).get("masks", 0) > 0
                                          for v in eval_videos)
     stages.append({
-        "key": "segment", "label": "Segment (SAM3)",
+        "key": "segment", "label": "Segment",
         "ready": not blockers and bool(eval_videos),
         "done": seg_done,
         "blockers": blockers,
@@ -355,7 +355,7 @@ def stage_status(project: str, videos: Optional[str] = None):
     if not Path(py_pipeline).is_file():
         blockers.append(f"Pipeline interpreter not found: {py_pipeline}")
     stages.append({
-        "key": "train", "label": "Train (EloFTR)",
+        "key": "train", "label": "Train",
         "ready": not blockers,
         "done": bool(ckpts),
         "blockers": blockers,
@@ -365,7 +365,19 @@ def stage_status(project: str, videos: Optional[str] = None):
     })
 
     # ── 4. infer ──
-    shared_template = _as_bool(ref.raw.get("inference", {}).get("shared_template"))
+    ic = ref.raw.get("inference", {}) or {}
+    legacy_shared = _as_bool(ic.get("shared_template"))
+    mode = str(ic.get("shared_template_mode") or "").strip().lower()
+
+    def _pts_key(v: dict) -> str:
+        """推理用哪份标注：on/off 强制；auto 时该视频有单模板标注文件就用单模板。"""
+        if mode == "on" or (not mode and legacy_shared):
+            return "shared_template_points"
+        if mode == "off":
+            return "anchor_points"
+        p = v.get("shared_template_points")
+        return "shared_template_points" if (p and ref.resolve(str(p)).is_file()) else "anchor_points"
+
     blockers = [] if ckpts else ["train stage is not complete yet (no checkpoint)"]
     inf_counts = {}
     for v in videos:
@@ -374,16 +386,16 @@ def stage_status(project: str, videos: Optional[str] = None):
                              if (match_dir / vname).is_dir() else 0)
     for v in eval_videos:
         vname = v.get("name", "?")
-        # 单模板模式下推理只认 shared_template_points，不再要求逐只 anchor_points
-        pts_key = "shared_template_points" if shared_template else "anchor_points"
+        pts_key = _pts_key(v)
         ap = v.get(pts_key)
         if not ap:
             blockers.append(f"{vname}: {pts_key} not configured"
-                            + (" (single-template mode needs only one annotated animal)" if shared_template else ""))
+                            + (" (single-template mode needs only one annotated animal)" if pts_key == "shared_template_points" else ""))
         elif not ref.resolve(str(ap)).is_file():
             blockers.append(f"{vname}: missing {pts_key} annotation (save it on the Annotate page)")
         if _count(out_root / "segmentation" / vname / "masks", "frame_*_id_*.png") == 0:
             blockers.append(f"{vname}: missing segmentation masks")
+    single_note = any(_pts_key(v) == "shared_template_points" for v in eval_videos)
     stages.append({
         "key": "infer", "label": "Infer (keypoint propagation)",
         "ready": not blockers,
@@ -391,9 +403,10 @@ def stage_status(project: str, videos: Optional[str] = None):
                                           for v in eval_videos),
         "blockers": blockers,
         "detail": {"pred_files": inf_counts, "match_dir": str(match_dir),
-                   "shared_template": shared_template},
+                   "shared_template": single_note,
+                   "shared_template_mode": mode or ("on" if legacy_shared else "off")},
         "hint": ("Single-template mode: use one animal's anchors and match them against every instance in each frame"
-                 if shared_template else
+                 if single_note else
                  "Propagate chained from the anchor frame across the whole video; videos that already have predictions are skipped automatically"),
     })
 
@@ -418,8 +431,7 @@ def stage_status(project: str, videos: Optional[str] = None):
                                    for v in eval_videos),
         "blockers": [] if infer_done else ["infer stage is not complete yet"],
         "detail": cyc_counts,
-        "hint": "Match back to the anchor; points with a large back-projection distance are marked occluded and drawn hollow in visualizations. "
-                "Takes about as long as one inference pass and is not part of Run all; start it separately when needed",
+        "hint": "Occlusion check runs automatically after inference (infer job includes it); points with a large back-projection distance are marked occluded and drawn hollow in visualizations",
     })
 
     # ── 运行中的任务 ──
@@ -643,6 +655,7 @@ def discover_instances(project: str, body: Dict[str, Any]):
     用一只动物的样例框作为 visual prompt：优先取已有分割 mask 的外接框；
     没有 mask 时先由标注点分割出样例动物，再取它的外接框。
     让 SAM3 一次前向给出这一帧上所有同类个体的掩码、分数和代表点。
+    动物数量由检出结果的众数决定，并把 dataset.ids 同步成 1..N。
     只是候选，不写任何标注文件；前端确认后才由常规保存流程写入 prompt_points。
 
     body:
@@ -707,6 +720,84 @@ def discover_preview(project: str, video: str, frame: int):
         raise HTTPException(400, "Invalid video name")
     ref = load_project(project)
     p = ref.out / "discover" / f"{video}_f{frame:06d}.png"
+    if not p.is_file():
+        raise HTTPException(404, "Preview image not found")
+    return FileResponse(str(p), media_type="image/png")
+
+
+@router.post("/{project}/auto_seed")
+def auto_seed(project: str, body: Dict[str, Any]):
+    """一键自动分割：文字提示自动挑词 + 挑帧 + 生成种子点，直接写入 prompt_points。
+
+    body（全部可选）：
+      video: str        — 视频名
+      n_ids: int        — 动物数；默认 0（由检出结果的众数自动决定，不预设）
+      prompt: str       — 固定提示词；默认 "auto"（自动挑选）
+      min_score: float  — 实例分数下限，默认 0.4
+      max_frames: int   — 最多扫描多少帧，默认 25
+      gpu_id: str       — 默认 "0"
+    """
+    from .annotate import save_annotation
+
+    ref = load_project(project)
+    vname = body.get("video")
+    if not vname:
+        raise HTTPException(400, "video is required")
+    ds = ref.raw.get("dataset") or {}
+    videos = ds.get("videos") or (ds.get("train_videos") or []) + (ds.get("test_videos") or [])
+    video_cfg = next((v for v in videos if v.get("name") == vname), None)
+    if video_cfg is None:
+        raise HTTPException(404, f"Video not found: {vname}")
+    frames_dir = ref.resolve(str(video_cfg.get("frames", "")))
+    if not frames_dir.is_dir():
+        raise HTTPException(404, f"Frames directory not found: {frames_dir}")
+
+    n_ids = int(body.get("n_ids") or 0)   # 0 = 由检出结果决定，不读项目 dataset.ids
+    overlay = ref.out / "discover" / f"{vname}_auto_seed.png"
+    payload = {
+        "action": "auto_seed",
+        "frames_dir": str(frames_dir),
+        "n_ids": n_ids,
+        "prompt": (body.get("prompt") or "auto"),
+        "min_score": float(body.get("min_score") or 0.4),
+        "max_frames": int(body.get("max_frames") or 25),
+        "overlay_out": str(overlay),
+    }
+    gpu = str(body.get("gpu_id") or "0")
+    try:
+        res = get_worker(pipeline_python(), gpu).request(payload, timeout=900)
+    except TimeoutError as e:
+        raise HTTPException(504, str(e))
+    except Exception as e:
+        raise HTTPException(500, f"Auto-seed failed: {type(e).__name__}: {e}")
+    if not res.get("ok"):
+        raise HTTPException(500, f"Auto-seed failed: {res.get('error')}")
+
+    ann = {"ann_frame_idx": int(res["ann_frame_idx"]), "id_points": res["id_points"]}
+    save_annotation(project, "video", vname, "prompt_points", ann)
+
+    # 动物数由检出决定：把 dataset.ids 同步成 1..N，避免配置与实际种子点不一致
+    import yaml
+    new_ids = list(range(1, int(res["n_ids"]) + 1))
+    try:
+        cfg = yaml.safe_load(ref.cfg_path.read_text()) or {}
+        cfg.setdefault("dataset", {})["ids"] = new_ids
+        ref.cfg_path.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False))
+        res["synced_ids"] = new_ids
+    except Exception as e:
+        extra = f"（但同步 dataset.ids 失败：{e}）"
+        res["warning"] = (res.get("warning") or "") + extra
+
+    res["preview_url"] = f"/api/pipeline/{project}/auto_seed_preview/{vname}"
+    return res
+
+
+@router.get("/{project}/auto_seed_preview/{video}")
+def auto_seed_preview(project: str, video: str):
+    if Path(video).name != video:
+        raise HTTPException(400, "Invalid video name")
+    ref = load_project(project)
+    p = ref.out / "discover" / f"{video}_auto_seed.png"
     if not p.is_file():
         raise HTTPException(404, "Preview image not found")
     return FileResponse(str(p), media_type="image/png")

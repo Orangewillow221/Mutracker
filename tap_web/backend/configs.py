@@ -110,13 +110,13 @@ def write_default_project_yaml(paths: ProjectPaths, name: str, ids: List[int],
             "num_keypoints": 12,
         },
         "training": {
-            "epochs": 400,
+            "epochs": 600,
             "batch_size": 4,     # per-GPU；单卡 48GB 可跑 bs4（峰值约 42GB）
-            "model_config": "eloftr_full",   # eloftr_full=原版 | eloftr_full_sparse=加速版
+            "model_config": "eloftr_full_sparse",   # 加速版（稀疏 query，结果等价但更快）；原版为 eloftr_full
             "backbone": "repvgg",            # repvgg（默认）| hrnet
         },
         "inference": {
-            "search_radius_px": 16,
+            "search_radius_px": 0,   # 距离限制默认关闭；auto=自动（相邻帧位移 p99.9×2），数值=固定像素
             "ckpt": "best",
         },
         "evaluation": {

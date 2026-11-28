@@ -14,9 +14,9 @@ import sys
 from pathlib import Path
 
 from ..config import ProjectConfig
-from ..formats import load_point_json, points_to_anchor_spec
+from ..formats import frame_size, points_to_anchor_spec, validate_point_json
 from ..util import log, run_cmd, parse_only
-from .infer import _as_bool, _model_cfg
+from .infer import _use_shared_template, _model_cfg, _n_frames
 from .prepare import masks_for
 from .train import resolve_ckpt
 
@@ -68,11 +68,12 @@ def run(cfg: ProjectConfig, gpus: str = "0", only: str | None = None) -> None:
     thr = _cycle_thr(cfg)
     log("cycle", f"ckpt = {ckpt.name}; occlusion threshold cycle_thr = {thr:g} (832 px space)")
     only_names = parse_only(only)
-    shared_tmpl = _as_bool(ic.get("shared_template", False))
 
     for i, v in enumerate(cfg.videos):
         if only_names and v.name not in only_names:
             continue
+        # 与 infer 保持一致：显式 on/off 或按该视频的标注自动判断
+        shared_tmpl = _use_shared_template(ic, v)
         pred_dir = out_root / v.name
         if not pred_dir.is_dir() or not any(pred_dir.glob("id_*/frameB_*_pred.txt")):
             log("cycle", f"[{v.name}] no predictions found, skipping (run infer first)")
@@ -82,9 +83,13 @@ def run(cfg: ProjectConfig, gpus: str = "0", only: str | None = None) -> None:
             if not v.shared_template_points:
                 log("cycle", f"[{v.name}] shared-template mode but shared_template_points is not configured, skipping")
                 continue
-            anchor_frame, anchor_pts = load_point_json(v.shared_template_points)
+            anchor_frame, anchor_pts = validate_point_json(
+                v.shared_template_points, kind="anchor", n_frames=_n_frames(v.frames),
+                img_wh=frame_size(v.frames))
         else:
-            anchor_frame, anchor_pts = load_point_json(v.anchor_points)
+            anchor_frame, anchor_pts = validate_point_json(
+                v.anchor_points, kind="anchor", n_frames=_n_frames(v.frames),
+                img_wh=frame_size(v.frames))
         model_cfg_path = REPO / "configs" / "loftr" / f"{_model_cfg(cfg)}.py"
         if not model_cfg_path.is_file():
             raise FileNotFoundError(f"model config not found: {model_cfg_path}")

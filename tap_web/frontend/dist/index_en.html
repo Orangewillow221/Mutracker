@@ -59,38 +59,194 @@
 
   <!-- 主区 -->
   <main class="flex-1 flex flex-col overflow-hidden" v-if="curProject">
-    <!-- 顶部页签 -->
+    <!-- Top tabs + global actions -->
     <div class="bg-slate-900 border-b border-slate-700 px-3 flex items-center gap-1 shrink-0">
       <button v-for="t in tabs" :key="t.key" @click="switchTab(t.key)"
               :class="['px-4 py-2 text-sm font-medium border-b-2',
                        tab===t.key ? 'border-sky-500 text-sky-400' : 'border-transparent text-slate-400 hover:text-slate-200']">
         {{ t.label }}
       </button>
-      <span class="ml-auto text-xs text-slate-500 font-mono">{{ curProject }}</span>
+      <div class="ml-auto flex items-center gap-2">
+        <button @click="runAll" :disabled="!!activeJob"
+                class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-30 disabled:cursor-not-allowed rounded px-3 py-1 text-xs font-medium"
+                title="Run segment → prepare → train → infer (incl. occlusion check) in order">
+          ▶ Run all
+        </button>
+        <button @click="showLog = !showLog"
+                :class="['rounded px-2 py-1 text-xs border',
+                         showLog ? 'bg-slate-700 border-slate-500 text-slate-200' : 'bg-slate-800 border-slate-600 text-slate-400']"
+                title="Show / hide job log">Log</button>
+        <button @click="switchTab('settings')"
+                :class="['rounded px-2 py-1 text-sm border',
+                         tab==='settings' ? 'bg-sky-600 border-sky-500 text-white' : 'bg-slate-800 border-slate-600 text-slate-300 hover:bg-slate-700']"
+                title="Settings">⚙</button>
+        <span class="text-xs text-slate-500 font-mono">{{ curProject }}</span>
+      </div>
     </div>
 
-    <!-- ===== 标注 ===== -->
-    <div v-show="tab==='annotate'" class="flex-1 flex flex-col overflow-hidden">
+    <!-- Global run options (shared by the three pages) -->
+    <div class="bg-slate-800 border-b border-slate-700 px-3 py-1.5 flex items-center gap-3 flex-wrap text-sm shrink-0">
+      <button @click="refreshStatus" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1 text-xs">↻ Refresh</button>
+      <gpu-select v-model="gpuInput" :gpus="gpuList" :loading="gpuLoading" :error="gpuError"
+                  label="GPU"></gpu-select>
+      <details class="relative">
+        <summary class="cursor-pointer select-none bg-slate-900 rounded px-2 py-1 text-slate-300 text-xs flex items-center gap-1">
+          Video scope: <span class="text-sky-400">{{ runVideoSummary }}</span>
+        </summary>
+        <div class="absolute z-40 mt-1 w-72 bg-slate-900 border border-slate-600 rounded p-2 shadow-xl">
+          <div class="flex items-center gap-2 mb-1">
+            <button @click="selectAllRunVideos" class="text-[11px] px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600">All</button>
+            <button @click="runVideos = []" class="text-[11px] px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600">Clear (= all)</button>
+          </div>
+          <label v-for="v in allVideoNames" :key="v" class="flex items-center gap-2 py-0.5 text-xs cursor-pointer">
+            <input type="checkbox" :checked="runVideos.includes(v)" @change="toggleRunVideo(v)" class="accent-sky-500">
+            <span class="font-mono">{{ v }}</span>
+            <span class="ml-auto text-[10px]"
+                  :class="trainVideoNames.includes(v) ? 'text-emerald-400' : 'text-amber-400'">
+              {{ trainVideoNames.includes(v) ? 'train + infer' : 'infer only' }}
+            </span>
+          </label>
+          <div class="text-[10px] text-slate-500 pt-1 mt-1 border-t border-slate-700 leading-relaxed">
+            Applies to segment / infer / correct; prepare and train always follow the
+            train / test roles in the project config.
+          </div>
+        </div>
+      </details>
+      <span class="text-xs text-slate-500 ml-auto font-mono truncate" :title="status.repo_root">repo: {{ shortPath(status.repo_root) }} · py: {{ status.python }}</span>
+    </div>
+
+    <!-- Global progress bar while a job is running -->
+    <div v-if="activeJob && activeJob.status==='running'"
+         class="bg-slate-800 border-b border-sky-800 px-4 py-2 shrink-0">
+      <div class="flex items-center gap-2 text-xs mb-1.5 flex-wrap">
+        <span class="font-semibold text-sky-300">{{ stageLabel(activeJob.stage) }}</span>
+        <span v-if="activeJob.progress && activeJob.progress.stage_index"
+              class="badge bg-slate-700 text-slate-300">
+          Stage {{ activeJob.progress.stage_index }}/{{ activeJob.progress.n_stages }}
+          · {{ stageLabel(activeJob.progress.stage) }}
+        </span>
+        <span class="ml-auto font-mono text-sky-300">{{ pctText(activeJob.progress) }}</span>
+      </div>
+      <div class="h-2 bg-slate-900 rounded overflow-hidden">
+        <div class="h-full transition-all duration-500 rounded" :class="barClass(activeJob.progress)"
+             :style="{width: barWidth(activeJob.progress)}"></div>
+      </div>
+      <div class="mt-1 text-[11px] text-slate-400 flex gap-3 flex-wrap">
+        <span>{{ progressLabel(activeJob.progress) }}</span>
+        <span class="ml-auto font-mono">Elapsed {{ elapsed(activeJob) }}</span>
+      </div>
+    </div>
+
+    <!-- Page host: page content on the left + global job log on the right -->
+    <div class="flex-1 flex overflow-hidden min-h-0">
+    <div class="flex-1 flex flex-col overflow-hidden min-w-0">
+
+    <!-- ===== Page 1: Load video ===== -->
+    <div v-show="tab==='load'" class="flex-1 overflow-y-auto bg-slate-900">
+      <div class="p-4 space-y-4 max-w-5xl">
+        <div class="text-xs text-slate-400">
+          Auto-extract frames from a video file, or use an existing image folder directly. After importing, pick the video on the "Segmentation & data prep" page to start annotating.
+        </div>
+
+        <section class="bg-slate-800 border border-slate-700 rounded p-3">
+          <div v-for="grp in videoGroups" :key="grp.role" class="mb-4 last:mb-0">
+            <h3 class="text-sm font-semibold mb-2">Data: {{ grp.label }}</h3>
+            <div v-if="!grp.videos.length" class="text-xs text-slate-500">No videos</div>
+            <table v-else class="w-full text-xs">
+              <thead class="text-slate-400 border-b border-slate-700">
+                <tr>
+                  <th class="text-left px-2 py-1 font-medium">Name</th>
+                  <th class="text-left px-2 py-1 font-medium">Frame directory</th>
+                  <th class="text-left px-2 py-1 font-medium">prompt</th>
+                  <th class="text-left px-2 py-1 font-medium">anchor</th>
+                  <th class="text-left px-2 py-1 font-medium">GT</th>
+                  <th class="text-right px-2 py-1 font-medium">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="v in grp.videos" :key="v.name" class="border-b border-slate-800">
+                  <td class="px-2 py-1 font-medium">{{ v.name }}</td>
+                  <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ v.frames }}</td>
+                  <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ short(v.prompt_points) }}</td>
+                  <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ short(v.anchor_points) }}</td>
+                  <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ short(v.gt) }}</td>
+                  <td class="px-2 py-1 text-right">
+                    <button @click="removeVideo(grp.role, v.name)" class="text-red-400 hover:text-red-300">Delete</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="bg-slate-800 border border-slate-700 rounded p-3">
+          <h3 class="text-sm font-semibold mb-2">Import from video</h3>
+          <div class="flex items-end gap-2 flex-wrap text-sm">
+            <label class="text-slate-400 text-xs">Role
+              <select v-model="newVidFile.role" class="block bg-slate-900 rounded px-2 py-1 mt-1">
+                <option value="train">train</option>
+                <option value="test">test</option>
+              </select>
+            </label>
+            <label class="text-slate-400 text-xs flex-1 min-w-64">Video file (absolute path)
+              <input v-model="newVidFile.path" class="block w-full bg-slate-900 rounded px-2 py-1 mt-1 font-mono" placeholder="/path/to/video.mp4">
+            </label>
+            <label class="text-slate-400 text-xs">Short name
+              <input v-model="newVidFile.name" class="block bg-slate-900 rounded px-2 py-1 mt-1" placeholder="optional">
+            </label>
+            <label class="text-slate-400 text-xs">fps
+              <input v-model="newVidFile.fps" class="block w-16 bg-slate-900 rounded px-2 py-1 mt-1" placeholder="source">
+            </label>
+            <label class="text-slate-400 text-xs" title="Encode in parallel time slices — about 5x faster on long videos. Empty = auto">
+              Workers
+              <input v-model="newVidFile.workers" class="block w-16 bg-slate-900 rounded px-2 py-1 mt-1" placeholder="auto">
+            </label>
+            <button @click="importVidFile" :disabled="vidFileBusy"
+                    class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 disabled:opacity-40">
+              {{ vidFileBusy ? 'Extracting…' : 'Import & extract' }}
+            </button>
+          </div>
+          <div class="text-xs text-slate-500 mt-1">Long videos are split into parallel slices when extracting frames (adjust Workers; empty = auto). Frames land in the project's data/&lt;short name&gt;/frames/</div>
+          <div v-if="vidFileMsg" class="text-xs mt-2" :class="vidFileOk ? 'text-emerald-400' : 'text-red-400'">{{ vidFileMsg }}</div>
+        </section>
+
+        <section class="bg-slate-800 border border-slate-700 rounded p-3">
+          <h3 class="text-sm font-semibold mb-2">Import from an image folder</h3>
+          <div class="flex items-end gap-2 flex-wrap text-sm">
+            <label class="text-slate-400 text-xs">Role
+              <select v-model="newVideo.role" class="block bg-slate-900 rounded px-2 py-1 mt-1">
+                <option value="train">train</option>
+                <option value="test">test</option>
+              </select>
+            </label>
+            <label class="text-slate-400 text-xs flex-1 min-w-64">Image folder (absolute path)
+              <input v-model="newVideo.frames" class="block w-full bg-slate-900 rounded px-2 py-1 mt-1 font-mono" placeholder="/path/to/frames">
+            </label>
+            <label class="text-slate-400 text-xs">Short name
+              <input v-model="newVideo.name" class="block bg-slate-900 rounded px-2 py-1 mt-1" placeholder="optional">
+            </label>
+            <button @click="addVideo" class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1">Add</button>
+          </div>
+          <div v-if="newVideoError" class="text-xs text-red-400 mt-2">{{ newVideoError }}</div>
+        </section>
+      </div>
+    </div><!-- /Page 1: Load video -->
+
+    <!-- ===== Page 2: Segmentation & data prep ===== -->
+    <div v-show="tab==='segment'" class="flex-1 overflow-y-auto bg-slate-900">
+    <div class="p-4 space-y-4">
+
+    <!-- Annotation -->
+    <section class="bg-slate-800 border border-slate-700 rounded overflow-hidden">
     <div class="bg-slate-800 border-b border-slate-700 px-4 py-2 flex items-center gap-3 flex-wrap">
       <span class="text-xs text-slate-400">Video</span>
       <select v-model="curVideo" @change="onVideoChange()" class="bg-slate-700 rounded px-2 py-1 text-sm">
         <option v-for="v in videos" :key="v.name" :value="v.name">{{ v.name }}</option>
         <option value="">—</option>
       </select>
-      <span class="mx-2 text-slate-600">|</span>
-      <div class="flex rounded overflow-hidden border border-slate-600">
-        <button @click="switchKind('prompt_points')" :class="['px-3 py-1 text-sm', kind==='prompt_points'?'bg-sky-600':'bg-slate-700 hover:bg-slate-600']">Segment by prompts</button>
-        <button @click="switchKind('correct_points')" :class="['px-3 py-1 text-sm', kind==='correct_points'?'bg-violet-600':'bg-slate-700 hover:bg-slate-600']">Refine segmentation</button>
-        <button @click="switchKind('anchor_points')" :class="['px-3 py-1 text-sm', kind==='anchor_points'?'bg-sky-600':'bg-slate-700 hover:bg-slate-600']">Label all animals</button>
-        <button @click="switchKind('shared_template_points')" :class="['px-3 py-1 text-sm', kind==='shared_template_points'?'bg-amber-600':'bg-slate-700 hover:bg-slate-600']"
-                title="Label one animal only: animals with the same shape share this point set, and each instance is matched per frame at inference">
-          Label one animal
-        </button>
-        <button @click="switchKind('result_points')" :class="['px-3 py-1 text-sm', kind==='result_points'?'bg-rose-600':'bg-slate-700 hover:bg-slate-600']"
-                title="After inference: click a point, then click the correct position to move it there (dragging also works)">
-          Refine predictions
-        </button>
-      </div>
+    </div>
+    <div class="bg-slate-800 border-b border-slate-700 px-4 py-2 flex items-center gap-3 flex-wrap">
+      <span class="text-sm font-semibold text-sky-300">① First segmentation</span>
       <button v-if="kind==='prompt_points' && videoSelected" @click="applyPromptToAnchor"
               class="ml-2 bg-indigo-600 hover:bg-indigo-500 rounded px-3 py-1 text-sm"
               title="Copy this video's Prompt points as Anchor points unchanged (for cases where both share one point set)">
@@ -102,11 +258,29 @@
               title="Use one labeled animal in this frame as the example and let SAM3 find every same-class individual here; suggestions only, accepted points are saved automatically">
         {{ discoverBusy ? 'Searching…' : 'Auto-discover' }}
       </button>
-      <span v-if="kind==='shared_template_points' && videoSelected"
-            class="ml-2 text-xs text-amber-300 bg-slate-900 rounded px-2 py-1"
-            title="Animals with the same shape share this single point set; at inference it is matched per instance each frame">
-        Label only 1 animal (the selected ID is the template); points on other IDs are ignored after saving
-      </span>
+      <button v-if="kind==='prompt_points' && videoSelected" @click="runAutoSeed"
+              :disabled="discoverBusy"
+              class="ml-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded px-3 py-1 text-sm"
+              title="Fully automatic: try a list of text prompts, pick a clean seed frame and generate seed points for every animal, then save them — no clicks needed">
+        {{ autoSeedBusy ? 'Auto-segmenting…' : 'Auto-segment' }}
+      </button>
+      <div class="ml-auto flex items-center gap-2">
+        <template v-if="segStage && segStage.active_job && (!activeJob || activeJob.stage === 'segment')">
+          <span class="text-xs text-sky-300">Segmenting…</span>
+          <button @click="cancelJob(segStage.active_job)"
+                  class="bg-red-700 hover:bg-red-600 rounded px-3 py-1 text-sm font-medium">■ Cancel</button>
+        </template>
+        <template v-else>
+          <button v-if="segStage && (segStage.done || stageHasAny(segStage))" @click="openSegPreview()"
+                  class="bg-violet-600 hover:bg-violet-500 rounded px-3 py-1 text-sm">🔍 Preview masks</button>
+          <button @click="runStage('segment')"
+                  :class="segStage && segStage.ready ? 'bg-sky-600 hover:bg-sky-500' : 'bg-amber-700 hover:bg-amber-600'"
+                  class="rounded px-3 py-1 text-sm font-medium"
+                  :title="segStage && segStage.ready ? 'Run segmentation on the current video scope' : 'Not ready; the job still runs and errors show in the log'">
+            ▶ Run segmentation
+          </button>
+        </template>
+      </div>
     </div>
 
     <!-- 自动发现：候选实例确认条（候选只画在画布上，采纳后才进当前帧标注） -->
@@ -126,53 +300,10 @@
       <button @click="clearDiscover" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1">Clear</button>
     </div>
 
-    <!-- 修正模式：正/负点 + 已修正帧管理 + 重跑分割 -->
-    <div v-if="videoSelected && kind==='correct_points'"
-         class="bg-slate-800 border-b border-slate-700 px-3 py-1.5 flex items-center gap-3 text-xs flex-wrap">
-      <span class="text-slate-400">Point type</span>
-      <div class="flex rounded overflow-hidden border border-slate-600">
-        <button @click="fixLabel = 1" :class="['px-2 py-0.5', fixLabel===1?'bg-emerald-600':'bg-slate-700 hover:bg-slate-600']">Positive (on target)</button>
-        <button @click="fixLabel = 0" :class="['px-2 py-0.5', fixLabel===0?'bg-red-600':'bg-slate-700 hover:bg-slate-600']">Negative (false positive)</button>
-      </div>
-      <span class="text-slate-500">Points added this frame: {{ corrCountThisFrame }} · applied on save</span>
-      <span class="text-slate-500 ml-2">Corrected frames:</span>
-      <span v-if="!corrFrames.length" class="text-slate-600">None</span>
-      <button v-for="f in corrFrames" :key="f" @click="goFrame(f)"
-              class="px-2 py-0.5 rounded bg-slate-700 hover:bg-slate-600 font-mono">
-        {{ f + 1 }}<span @click.stop="delCorrection(f)" class="text-red-400 ml-1" title="Remove this frame's correction">✕</span>
-      </button>
-      <button v-if="unsavedCorrCount" @click="saveAllCorrections(false)"
-              class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 font-medium"
-              title="Write every modified but unsaved frame to the correction file at once">
-        💾 Save all ({{ unsavedCorrCount }} unsaved)
-      </button>
-      <span v-else class="text-slate-600">✔ All corrections saved</span>
-      <button @click="runCorrect(curVideoName)"
-              class="ml-auto bg-violet-600 hover:bg-violet-500 rounded px-3 py-1 font-medium">
-        ⚡ Rerun segmentation with corrections
-      </button>
-    </div>
-
-    <!-- 结果修正：推理完成后逐帧改点 -->
-    <div v-if="videoSelected && kind==='result_points'"
-         class="bg-slate-800 border-b border-slate-700 px-3 py-1.5 flex items-center gap-3 text-xs flex-wrap">
-      <span :class="predLoaded ? 'text-rose-300' : 'text-slate-500'">{{ predStatus }}</span>
-      <span class="text-slate-500">Click a point, then click the correct spot to move it there · dragging also works · right-click cancels selection</span>
-      <button @click="savePoints" :disabled="!predLoaded"
-              class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 rounded px-3 py-1 font-medium">
-        💾 Save corrections
-      </button>
-      <button @click="restorePredFrame" :disabled="!predLoaded || !predEdited"
-              class="bg-slate-700 hover:bg-slate-600 disabled:opacity-40 rounded px-3 py-1"
-              title="Restore this frame's predictions from the backup written before the first manual edit">
-        ↺ Restore predictions
-      </button>
-    </div>
-
-    <div class="flex-1 flex overflow-hidden">
+    <div class="flex h-[70vh] min-h-[480px]">
       <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden">
         <div class="flex-1 flex items-center justify-center p-2 relative">
-          <div v-if="!videoSelected" class="text-slate-600 text-sm">Select a train or test video at the top</div>
+          <div v-if="!videoSelected" class="text-slate-600 text-sm">Choose a video above</div>
           <div v-else-if="!imgUrl" class="text-slate-500 text-sm">Waiting for video…</div>
           <div v-else class="flex flex-col items-center gap-2 fadein relative">
             <!-- 状态覆盖层：加载中 / 错误。注意 <img> 必须常驻 DOM，
@@ -196,9 +327,9 @@
                    @load="onImgLoad" @error="onImgError"
                    class="max-w-full max-h-full"
                    style="object-fit: contain;" />
-              <canvas ref="cv"
-                      @click="onCanvasClick"
-                      @mousedown="onCanvasDown"
+              <canvas ref="cvSeg"
+                      @click="onSegCanvasClick"
+                      @mousedown="ensureKind('prompt_points'); onCanvasDown($event)"
                       @mousemove="onCanvasMove"
                       @mouseup="onCanvasUp"
                       @mouseleave="onCanvasUp"
@@ -229,6 +360,11 @@
             <span v-else class="text-slate-500">Not saved</span>
           </span>
           <button @click="savePoints" class="ml-2 bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 text-sm font-medium">💾 Save</button>
+          <button v-if="multiAnnFrames.length" @click="clearOtherFrames"
+                  class="ml-2 bg-rose-700 hover:bg-rose-600 rounded px-3 py-1 text-sm font-medium"
+                  :title="`Remove points on frame ${multiAnnFrames.map(f => f + 1).join(', ')} so this annotation keeps a single seed frame`">
+            Clear other frames ({{ multiAnnFrames.length }})
+          </button>
           <!-- AI 推荐锚帧按钮 -->
           <div class="ml-2 relative" v-if="kind==='prompt_points' || kind==='anchor_points'">
             <button @click="toggleAnchorSuggest"
@@ -331,85 +467,208 @@
           <div>Ctrl+S  Save</div>
           <div>Ctrl+Z  Undo · Ctrl+Y  Redo</div>
           <div v-if="kind==='correct_points'" class="mt-2 text-violet-300">
-            Correct mode: pick Positive/Negative, click the target (green solid) or a false-positive area (red cross), save, then click "Rerun segmentation with corrections" at the top.
+            Correct mode: pick Positive/Negative, click the target (green solid) or a false-positive area (red cross), save, then click "Rerun segmentation with corrections" in the "Refine segmentation" section at the end of this page.
             The rerun corrects the original mask track; only the first corrected frame and later frames are affected.
           </div>
         </div>
       </aside>
     </div>
-    </div><!-- /标注 -->
+    </section><!-- /first segmentation -->
 
-    <!-- ===== 运行 ===== -->
-    <div v-show="tab==='run'" class="flex-1 flex overflow-hidden">
-      <div class="flex-1 overflow-y-auto p-4 space-y-3">
-        <div class="bg-slate-800 rounded p-3 flex items-center gap-4 flex-wrap text-sm">
-          <button @click="refreshStatus" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1">↻ Refresh status</button>
-          <button @click="runAll" :disabled="!!activeJob"
-                  class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-30 disabled:cursor-not-allowed rounded px-3 py-1 font-medium">
-            ▶ Run all (segment→infer)
-          </button>
-          <gpu-select v-model="gpuInput" :gpus="gpuList" :loading="gpuLoading" :error="gpuError"
-                      label="GPU"></gpu-select>
-          <label class="flex items-center gap-1 text-slate-300 text-sm"
-                 title="Label one animal per shape: at inference its points are matched against each instance in every frame. Turns on Shared template annotation">
-            <input type="checkbox" :checked="sharedTemplate"
-                   @change="setSharedTemplate($event.target.checked)" class="accent-amber-500">
-            Shared template
-          </label>
-          <details class="relative">
-            <summary class="cursor-pointer select-none bg-slate-900 rounded px-2 py-1 text-slate-300 flex items-center gap-1">
-              Video scope: <span class="text-sky-400">{{ runVideoSummary }}</span>
-            </summary>
-            <div class="absolute z-40 mt-1 w-72 bg-slate-900 border border-slate-600 rounded p-2 shadow-xl">
-              <div class="flex items-center gap-2 mb-1">
-                <button @click="selectAllRunVideos" class="text-[11px] px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600">Select all</button>
-                <button @click="runVideos = []" class="text-[11px] px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600">Clear (= all)</button>
+
+    <!-- Data prep stage (segmentation runs from the annotation toolbar) -->
+    <div class="space-y-2">
+        <div class="flex items-center gap-2 text-xs text-slate-400">
+          <span class="font-semibold text-slate-300">Data prep</span>
+          <span class="text-slate-500">Run segmentation from the toolbar above; run prepare here when it finishes</span>
+        </div>
+        <div v-if="!status.stages.length" class="text-slate-500 text-sm p-4 text-center">Loading…</div>
+
+        <div v-for="s in segStages" :key="s.key"
+             class="bg-slate-800 border border-slate-700 rounded p-3">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="font-semibold text-sm">{{ s.label }}</span>
+            <span v-if="s.done" class="badge bg-emerald-900/60 text-emerald-300">Done</span>
+            <span v-if="s.active_job" class="badge bg-sky-900/60 text-sky-300">Running</span>
+            <span v-if="!s.ready && !s.active_job" class="badge bg-amber-900/60 text-amber-300">Not ready</span>
+            <span v-if="s.ready && !s.done && !s.active_job" class="badge bg-slate-700 text-slate-300">Ready</span>
+            <div class="ml-auto flex gap-2 items-center">
+              <span v-if="s.key === 'segment'" class="text-[10px] text-slate-500">First GPU only</span>
+              <gpu-select v-model="stageGpus[s.key]" :gpus="gpuList" :loading="gpuLoading" :error="gpuError"
+                          label="GPU" compact></gpu-select>
+              <button v-if="s.done && s.key === 'segment'" @click="openSegPreview()"
+                      class="bg-violet-600 hover:bg-violet-500 rounded px-3 py-1 text-xs font-medium">
+                🔍 View segmentation
+              </button>
+              <select v-if="!s.active_job && s.key === 'segment'"
+                      v-model="clearVideo[s.key]"
+                      class="bg-slate-900 border border-slate-600 rounded px-1 py-1 text-[11px] text-slate-300"
+                      title="Clear scope: deletes artifacts of all videos by default; pick one video to delete only its artifacts">
+                <option value="">All videos</option>
+                <option v-for="v in allVideoNames" :key="v" :value="v">{{ v }}</option>
+              </select>
+              <button v-if="(s.done || stageHasAny(s)) && !s.active_job" @click="clearStage(s.key, clearVideo[s.key] || '')"
+                      class="bg-slate-700 hover:bg-red-600 rounded px-2 py-1 text-xs"
+                      title="Delete this stage's artifacts so it can run again">Clear</button>
+              <button v-if="!s.active_job" @click="runStage(s.key)"
+                      :class="s.ready ? 'bg-sky-600 hover:bg-sky-500' : 'bg-amber-700 hover:bg-amber-600'"
+                      class="rounded px-3 py-1 text-xs font-medium"
+                      :title="s.ready ? '' : 'Not ready; the job is still submitted and errors appear in the log'">
+                ▶ Run
+              </button>
+              <button v-else @click="cancelJob(s.active_job)"
+                      class="bg-red-700 hover:bg-red-600 rounded px-3 py-1 text-xs font-medium">■ Cancel</button>
+            </div>
+          </div>
+          <div class="mt-2 text-xs text-slate-400">{{ s.hint }}</div>
+          <div class="mt-1 text-xs font-mono text-slate-500 break-all">{{ detailText(s.detail) }}</div>
+          <div v-if="s.active_job && activeJob && activeJob.id === s.active_job" class="mt-2">
+            <div class="h-1.5 bg-slate-900 rounded overflow-hidden">
+              <div class="h-full transition-all duration-500" :class="barClass(activeJob.progress)"
+                   :style="{width: barWidth(activeJob.progress)}"></div>
+            </div>
+            <div class="mt-1 text-[11px] text-slate-400 flex gap-2">
+              <span>{{ progressLabel(activeJob.progress) }}</span>
+              <span class="ml-auto font-mono">{{ pctText(activeJob.progress) }}</span>
+            </div>
+          </div>
+          <ul v-if="s.blockers.length" class="mt-2 text-xs text-amber-400 space-y-0.5 list-disc list-inside">
+            <li v-for="(b, i) in s.blockers" :key="i">{{ b }}</li>
+          </ul>
+          <div v-if="s.blockers.some(b => b.includes('annotation'))" class="mt-2">
+            <button @click="switchTab(annoPageFor(s.key))"
+                    class="text-xs bg-amber-900/40 hover:bg-amber-800/50 text-amber-300 rounded px-2 py-0.5">
+              → Go to the annotation page
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <!-- ===== Refine segmentation (optional, final step of this page) ===== -->
+    <section class="bg-slate-800 border border-slate-700 rounded overflow-hidden">
+      <div class="bg-slate-800 border-b border-slate-700 px-4 py-2 flex items-center gap-3 flex-wrap">
+        <span class="text-sm font-semibold text-violet-300">Refine segmentation (optional, final step)</span>
+        <span class="text-xs text-slate-500">Run "① First segmentation" first, then add positive/negative points here and rerun</span>
+        <button v-if="videoSelected" @click="openSegPreview()"
+                class="ml-2 bg-slate-700 hover:bg-slate-600 rounded px-3 py-1 text-sm">🔍 View segmentation</button>
+        <span class="mx-1 text-slate-600">|</span>
+        <span class="text-xs text-slate-400">Point type</span>
+        <div class="flex rounded overflow-hidden border border-slate-600">
+          <button @click="ensureKind('correct_points'); fixLabel = 1" :class="['px-2 py-0.5 text-xs', fixLabel===1?'bg-emerald-600':'bg-slate-700 hover:bg-slate-600']">Positive (on target)</button>
+          <button @click="ensureKind('correct_points'); fixLabel = 0" :class="['px-2 py-0.5 text-xs', fixLabel===0?'bg-red-600':'bg-slate-700 hover:bg-slate-600']">Negative (false positive)</button>
+        </div>
+        <span class="text-xs text-slate-500">Points this frame: {{ corrCountFix }} · applied on save</span>
+        <div class="ml-auto flex items-center gap-2">
+          <button v-if="unsavedCorrCount" @click="saveAllCorrections(false)"
+                  class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 text-sm font-medium">💾 Save all ({{ unsavedCorrCount }} frames)</button>
+          <span v-else class="text-xs text-slate-600">✔ All corrections saved</span>
+          <button @click="runCorrect(curVideoName)" :disabled="!videoSelected || !corrFrames.length"
+                  class="bg-violet-600 hover:bg-violet-500 disabled:opacity-40 rounded px-3 py-1 text-sm font-medium">⚡ Rerun segmentation with corrections</button>
+        </div>
+      </div>
+
+      <div v-if="videoSelected" class="bg-slate-800 border-b border-slate-700 px-3 py-1.5 flex items-center gap-2 text-xs flex-wrap">
+        <span class="text-slate-400">Corrected frames:</span>
+        <span v-if="!corrFrames.length" class="text-slate-600">None</span>
+        <button v-for="f in corrFrames" :key="f" @click="goFrame(f)"
+                class="px-2 py-0.5 rounded bg-slate-700 hover:bg-slate-600 font-mono">
+          {{ f + 1 }}<span @click.stop="delCorrection(f)" class="text-red-400 ml-1" title="Remove this frame's correction">✕</span>
+        </button>
+        <span class="text-slate-500 ml-2">The rerun replays the original mask up to the first corrected frame, then propagates both ways</span>
+      </div>
+
+      <div v-if="videoSelected" class="flex h-[60vh] min-h-[420px]">
+        <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden">
+          <div class="flex-1 flex items-center justify-center p-2 relative">
+            <div v-if="!imgUrl" class="text-slate-500 text-sm">Waiting for video…</div>
+            <div v-else class="flex flex-col items-center gap-2 fadein">
+              <div class="text-xs text-slate-400">
+                <span>{{ curRoleLabel }}</span>
+                <span class="ml-2">{{ curVideoName }}</span>
+                <span class="ml-2 text-slate-500">·</span>
+                <span class="ml-2">Frame {{ frameIdx + 1 }} / {{ frameList.length }}</span>
+                <span class="ml-2 text-slate-500">·</span>
+                <span class="ml-2 font-mono text-slate-300">{{ frameList[frameIdx] }}</span>
               </div>
-              <label v-for="v in allVideoNames" :key="v" class="flex items-center gap-2 py-0.5 text-xs cursor-pointer">
-                <input type="checkbox" :checked="runVideos.includes(v)" @change="toggleRunVideo(v)" class="accent-sky-500">
-                <span class="font-mono">{{ v }}</span>
-                <span class="ml-auto text-[10px]"
-                      :class="trainVideoNames.includes(v) ? 'text-emerald-400' : 'text-amber-400'">
-                  {{ trainVideoNames.includes(v) ? 'Train + infer' : 'Infer only' }}
-                </span>
-              </label>
-              <div class="text-[10px] text-slate-500 pt-1 mt-1 border-t border-slate-700 leading-relaxed">
-                Applies to Segment / Inference / Occlusion check / Correct only; Prepare and Train always follow each video's
-                train / test role in the project config.
+              <div class="relative" :style="{ width: displayW+'px', height: displayH+'px', maxWidth:'100%', maxHeight:'calc(100% - 40px)' }">
+                <img :src="imgUrl" class="max-w-full max-h-full" style="object-fit: contain;" />
+                <canvas ref="cvFix"
+                        @click="onFixCanvasClick"
+                        @mousedown="onFixCanvasDown"
+                        @mousemove="onCanvasMove"
+                        @mouseup="onCanvasUp"
+                        @mouseleave="onCanvasUp"
+                        @contextmenu.prevent="onCanvasRightClick"
+                        class="anno-canvas absolute top-0 left-0 pointer-events-auto"
+                        :width="canvasW" :height="canvasH"
+                        :style="{ width: displayW+'px', height: displayH+'px', cursor: selectMode ? 'default' : 'crosshair' }"></canvas>
               </div>
             </div>
-          </details>
-          <span class="text-xs text-slate-500 ml-auto font-mono" :title="status.repo_root">repo: {{ shortPath(status.repo_root) }}</span>
-        </div>
-        <div class="text-[11px] font-mono text-slate-500 px-1 -mt-1">
-          <div>py: {{ status.python }}</div>
-        </div>
-
-        <!-- 进度条：有任务在跑时常驻显示，占满宽度更醒目 -->
-        <div v-if="activeJob && activeJob.status==='running'"
-             class="bg-slate-800 border border-sky-800 rounded p-3">
-          <div class="flex items-center gap-2 text-xs mb-1.5 flex-wrap">
-            <span class="font-semibold text-sky-300">{{ stageLabel(activeJob.stage) }}</span>
-            <span v-if="activeJob.progress && activeJob.progress.stage_index"
-                  class="badge bg-slate-700 text-slate-300">
-              Stage {{ activeJob.progress.stage_index }}/{{ activeJob.progress.n_stages }}
-              · {{ stageLabel(activeJob.progress.stage) }}
+          </div>
+          <div class="bg-slate-800 border-t border-slate-700 p-3 flex items-center gap-2 frame-nav flex-wrap">
+            <button @click="goFrame(0)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«</button>
+            <button @click="goFrame(frameIdx-10)" :disabled="frameIdx<10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«10</button>
+            <button @click="goFrame(frameIdx-1)" :disabled="frameIdx<=0" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">←</button>
+            <input type="range" min="0" :max="Math.max(0,frameList.length-1)" v-model.number="frameIdx"
+                   class="flex-1 accent-violet-500">
+            <button @click="goFrame(frameIdx+1)" :disabled="frameIdx>=frameList.length-1" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">→</button>
+            <button @click="goFrame(frameIdx+10)" :disabled="frameIdx>=frameList.length-10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">10»</button>
+            <button @click="goFrame(frameList.length-1)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">»</button>
+            <span class="text-xs text-slate-400 ml-2">Corrected:
+              <span :class="corrFrames.length ? 'text-violet-300' : 'text-slate-500'">{{ corrFrames.length }} frames</span>
             </span>
-            <span class="ml-auto font-mono text-sky-300">{{ pctText(activeJob.progress) }}</span>
-          </div>
-          <div class="h-2.5 bg-slate-900 rounded overflow-hidden">
-            <div class="h-full transition-all duration-500 rounded" :class="barClass(activeJob.progress)"
-                 :style="{width: barWidth(activeJob.progress)}"></div>
-          </div>
-          <div class="mt-1.5 text-[11px] text-slate-400 flex gap-3 flex-wrap">
-            <span>{{ progressLabel(activeJob.progress) }}</span>
-            <span class="ml-auto font-mono">Elapsed {{ elapsed(activeJob) }}</span>
+            <button v-if="unsavedCorrCount" @click="saveAllCorrections(false)"
+                    class="ml-2 bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 text-sm font-medium">💾 Save all</button>
+            <span v-else class="ml-2 text-xs text-slate-600">✔ Saved</span>
           </div>
         </div>
+        <aside class="w-60 bg-slate-800 border-l border-slate-700 flex flex-col shrink-0">
+          <div class="p-3 border-b border-slate-700">
+            <div class="text-xs text-slate-400 mb-2">Select an ID (click the canvas to add correction points for it)</div>
+            <div class="grid grid-cols-4 gap-2" v-if="ids.length">
+              <button v-for="id in ids" :key="id"
+                      @click="curId=id; redraw()"
+                      :class="['rounded py-1 text-sm font-medium border-2', curId===id?'selected-id':'opacity-80 hover:opacity-100']"
+                      :style="{backgroundColor: idColor(id)}">{{ id }}</button>
+            </div>
+            <div v-else class="text-xs text-slate-500">No IDs yet</div>
+            <label class="flex items-center gap-1 text-[11px] text-slate-300 mt-2 cursor-pointer select-none">
+              <input type="checkbox" v-model="selectMode" class="accent-violet-500">
+              <span>Select mode (pick, never add)</span>
+            </label>
+          </div>
+          <div class="p-3 text-xs overflow-y-auto">
+            <div class="text-slate-400 mb-2">Current correction points</div>
+            <div v-if="curId && (bagForKind('correct_points')[curId]||[]).length">
+              <div v-for="(pt, i) in bagForKind('correct_points')[curId]" :key="i"
+                   @click="ensureKind('correct_points'); selectPoint(curId, i)"
+                   :class="['flex items-center gap-1 rounded px-1.5 py-0.5 mb-0.5 font-mono text-[11px] cursor-pointer',
+                            isSelPt(curId, i) ? 'bg-sky-700' : 'bg-slate-900 hover:bg-slate-700']">
+                <span class="text-slate-500">#{{ i }}</span>
+                <span :class="pt.label===0?'text-red-400':'text-emerald-400'">{{ pt.label===0?'Neg':'Pos' }}</span>
+                <span>{{ pt.x.toFixed(1) }}, {{ pt.y.toFixed(1) }}</span>
+                <button @click.stop="ensureKind('correct_points'); removePointAt(curId, i)" class="ml-auto text-red-400 hover:text-red-300">✕</button>
+              </div>
+            </div>
+            <div v-else class="text-slate-500">No correction points yet</div>
+            <div class="mt-2 text-slate-500 leading-relaxed">
+              Positive = on the target, negative = false-positive area; save, then click "Rerun segmentation with corrections".
+            </div>
+          </div>
+        </aside>
+      </div>
+      <div v-else class="p-6 text-slate-500 text-sm text-center">Choose a video in "① First segmentation" first</div>
+    </section><!-- /refine segmentation -->
+
+    </div><!-- /Page 2: Segmentation & data prep -->
+
+    <!-- ===== Page 3: Training ===== -->
+    <div v-show="tab==='train'" class="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-900">
+      <div class="text-xs text-slate-400">Training: run prepare first, then train; curves and artifacts are below</div>
 
         <div v-if="!status.stages.length" class="text-slate-500 text-sm p-6 text-center">Loading…</div>
 
-        <div v-for="s in status.stages" :key="s.key"
+        <div v-for="s in trainStages" :key="s.key"
              class="bg-slate-800 border border-slate-700 rounded p-3">
           <div class="flex items-center gap-2 flex-wrap">
             <span class="font-semibold text-sm">{{ s.label }}</span>
@@ -470,9 +729,9 @@
             <li v-for="(b, i) in s.blockers" :key="i">{{ b }}</li>
           </ul>
           <div v-if="s.blockers.some(b => b.includes('annotation'))" class="mt-2">
-            <button @click="switchTab('annotate')"
+            <button @click="switchTab(annoPageFor(s.key))"
                     class="text-xs bg-amber-900/40 hover:bg-amber-800/50 text-amber-300 rounded px-2 py-0.5">
-              → Complete it on the Annotate tab
+              → Go to the annotation page
             </button>
           </div>
         </div>
@@ -493,28 +752,283 @@
             </div>
           </div>
         </div>
-      </div>
-
-      <aside class="w-[42%] border-l border-slate-700 flex flex-col shrink-0 bg-slate-950">
-        <div class="p-2 border-b border-slate-700 flex items-center gap-2 text-xs">
-          <span class="font-semibold text-slate-300">Job log</span>
-          <button @click="loadJobs" class="text-slate-500 hover:text-slate-300">↻</button>
-          <span v-if="activeJob" class="badge"
-                :class="activeJob.status==='running' ? 'bg-sky-900/60 text-sky-300'
-                       : activeJob.status==='done' ? 'bg-emerald-900/60 text-emerald-300'
-                       : 'bg-red-900/60 text-red-300'">{{ activeJob.id }} · {{ activeJob.status }}</span>
-          <button v-if="activeJob" @click="cancelJob(activeJob.id)" class="ml-auto text-red-400 hover:text-red-300">Cancel</button>
+      <!-- Training curves -->
+      <section class="bg-slate-800 border border-slate-700 rounded p-3">
+        <div class="flex items-center gap-3 flex-wrap">
+          <h2 class="text-sm font-semibold">Training curves</h2>
+          <button @click="loadCurves(true)" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1 text-xs">↻ Refresh</button>
+          <label class="text-xs text-slate-400 flex items-center gap-1">
+            Metric:
+            <select v-model="curveTag" @change="renderChart" class="bg-slate-700 rounded px-2 py-1 text-xs">
+              <option v-for="t in curveTags" :key="t" :value="t">{{ t }}</option>
+            </select>
+          </label>
+          <label class="text-xs text-slate-400 flex items-center gap-1">
+            Run:
+            <select v-model="curveRun" @change="renderChart" class="bg-slate-700 rounded px-2 py-1 text-xs">
+              <option value="">Overlay all</option>
+              <option v-for="r in curveRunNames" :key="r" :value="r">{{ r }}</option>
+            </select>
+          </label>
+          <span class="ml-auto text-xs text-slate-500 font-mono">{{ curveLogDir }}</span>
         </div>
-        <pre ref="logBox" class="flex-1 overflow-auto p-2 text-[11px] leading-5 text-slate-300 font-mono whitespace-pre-wrap">{{ jobLog || '(No log yet — run a stage and check back here)' }}</pre>
-      </aside>
+        <div v-if="curveError" class="bg-red-900/30 border border-red-700 text-red-300 rounded p-3 text-xs mt-2">{{ curveError }}</div>
+        <div v-else-if="!curveTags.length" class="text-slate-500 text-sm p-6 text-center">
+          No training logs yet. Run the train stage first.
+        </div>
+        <div v-else class="bg-slate-900 border border-slate-700 rounded p-3 mt-2" style="height:52vh;">
+          <canvas ref="curveCanvas" class="w-full h-full"></canvas>
+        </div>
+        <div v-if="curveTags.length" class="text-xs text-slate-500 mt-2">
+          {{ curveRuns.length }} runs, {{ curveTags.length }} available tags.
+          Data comes from tensorboard event files, sampled up to 1000 points.
+        </div>
+      </section>
+
+      <!-- Training artifacts -->
+      <section class="bg-slate-800 border border-slate-700 rounded p-3">
+        <div class="flex items-center gap-2 mb-2">
+          <h3 class="text-sm font-semibold">Outputs</h3>
+          <button @click="loadResults" class="ml-auto text-xs bg-slate-700 hover:bg-slate-600 rounded px-2 py-0.5">↻ Refresh</button>
+          <span class="text-xs text-slate-500 font-mono">{{ results.artifacts ? results.artifacts.outputs_root : '' }}</span>
+        </div>
+        <div class="grid grid-cols-5 gap-2 text-xs">
+          <div v-for="(a, k) in (results.artifacts ? results.artifacts.artifacts : {})" :key="k"
+               class="bg-slate-900 rounded p-2">
+            <div class="font-medium text-slate-300">{{ k }}</div>
+            <div :class="a.exists ? 'text-emerald-400' : 'text-slate-600'">
+              {{ a.exists ? a.n_files + ' files · ' + a.size_mb + ' MB' : 'Not generated' }}
+            </div>
+            <button v-if="a.exists" @click="downloadZip(k)"
+                    class="mt-1 text-sky-400 hover:text-sky-300">Download zip</button>
+          </div>
+        </div>
+      </section>
+    </div><!-- /Page 3: Training -->
+
+    <!-- ===== Page 4: Inference ===== -->
+    <div v-show="tab==='infer'" class="flex-1 overflow-y-auto bg-slate-900">
+    <div class="p-4 space-y-4">
+    <section class="bg-slate-800 border border-slate-700 rounded overflow-hidden">
+    <div class="bg-slate-800 border-b border-slate-700 px-4 py-2 flex items-center gap-3 flex-wrap">
+      <span class="text-xs text-slate-400">Video</span>
+      <select v-model="curVideo" @change="onVideoChange()" class="bg-slate-700 rounded px-2 py-1 text-sm">
+        <option v-for="v in videos" :key="v.name" :value="v.name">{{ v.name }}</option>
+        <option value="">—</option>
+      </select>
+    </div>
+    <div class="bg-slate-800 border-b border-slate-700 px-4 py-2 flex items-center gap-3 flex-wrap">
+      <div class="flex rounded overflow-hidden border border-slate-600">
+        <button @click="switchKind('anchor_points')" :class="['px-3 py-1 text-sm', annoKindActive==='anchor_points'?'bg-sky-600':'bg-slate-700 hover:bg-slate-600']">Label all animals</button>
+        <button @click="switchKind('shared_template_points')" :class="['px-3 py-1 text-sm', annoKindActive==='shared_template_points'?'bg-amber-600':'bg-slate-700 hover:bg-slate-600']"
+                title="Label one animal only: animals with the same shape share this point set, and each instance is matched per frame at inference">
+          Label one animal
+        </button>
+      </div>
+      <span v-if="annoKindActive==='shared_template_points' && videoSelected"
+            class="ml-2 text-xs text-amber-300 bg-slate-900 rounded px-2 py-1"
+            title="Animals with the same shape share this single point set; at inference it is matched per instance each frame">
+        Label only 1 animal (the selected ID is the template); points on other IDs are ignored after saving
+      </span>
+      <div class="ml-auto flex items-center gap-2">
+        <template v-if="inferStage && inferStage.active_job && (!activeJob || activeJob.stage === 'infer')">
+          <span class="text-xs text-sky-300">Inferring (with occlusion check)…</span>
+          <button @click="cancelJob(inferStage.active_job)"
+                  class="bg-red-700 hover:bg-red-600 rounded px-3 py-1 text-sm font-medium">■ Cancel</button>
+        </template>
+        <button v-else-if="annoKindActive==='anchor_points'" @click="runStage('infer', false)"
+                class="bg-sky-600 hover:bg-sky-500 rounded px-3 py-1 text-sm font-medium"
+                title="Multi-template inference using per-animal anchors from 'Label all animals'; runs the occlusion check right after">
+          ▶ Run multi-template inference
+        </button>
+        <button v-else-if="annoKindActive==='shared_template_points'" @click="runStage('infer', true)"
+                class="bg-amber-600 hover:bg-amber-500 rounded px-3 py-1 text-sm font-medium"
+                title="Single-template inference using the template points from 'Label one animal'; runs the occlusion check right after">
+          ▶ Run single-template inference
+        </button>
+      </div>
     </div>
 
-    <!-- ===== 结果 ===== -->
-    <div v-show="tab==='results'" class="flex-1 overflow-y-auto p-4 space-y-4">
-      <div class="flex items-center gap-2">
-        <button @click="loadResults" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1 text-sm">↻ Refresh</button>
-        <span class="text-xs text-slate-500 font-mono">{{ results.artifacts ? results.artifacts.outputs_root : '' }}</span>
+    <div class="flex h-[70vh] min-h-[480px]">
+      <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden">
+        <div class="flex-1 flex items-center justify-center p-2 relative">
+          <div v-if="!videoSelected" class="text-slate-600 text-sm">Choose a video above</div>
+          <div v-else-if="!imgUrl" class="text-slate-500 text-sm">Waiting for video…</div>
+          <div v-else class="flex flex-col items-center gap-2 fadein relative">
+            <div v-if="frameError" class="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 text-red-400 bg-slate-950/85 min-w-64 min-h-40">
+              <div>{{ frameError }}</div>
+              <button @click="retryFrame" class="bg-slate-700 rounded px-2 py-1 text-xs">Retry</button>
+            </div>
+            <div v-else-if="frameLoading" class="absolute inset-0 z-10 flex items-center justify-center text-slate-500 text-sm bg-slate-950/60 min-w-64 min-h-40">Loading frame…</div>
+            <div class="text-xs text-slate-400">
+              <span>{{ curRoleLabel }}</span>
+              <span class="ml-2">{{ curVideoName }}</span>
+              <span class="ml-2 text-slate-500">·</span>
+              <span class="ml-2">Frame {{ frameIdx + 1 }} / {{ frameList.length }}</span>
+              <span class="ml-2 text-slate-500">·</span>
+              <span class="ml-2 font-mono text-slate-300">{{ frameList[frameIdx] }}</span>
+              <span v-if="savedThisFrame" class="ml-2 text-emerald-400 badge bg-emerald-900/50">Saved</span>
+            </div>
+            <div class="relative" :style="{ width: displayW+'px', height: displayH+'px', maxWidth:'100%', maxHeight:'calc(100% - 40px)' }">
+              <img :src="imgUrl"
+                   @load="onImgLoad" @error="onImgError"
+                   class="max-w-full max-h-full"
+                   style="object-fit: contain;" />
+              <canvas ref="cvInf"
+                      @click="onInfCanvasClick"
+                      @mousedown="onInfCanvasDown"
+                      @mousemove="onCanvasMove"
+                      @mouseup="onCanvasUp"
+                      @mouseleave="onCanvasUp"
+                      @contextmenu.prevent="onCanvasRightClick"
+                      class="anno-canvas absolute top-0 left-0 pointer-events-auto"
+                      :width="canvasW" :height="canvasH"
+                      :style="{ width: displayW+'px', height: displayH+'px', cursor: selectMode ? 'default' : 'crosshair' }"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="videoSelected" class="bg-slate-800 border-t border-slate-700 p-3 flex items-center gap-2 frame-nav flex-wrap">
+          <button @click="goFrame(0)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«</button>
+          <button @click="goFrame(frameIdx-10)" :disabled="frameIdx<10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«10</button>
+          <button @click="goFrame(frameIdx-1)" :disabled="frameIdx<=0" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">←</button>
+          <input type="range" min="0" :max="Math.max(0,frameList.length-1)" v-model.number="frameIdx"
+                 class="flex-1 accent-sky-500">
+          <button @click="goFrame(frameIdx+1)" :disabled="frameIdx>=frameList.length-1" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">→</button>
+          <button @click="goFrame(frameIdx+10)" :disabled="frameIdx>=frameList.length-10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">10»</button>
+          <button @click="goFrame(frameList.length-1)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">»</button>
+          <span class="text-xs text-slate-400 ml-2">Anchor frame:
+            <button v-if="annFrame!==null" @click="goFrame(annFrame)"
+                    class="text-emerald-400 hover:text-emerald-300 underline underline-offset-2 cursor-pointer"
+                    title="Jump to the anchor frame">{{ annFrame + 1 }}</button>
+            <span v-else class="text-slate-500">not saved</span>
+          </span>
+          <button @click="savePoints" class="ml-2 bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 text-sm font-medium">💾 Save</button>
+          <button v-if="multiAnnFrames.length" @click="clearOtherFrames"
+                  class="ml-2 bg-rose-700 hover:bg-rose-600 rounded px-3 py-1 text-sm font-medium"
+                  :title="`Clear points on frame(s) ${multiAnnFrames.map(f => f + 1).join(', ')} so only one seed frame remains`">
+            Clear other frames ({{ multiAnnFrames.length }})
+          </button>
+          <div class="ml-2 relative" v-if="annoKindActive==='anchor_points'">
+            <button @click="toggleAnchorSuggest"
+                    :class="['rounded px-3 py-1 text-sm font-medium',
+                             anchorSuggestLoading ? 'bg-slate-600' : 'bg-amber-600 hover:bg-amber-500']">
+              🎯 Suggest anchor frame
+              <span v-if="anchorSuggestLoading" class="ml-1">...</span>
+              <span v-if="anchorSuggestRows.length" class="ml-1 text-xs opacity-80">({{ anchorSuggestRows.length }})</span>
+            </button>
+            <div v-if="anchorSuggestShow"
+                 class="absolute right-0 bottom-full mb-2 w-72 bg-slate-800 border border-slate-600 rounded-lg shadow-xl z-50 p-2">
+              <div class="flex gap-1 mb-2">
+                <button @click="runAnchorSuggest('geom')"
+                        :class="['flex-1 rounded px-2 py-1 text-xs font-medium',
+                                 anchorSuggestMethod==='geom' ? 'bg-amber-600 text-white' : 'bg-slate-700 hover:bg-slate-600 text-slate-300']">
+                  Geometry (seconds)
+                </button>
+                <button @click="runAnchorSuggest('dense')"
+                        :class="['flex-1 rounded px-2 py-1 text-xs font-medium',
+                                 anchorSuggestMethod==='dense' ? 'bg-amber-600 text-white' : 'bg-slate-700 hover:bg-slate-600 text-slate-300']">
+                  Geometry + Dense (GPU)
+                </button>
+              </div>
+              <div v-if="anchorSuggestLoading" class="text-xs text-slate-400 text-center py-4">Analyzing...</div>
+              <div v-else-if="anchorSuggestError" class="text-xs text-rose-400 p-2">{{ anchorSuggestError }}</div>
+              <div v-else-if="!anchorSuggestRows.length" class="text-xs text-slate-500 text-center py-4">No suggestions (run segmentation first)</div>
+              <div v-else class="space-y-1 max-h-56 overflow-y-auto">
+                <button v-for="(r,i) in anchorSuggestRows" :key="r.frame_idx"
+                        @click="useAnchorSuggest(r.frame_idx)"
+                        class="w-full text-left px-2 py-1.5 rounded hover:bg-slate-700 transition">
+                  <div class="flex justify-between items-center">
+                    <span class="text-sm font-medium text-emerald-400">
+                      {{ i+1 }}. Frame {{ r.frame_idx + 1 }}
+                    </span>
+                    <span class="text-xs text-slate-400">{{ r.score.toFixed(2) }}</span>
+                  </div>
+                  <div class="text-xs text-slate-500 mt-0.5">
+                    elong {{ (r.elong||0).toFixed(2) }} · solidity {{ (r.solidity||0).toFixed(2) }} · ecc {{ (r.eccentricity||0).toFixed(3) }}
+                  </div>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
+
+      <aside class="w-64 bg-slate-800 border-l border-slate-700 flex flex-col shrink-0">
+        <div class="p-3 border-b border-slate-700">
+          <div class="text-xs text-slate-400 mb-2">Select ID (click the canvas to add a point for it)</div>
+          <label class="flex items-start gap-1 text-[11px] text-slate-300 mb-2 cursor-pointer select-none"
+                 title="When on, clicking an existing point only selects/deletes it and never adds a new one; turn off to add points, so different IDs can each have a point at the same spot">
+            <input type="checkbox" v-model="selectMode" class="accent-sky-500 mt-0.5">
+            <span>Select mode<span class="text-slate-500"> (select only, never add)</span></span>
+          </label>
+          <div class="grid grid-cols-4 gap-2" v-if="ids.length">
+            <button v-for="id in ids" :key="id"
+                    @click="curId=id; redraw()"
+                    :class="['rounded py-1 text-sm font-medium border-2', curId===id?'selected-id':'opacity-80 hover:opacity-100']"
+                    :style="{backgroundColor: idColor(id)}">{{ id }}</button>
+          </div>
+          <div v-else class="text-xs text-slate-500 mb-2">No IDs yet</div>
+          <div class="mt-2 flex gap-1 flex-wrap">
+            <button @click="addNewId()"
+                    class="bg-emerald-700 hover:bg-emerald-600 rounded px-2 py-1 text-xs font-medium">➕ Add ID</button>
+            <button @click="renameId()" :disabled="!curId"
+                    class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs font-medium disabled:opacity-40">✏️ Rename</button>
+            <button @click="removeId(curId)" :disabled="!curId"
+                    class="bg-slate-700 hover:bg-red-700 rounded px-2 py-1 text-xs font-medium disabled:opacity-40">➖ Delete ID</button>
+          </div>
+        </div>
+        <div class="p-3 border-b border-slate-700 text-xs overflow-y-auto">
+          <div class="text-slate-400 mb-2">Current points</div>
+          <div v-if="curId && (annoBag[curId]||[]).length">
+            <div v-for="(pt, i) in annoBag[curId]" :key="i"
+                 @click="annoSelect(curId, i)"
+                 :class="['flex items-center gap-1 rounded px-1.5 py-0.5 mb-0.5 font-mono text-[11px] cursor-pointer',
+                          isSelPt(curId, i) ? 'bg-sky-700' : 'bg-slate-900 hover:bg-slate-700']">
+              <span class="text-slate-500">#{{ i }}</span>
+              <span>{{ pt.x.toFixed(1) }}, {{ pt.y.toFixed(1) }}</span>
+              <button @click.stop="annoRemoveAt(curId, i)" class="ml-auto text-red-400 hover:text-red-300">✕</button>
+            </div>
+            <div class="mt-2 flex gap-1">
+              <button @click="annoRemoveLast(curId)" class="flex-1 bg-slate-700 hover:bg-red-700 rounded py-1">Remove last</button>
+              <button @click="annoDeleteSelected()" :disabled="!selPt"
+                      class="flex-1 bg-slate-700 hover:bg-red-700 disabled:opacity-40 rounded py-1">Delete selected</button>
+              <button @click="annoClear(curId)" class="flex-1 bg-slate-700 hover:bg-red-700 rounded py-1">Clear</button>
+            </div>
+          </div>
+          <div v-else-if="curId" class="text-slate-500">No points yet</div>
+          <div v-else class="text-slate-500">Select an ID first</div>
+        </div>
+        <div class="p-3 text-xs text-slate-400">
+          <div class="mb-2 font-semibold text-slate-300">Shortcuts</div>
+          <div>← / → previous / next frame</div>
+          <div>Left click adds a point · clicking an existing point selects it</div>
+          <div>Delete removes the selected point</div>
+          <div>Right click removes the last point</div>
+          <div>1-9 switch ID</div>
+          <div>Ctrl+S save</div>
+          <div>Ctrl+Z undo · Ctrl+Y redo</div>
+          <div v-if="kind==='result_points'" class="mt-2 text-rose-300">
+            Prediction correction: click a predicted point to select it, then click or drag to the correct spot; saving writes the prediction file.
+          </div>
+          <div v-if="kind==='shared_template_points'" class="mt-2 text-amber-300">
+            Single template: label one animal only on the current ID; points on other IDs are ignored on save.
+          </div>
+        </div>
+      </aside>
+    </div>
+    </section><!-- /Inference annotation -->
+
+    <!-- Inference stages + results -->
+    <div class="space-y-4">
+      <div class="flex items-center gap-2 text-xs text-slate-400">
+        <span class="font-semibold text-slate-300">Inference</span>
+        <span class="text-slate-500">"Label all animals" runs multi-template inference, "Label one animal" runs single-template inference; the occlusion check runs automatically afterwards, results below</span>
+        <span class="ml-auto font-mono text-slate-500">{{ results.artifacts ? results.artifacts.outputs_root : '' }}</span>
+        <button @click="loadResults" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1">↻ Refresh results</button>
+      </div>
+
+      <div v-if="!status.stages.length" class="text-slate-500 text-sm p-6 text-center">Loading…</div>
 
       <section class="bg-slate-800 border border-slate-700 rounded p-3">
         <h3 class="text-sm font-semibold mb-2">Outputs</h3>
@@ -638,123 +1152,99 @@
       </section>
     </div>
 
-    <!-- ===== 训练曲线 ===== -->
-    <div v-show="tab==='curves'" class="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-900">
-      <div class="flex items-center gap-3 flex-wrap">
-        <h2 class="text-sm font-semibold">Training curves</h2>
-        <button @click="loadCurves(true)" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1 text-xs">↻ Refresh</button>
-        <label class="text-xs text-slate-400 flex items-center gap-1">
-          Metric:
-          <select v-model="curveTag" @change="renderChart" class="bg-slate-700 rounded px-2 py-1 text-xs">
-            <option v-for="t in curveTags" :key="t" :value="t">{{ t }}</option>
-          </select>
-        </label>
-        <label class="text-xs text-slate-400 flex items-center gap-1">
-          Run:
-          <select v-model="curveRun" @change="renderChart" class="bg-slate-700 rounded px-2 py-1 text-xs">
-            <option value="">Overlay all</option>
-            <option v-for="r in curveRunNames" :key="r" :value="r">{{ r }}</option>
-          </select>
-        </label>
-        <span class="ml-auto text-xs text-slate-500 font-mono">{{ curveLogDir }}</span>
+    <!-- ===== Refine predictions (optional, final step of this page) ===== -->
+    <section class="bg-slate-800 border border-slate-700 rounded overflow-hidden">
+      <div class="bg-slate-800 border-b border-slate-700 px-4 py-2 flex items-center gap-3 flex-wrap">
+        <span class="text-sm font-semibold text-rose-300">Refine predictions (optional, final step)</span>
+        <span class="text-xs text-slate-500">Uses the video selected at the top of this page; fix wrong points frame by frame after inference</span>
+        <span :class="predLoaded ? 'text-rose-300' : 'text-slate-500'">{{ predStatus }}</span>
+        <div class="ml-auto flex items-center gap-2">
+          <button @click="savePoints" :disabled="!predLoaded"
+                  class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 rounded px-3 py-1 text-sm font-medium">💾 Save corrections</button>
+          <button @click="restorePredFrame" :disabled="!predLoaded || !predEdited"
+                  class="bg-slate-700 hover:bg-slate-600 disabled:opacity-40 rounded px-3 py-1 text-sm"
+                  title="Restore this frame's predictions from the backup written before the first manual edit">↺ Restore predictions</button>
+        </div>
       </div>
-      <div v-if="curveError" class="bg-red-900/30 border border-red-700 text-red-300 rounded p-3 text-xs">{{ curveError }}</div>
-      <div v-else-if="!curveTags.length" class="text-slate-500 text-sm p-6 text-center">
-        No training logs yet. Run the Train stage on the Run tab first.
+
+      <div v-if="!videoSelected" class="p-6 text-slate-500 text-sm text-center">Choose a video at the top of this page first</div>
+      <div v-else class="flex h-[60vh] min-h-[420px]">
+        <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden">
+          <div class="flex-1 flex items-center justify-center p-2 relative">
+            <div v-if="!imgUrl" class="text-slate-500 text-sm">Waiting for video…</div>
+            <div v-else class="flex flex-col items-center gap-2 fadein">
+              <div class="text-xs text-slate-400">
+                <span>{{ curRoleLabel }}</span>
+                <span class="ml-2">{{ curVideoName }}</span>
+                <span class="ml-2 text-slate-500">·</span>
+                <span class="ml-2">Frame {{ frameIdx + 1 }} / {{ frameList.length }}</span>
+                <span class="ml-2 text-slate-500">·</span>
+                <span class="ml-2 font-mono text-slate-300">{{ frameList[frameIdx] }}</span>
+              </div>
+              <div class="relative" :style="{ width: displayW+'px', height: displayH+'px', maxWidth:'100%', maxHeight:'calc(100% - 40px)' }">
+                <img :src="imgUrl" class="max-w-full max-h-full" style="object-fit: contain;" />
+                <canvas ref="cvPred"
+                        @click="onPredCanvasClick"
+                        @mousedown="onPredCanvasDown"
+                        @mousemove="onCanvasMove"
+                        @mouseup="onCanvasUp"
+                        @mouseleave="onCanvasUp"
+                        @contextmenu.prevent="onCanvasRightClick"
+                        class="anno-canvas absolute top-0 left-0 pointer-events-auto"
+                        :width="canvasW" :height="canvasH"
+                        :style="{ width: displayW+'px', height: displayH+'px', cursor: 'crosshair' }"></canvas>
+              </div>
+            </div>
+          </div>
+          <div class="bg-slate-800 border-t border-slate-700 p-3 flex items-center gap-2 frame-nav flex-wrap">
+            <button @click="goPredFrame(0)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«</button>
+            <button @click="goPredFrame(frameIdx-10)" :disabled="frameIdx<10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«10</button>
+            <button @click="goPredFrame(frameIdx-1)" :disabled="frameIdx<=0" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">←</button>
+            <input type="range" min="0" :max="Math.max(0,frameList.length-1)" :value="frameIdx"
+                   @input="goPredFrame(Number($event.target.value))" class="flex-1 accent-rose-500">
+            <button @click="goPredFrame(frameIdx+1)" :disabled="frameIdx>=frameList.length-1" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">→</button>
+            <button @click="goPredFrame(frameIdx+10)" :disabled="frameIdx>=frameList.length-10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">10»</button>
+            <button @click="goPredFrame(frameList.length-1)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">»</button>
+            <span class="text-xs text-slate-400 ml-2">Prediction frame correction</span>
+            <button @click="savePoints" :disabled="!predLoaded" class="ml-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 rounded px-3 py-1 text-sm font-medium">💾 Save</button>
+          </div>
+        </div>
+        <aside class="w-60 bg-slate-800 border-l border-slate-700 flex flex-col shrink-0">
+          <div class="p-3 border-b border-slate-700">
+            <div class="text-xs text-slate-400 mb-2">Select an ID (click a point, then click the right spot or drag)</div>
+            <div class="grid grid-cols-4 gap-2" v-if="ids.length">
+              <button v-for="id in ids" :key="id"
+                      @click="pickPredId(id)"
+                      :class="['rounded py-1 text-sm font-medium border-2', curId===id?'selected-id':'opacity-80 hover:opacity-100']"
+                      :style="{backgroundColor: idColor(id)}">{{ id }}</button>
+            </div>
+            <div v-else class="text-xs text-slate-500">No IDs yet</div>
+          </div>
+          <div class="p-3 text-xs overflow-y-auto">
+            <div class="text-slate-400 mb-2">Prediction points on this frame</div>
+            <div v-if="curId && (bagForKind('result_points')[curId]||[]).length">
+              <div v-for="(pt, i) in bagForKind('result_points')[curId]" :key="i"
+                   @click="pickPredPoint(curId, i)"
+                   :class="['flex items-center gap-1 rounded px-1.5 py-0.5 mb-0.5 font-mono text-[11px] cursor-pointer',
+                            isSelPt(curId, i) ? 'bg-sky-700' : 'bg-slate-900 hover:bg-slate-700']">
+                <span class="text-slate-500">#{{ i }}</span>
+                <span>{{ pt.x.toFixed(1) }}, {{ pt.y.toFixed(1) }}</span>
+              </div>
+            </div>
+            <div v-else class="text-slate-500">No prediction points</div>
+            <div class="mt-2 text-slate-500 leading-relaxed">
+              Prediction points can be moved but not added/removed; after editing click "Save corrections" to write the prediction file, then use "Render track video" below to check the result.
+            </div>
+          </div>
+        </aside>
       </div>
-      <div v-else class="bg-slate-800 border border-slate-700 rounded p-3" style="height:60vh;">
-        <canvas ref="curveCanvas" class="w-full h-full"></canvas>
-      </div>
-      <div v-if="curveTags.length" class="text-xs text-slate-500">
-        {{ curveRuns.length }} runs, {{ curveTags.length }} tags available.
-        Data comes from tensorboard event files, sampled to at most 1000 points.
-      </div>
+    </section><!-- /refine predictions -->
+
     </div>
+    </div><!-- /Page 4: Inference -->
 
     <!-- ===== 设置 ===== -->
     <div v-show="tab==='settings'" class="flex-1 overflow-y-auto p-4 space-y-4">
-      <section class="bg-slate-800 border border-slate-700 rounded p-3">
-        <div v-for="grp in videoGroups" :key="grp.role" class="mb-4 last:mb-0">
-          <h3 class="text-sm font-semibold mb-2">Data: {{ grp.label }}</h3>
-          <div v-if="!grp.videos.length" class="text-xs text-slate-500">No videos</div>
-          <table v-else class="w-full text-xs">
-            <thead class="text-slate-400 border-b border-slate-700">
-              <tr>
-                <th class="text-left px-2 py-1 font-medium">Name</th>
-                <th class="text-left px-2 py-1 font-medium">Frame directory</th>
-                <th class="text-left px-2 py-1 font-medium">prompt</th>
-                <th class="text-left px-2 py-1 font-medium">anchor</th>
-                <th class="text-left px-2 py-1 font-medium">GT</th>
-                <th class="text-right px-2 py-1 font-medium">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="v in grp.videos" :key="v.name" class="border-b border-slate-800">
-                <td class="px-2 py-1 font-medium">{{ v.name }}</td>
-                <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ v.frames }}</td>
-                <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ short(v.prompt_points) }}</td>
-                <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ short(v.anchor_points) }}</td>
-                <td class="px-2 py-1 font-mono text-slate-400 break-all">{{ short(v.gt) }}</td>
-                <td class="px-2 py-1 text-right">
-                  <button @click="removeVideo(grp.role, v.name)" class="text-red-400 hover:text-red-300">Delete</button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section class="bg-slate-800 border border-slate-700 rounded p-3">
-        <h3 class="text-sm font-semibold mb-2">Add video</h3>
-        <div class="flex items-end gap-2 flex-wrap text-sm">
-          <label class="text-slate-400 text-xs">Role
-            <select v-model="newVideo.role" class="block bg-slate-900 rounded px-2 py-1 mt-1">
-              <option value="train">train</option>
-              <option value="test">test</option>
-            </select>
-          </label>
-          <label class="text-slate-400 text-xs flex-1 min-w-64">Frame directory (absolute path)
-            <input v-model="newVideo.frames" class="block w-full bg-slate-900 rounded px-2 py-1 mt-1 font-mono" placeholder="/path/to/frames">
-          </label>
-          <label class="text-slate-400 text-xs">Short name
-            <input v-model="newVideo.name" class="block bg-slate-900 rounded px-2 py-1 mt-1" placeholder="optional">
-          </label>
-          <button @click="addVideo" class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1">Add</button>
-        </div>
-        <div v-if="newVideoError" class="text-xs text-red-400 mt-2">{{ newVideoError }}</div>
-      </section>
-
-      <section class="bg-slate-800 border border-slate-700 rounded p-3">
-        <h3 class="text-sm font-semibold mb-2">Import from a video file (auto-extract frames)</h3>
-        <div class="flex items-end gap-2 flex-wrap text-sm">
-          <label class="text-slate-400 text-xs">Role
-            <select v-model="newVidFile.role" class="block bg-slate-900 rounded px-2 py-1 mt-1">
-              <option value="train">train</option>
-              <option value="test">test</option>
-            </select>
-          </label>
-          <label class="text-slate-400 text-xs flex-1 min-w-64">Video file (absolute path)
-            <input v-model="newVidFile.path" class="block w-full bg-slate-900 rounded px-2 py-1 mt-1 font-mono" placeholder="/path/to/video.mp4">
-          </label>
-          <label class="text-slate-400 text-xs">Short name
-            <input v-model="newVidFile.name" class="block bg-slate-900 rounded px-2 py-1 mt-1" placeholder="optional">
-          </label>
-          <label class="text-slate-400 text-xs">fps
-            <input v-model="newVidFile.fps" class="block w-16 bg-slate-900 rounded px-2 py-1 mt-1" placeholder="source">
-          </label>
-          <label class="text-slate-400 text-xs" title="Encode in parallel time slices — about 5x faster on long videos. Empty = auto">
-            Workers
-            <input v-model="newVidFile.workers" class="block w-16 bg-slate-900 rounded px-2 py-1 mt-1" placeholder="auto">
-          </label>
-          <button @click="importVidFile" :disabled="vidFileBusy"
-                  class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 disabled:opacity-40">
-            {{ vidFileBusy ? 'Extracting…' : 'Import & extract' }}
-          </button>
-        </div>
-        <div class="text-xs text-slate-500 mt-1">Long videos are split into parallel slices when extracting frames (adjust Workers; empty = auto). Frames land in the project's data/&lt;short name&gt;/frames/</div>
-        <div v-if="vidFileMsg" class="text-xs mt-2" :class="vidFileOk ? 'text-emerald-400' : 'text-red-400'">{{ vidFileMsg }}</div>
-      </section>
-
       <section class="bg-slate-800 border border-slate-700 rounded p-3">
         <h3 class="text-sm font-semibold mb-2">Pipeline settings</h3>
         <div v-if="curProjectCfg" class="grid grid-cols-3 gap-3 text-xs">
@@ -777,7 +1267,25 @@
           <span v-if="configError" class="text-xs text-red-400">{{ configError }}</span>
         </div>
       </section>
-    </div>
+    </div><!-- /Settings -->
+    </div><!-- /page content -->
+
+    <!-- Global job log -->
+    <aside v-show="showLog && tab!=='settings'"
+           class="w-[30%] min-w-[260px] max-w-[520px] border-l border-slate-700 flex flex-col shrink-0 bg-slate-950">
+      <div class="p-2 border-b border-slate-700 flex items-center gap-2 text-xs">
+        <span class="font-semibold text-slate-300">Job log</span>
+        <button @click="loadJobs" class="text-slate-500 hover:text-slate-300">↻</button>
+        <span v-if="activeJob" class="badge"
+              :class="activeJob.status==='running' ? 'bg-sky-900/60 text-sky-300'
+                     : activeJob.status==='done' ? 'bg-emerald-900/60 text-emerald-300'
+                     : 'bg-red-900/60 text-red-300'">{{ activeJob.id }} · {{ activeJob.status }}</span>
+        <button v-if="activeJob" @click="cancelJob(activeJob.id)" class="ml-auto text-red-400 hover:text-red-300">Cancel</button>
+        <button @click="showLog=false" class="text-slate-500 hover:text-slate-300" title="Hide log">✕</button>
+      </div>
+      <pre ref="logBox" class="flex-1 overflow-auto p-2 text-[11px] leading-5 text-slate-300 font-mono whitespace-pre-wrap">{{ jobLog || '(No log yet — run a stage and check back here)' }}</pre>
+    </aside>
+    </div><!-- /page host -->
   </main>
 
   <main v-else class="flex-1 flex items-center justify-center text-slate-600">
@@ -994,7 +1502,22 @@ window.__tapApp = createApp({
 
     const curVideo = ref('');
     const role = ref('video');  // URL 路径占位：统一 video（不再区分 train/test）
-    const kind = ref('prompt_points');
+    // Each of the two annotation pages keeps its own annotation kind
+    const INFER_KINDS = ['anchor_points', 'shared_template_points', 'result_points'];
+    let _lastAnnoPage = 'segment';
+    const kindSeg = ref('prompt_points');
+    const kindInf = ref('anchor_points');
+    const kind = computed({
+      get() {
+        if (tab.value === 'segment') return kindSeg.value;
+        if (tab.value === 'infer') return kindInf.value;
+        return _lastAnnoPage === 'infer' ? kindInf.value : kindSeg.value;
+      },
+      set(v) {
+        if (INFER_KINDS.includes(v)) kindInf.value = v;
+        else kindSeg.value = v;
+      },
+    });
 
     // 标注存储：store[videoKey][kind][frameIdx][id] = [{x,y}...]
     // 切帧 / 切 prompt-anchor 模式 / 切视频互不影响，内存中的标注始终保留
@@ -1056,7 +1579,33 @@ window.__tapApp = createApp({
     const frameFallbackRaw = ref(''); // 修正模式 overlay 失败时回退用的原始帧 URL
     const imgNaturalW = ref(0);
     const imgNaturalH = ref(0);
-    const cv = ref(null);
+    // One canvas per annotation page; page ② has first-pass + refine, page ④ has annotation + prediction refine
+    const cvSeg = ref(null);
+    const cvFix = ref(null);
+    const cvInf = ref(null);
+    const cvPred = ref(null);
+    // Last annotation kind used by the page ④ top canvas, restored after visiting prediction refine
+    const lastAnnoKind = ref('anchor_points');
+    // What the page ④ top toolbar shows as active while in prediction-refine mode
+    const annoKindActive = computed(() => kind.value === 'result_points' ? lastAnnoKind.value : kind.value);
+    // Top sidebar always reflects the top canvas (falls back to the last annotation kind)
+    const annoBag = computed(() => bagForKind(annoKindActive.value));
+    async function ensureAnnoKind() {
+      if (kind.value !== 'result_points') return;
+      kind.value = lastAnnoKind.value;
+      if (!loadedAnn.value[akey()]) await loadAnnotationIfNeeded();
+      redraw();
+    }
+    async function annoSelect(id, i) { await ensureAnnoKind(); selectPoint(id, i); }
+    async function annoRemoveAt(id, i) { await ensureAnnoKind(); removePointAt(id, i); }
+    async function annoRemoveLast(id) { await ensureAnnoKind(); removeLastOf(id); }
+    async function annoDeleteSelected() { await ensureAnnoKind(); deleteSelectedPoint(); }
+    async function annoClear(id) { await ensureAnnoKind(); clearId(id); }
+    const cv = computed(() => {
+      if (tab.value === 'infer') return cvInf.value;
+      if (tab.value === 'segment') return cvSeg.value;
+      return _lastAnnoPage === 'infer' ? cvInf.value : cvSeg.value;
+    });
     const canvasW = ref(614), canvasH = ref(612);
     const displayW = ref(614), displayH = ref(612);
 
@@ -1068,6 +1617,7 @@ window.__tapApp = createApp({
     const discoverSel = ref([]);        // whether each candidate is accepted (click ring to toggle)
     const discoverMsg = ref('');
     const discoverPreview = ref('');
+    const autoSeedBusy = ref(false);
     const selPt = ref(null);            // point selected on canvas {id, idx}
     const selectMode = ref(false);      // select mode: only pick points; when off, clicks always add (so IDs can share a location)
     const discoverSelCount = computed(() => discoverSel.value.filter(Boolean).length);
@@ -1103,7 +1653,7 @@ window.__tapApp = createApp({
       predStatus.value = `${ids} IDs · ${pts} points${tag}${extra ? ' · ' + extra : ''}`;
     }
 
-    async function loadResultFrame(f) {
+    async function loadResultFrame(f, jumpIfBefore = true) {
       predLoaded.value = false;
       predEdited.value = false;
       predDirty.value = false;
@@ -1121,7 +1671,7 @@ window.__tapApp = createApp({
       try {
         const r = await API(`/annotate/pred/points/${curProject.value}/${curRole.value}/${curVideoName.value}?frame=${f}`);
         // 帧号在预测起点之前（anchor 之前的帧没有预测）：直接跳到第一帧有预测的位置
-        if (!r.exists && r.available && f < r.available[0]) {
+        if (jumpIfBefore && !r.exists && r.available && f < r.available[0]) {
           const target = r.available[0];
           notify(`No prediction before frame ${target} — jumped there`, 'success');
           await setFrame(target);
@@ -1167,8 +1717,9 @@ window.__tapApp = createApp({
     }
 
     // 物理像素坐标 + 命中半径（screen px -> image px）
-    function _canvasCoords(e) {
-      const canvas = cv.value;
+    // canvasOverride: e.currentTarget becomes null after an await, so callers capture the canvas first
+    function _canvasCoords(e, canvasOverride = null) {
+      const canvas = canvasOverride || e.currentTarget || cv.value;
       const rect = canvas.getBoundingClientRect();
       const x = ((e.clientX - rect.left) / rect.width) * canvas.width;
       const y = ((e.clientY - rect.top) / rect.height) * canvas.height;
@@ -1176,9 +1727,9 @@ window.__tapApp = createApp({
       return { x, y, hitR };
     }
 
-    function onCanvasDown(e) {
+    function onCanvasDown(e, canvasOverride = null) {
       if (kind.value !== 'result_points' || !predLoaded.value) return;
-      const { x, y, hitR } = _canvasCoords(e);
+      const { x, y, hitR } = _canvasCoords(e, canvasOverride);
       const hit = hitTestPoint(x, y, hitR);
       if (!hit) return;
       selPt.value = { id: hit.id, idx: hit.idx };
@@ -1262,15 +1813,23 @@ window.__tapApp = createApp({
       _applySnap(e);
     }
 
-    // ===== 页签 =====
+    // ===== Tabs (three work pages + Settings via the top-right gear) =====
     const tabs = [
-      { key: 'annotate', label: 'Annotate' },
-      { key: 'run', label: 'Run' },
-      { key: 'results', label: 'Results' },
-      { key: 'curves', label: 'Curves' },
-      { key: 'settings', label: 'Settings' },
+      { key: 'load', label: '① Load video' },
+      { key: 'segment', label: '② Segmentation & data prep' },
+      { key: 'train', label: '③ Training' },
+      { key: 'infer', label: '④ Inference' },
     ];
-    const tab = ref('annotate');
+    const tab = ref('load');
+    const showLog = ref(true);
+
+    // Each page only shows the stages it owns
+    // 分割 / 推理的运行入口在标注工具条里，阶段卡只保留数据准备
+    const segStage = computed(() => (status.value.stages || []).find(s => s.key === 'segment') || null);
+    const inferStage = computed(() => (status.value.stages || []).find(s => s.key === 'infer') || null);
+    const segStages = computed(() => (status.value.stages || []).filter(s => s.key === 'prepare'));
+    const trainStages = computed(() => (status.value.stages || []).filter(s => s.key === 'train'));
+    function annoPageFor(k) { return (k === 'segment' || k === 'prepare') ? 'segment' : 'infer'; }
 
     // ===== 训练曲线 =====
     const curveCanvas = ref(null);
@@ -1388,7 +1947,7 @@ window.__tapApp = createApp({
 
     // ===== 结果 =====
     const results = ref({ artifacts: null, metrics: null, trajectories: null });
-    const pv = ref({ video: '', id: '', ids: [], allIds: false, frames: [], byFrame: {},
+    const pv = ref({ video: '', id: '', ids: [], allIds: true, frames: [], byFrame: {},
                      idx: 0, imgUrl: '', error: '', pointsById: [] });
     const rv = ref({ video: '', trail: 15, fps: 10, busy: false, ok: false, msg: '' });
     // 分割预览
@@ -1612,6 +2171,9 @@ window.__tapApp = createApp({
       curVideo.value = videos.value[0]?.name || '';
       await loadAll();
       refreshStatus();
+      // Stage cards / progress can appear on all three pages, so poll from project open
+      if (runTabTimer) clearInterval(runTabTimer);
+      runTabTimer = setInterval(() => { refreshStatus(); loadJobs(); loadGpus(); }, 5000);
     }
 
     // ===== 视频下拉变化 =====
@@ -1771,7 +2333,7 @@ window.__tapApp = createApp({
       }
       activeJob.value = j;
       connectJob(j.id);
-      switchTab('run');
+      switchTab('infer');
       await refreshStatus();
     }
 
@@ -1781,7 +2343,7 @@ window.__tapApp = createApp({
       const v = seg.value.video;
       const targetIdx = seg.value.idx;
       closeSeg();
-      switchTab('annotate');
+      switchTab('segment');
       curVideo.value = v;
       // 先切到修正模式，再加载帧列表；loadAll 末尾会按新模式加载当前帧（mask 叠加图）
       if (kind.value !== 'correct_points') switchKind('correct_points', false);
@@ -1803,6 +2365,11 @@ window.__tapApp = createApp({
 
       // 2. 标注（按需加载，不清空内存）
       await loadAnnotationIfNeeded();
+      // Correct points share the same store but load from their own file; preload so the refine canvas can draw right away
+      if (store.value[vkey()]) {
+        await loadCorrections();
+        loadedAnn.value[`${vkey()}|correct_points`] = true;
+      }
       savedThisFrame.value = false;
 
       // 3. 当前帧 URL
@@ -1824,9 +2391,8 @@ window.__tapApp = createApp({
       frameFallbackRaw.value = `/api/annotate/${curProject.value}/${curRole.value}/${curVideoName.value}/frame?filename=${encodeURIComponent(fn)}&_=${Date.now()}`;
       // URL 保持稳定，交给服务端 ETag 校验：mask 没变时 304（不重渲染），
       // correct/segment 改了产物则自动换新图，不会出现「跑完了还是旧图」。
-      imgUrl.value = (kind.value === 'correct_points')
-        ? `/api/results/${curProject.value}/seg_overlay/${encodeURIComponent(curVideoName.value)}/${encodeURIComponent(fn)}?role=${curRole.value}&alpha=0.5`
-        : frameFallbackRaw.value;
+      // 页② 的首次分割与 Refine 两块画布共用原图；mask 叠加图在「查看分割结果」里看
+      imgUrl.value = frameFallbackRaw.value;
       frameLoading.value = true;
       // 结果修正模式：换帧即从预测文件载入该帧的点
       if (kind.value === 'result_points') loadResultFrame(idx);
@@ -1949,6 +2515,50 @@ window.__tapApp = createApp({
       }
     }
 
+    // One-click auto-segmentation: text-prompt selection + seed-frame selection +
+    // seed points for every animal; the backend writes prompt_points directly.
+    async function runAutoSeed() {
+      if (!curVideoName.value || discoverBusy.value) return;
+      discoverBusy.value = true;
+      autoSeedBusy.value = true;
+      discoverCands.value = [];
+      discoverSel.value = [];
+      discoverPreview.value = '';
+      discoverMsg.value = 'Selecting a text prompt and a seed frame (about 30–60 s)…';
+      try {
+        const r = await API(`/pipeline/${curProject.value}/auto_seed`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ video: curVideoName.value }),
+        });
+        const f = Number(r.ann_frame_idx || 0);
+        const vk = vkey();
+        if (!store.value[vk]) store.value[vk] = {};
+        const bag = {};
+        Object.entries(r.id_points || {}).forEach(([id, pts]) => {
+          bag[id] = (pts || []).map(([x, y]) => ({ x, y }));
+        });
+        store.value[vk]['prompt_points'] = { [f]: bag };
+        // Backend synced dataset.ids to the detected 1..N; update local cfg so ID buttons refresh
+        if (curProjectCfg.value?.dataset) {
+          curProjectCfg.value.dataset.ids = Array.from({ length: Number(r.n_ids) || 0 }, (_, i) => i + 1);
+        }
+        dirty.value[akey()] = false;
+        unsavedFrames.value[akey()] = [];
+        await setFrame(f);
+        discoverPreview.value = `${r.preview_url}?_=${Date.now()}`;
+        discoverMsg.value = `Auto-segment done: prompt "${r.prompt}", frame ${f + 1}, `
+                          + `${r.n_ids} animals, min gap ${r.gap}px (saved)`
+                          + (r.warning ? `; ${r.warning}` : '');
+        redraw();
+      } catch (e) {
+        discoverMsg.value = 'Auto-segment failed: ' + (e.message || String(e));
+        notify(discoverMsg.value, 'error');
+      } finally {
+        discoverBusy.value = false;
+        autoSeedBusy.value = false;
+      }
+    }
+
     function clearDiscover() {
       discoverCands.value = [];
       discoverSel.value = [];
@@ -2054,9 +2664,12 @@ window.__tapApp = createApp({
       }
     }
 
-    function useAnchorSuggest(frameIdx0Based) {
+    async function useAnchorSuggest(frameIdx0Based) {
       goFrame(frameIdx0Based);
       anchorSuggestShow.value = false;
+      // Anchor annotation lives on the Inference page; switch there if needed
+      await switchTab('infer');
+      if (tab.value !== 'infer') return;
       kind.value = 'anchor_points';  // 跳到锚帧标注模式
       // 自动保存空帧，让后端创建 anchor 文件（可选；也可以让用户手动保存）
       setTimeout(() => {
@@ -2066,15 +2679,20 @@ window.__tapApp = createApp({
       }, 300);
     }
 
-    function redraw() {
-      const canvas = cv.value;
+    function bagForKind(kindName) {
+      const vk = vkey();
+      return store.value[vk]?.[kindName]?.[frameIdx.value] || {};
+    }
+
+    // Draw one kind's points onto a canvas (first segmentation / refine / inference each own a canvas)
+    function drawPoints(canvas, bag, withCands = false, highlight = true) {
       if (!canvas || !imgNaturalW.value) return;
       const ctx = canvas.getContext('2d');
       // 清屏并画点（图片由 <img> 渲染，canvas 只叠加标注点）
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       // 画所有 ID 的点
       ids.value.forEach(id => {
-        const pts = allPoints.value[id] || [];
+        const pts = bag[id] || [];
         ctx.fillStyle = idColor(id);
         ctx.strokeStyle = '#fff';
         ctx.lineWidth = 2;
@@ -2108,8 +2726,8 @@ window.__tapApp = createApp({
           ctx.font = 'bold 11px sans-serif';
           ctx.textAlign = 'center';
           ctx.fillText((neg ? '-' : '') + i, p.x, p.y - 10);
-          // Selected point: white dashed ring
-          if (isSelPt(id, i)) {
+          // Selected point: white dashed ring (only for the set being edited)
+          if (highlight && isSelPt(id, i)) {
             ctx.beginPath();
             ctx.arc(p.x, p.y, 12, 0, Math.PI * 2);
             ctx.strokeStyle = '#fff';
@@ -2121,7 +2739,8 @@ window.__tapApp = createApp({
         });
       });
 
-      // Candidates: cyan = accepted, grey = excluded; click a ring to toggle
+      // Candidates only on the first-segmentation canvas: cyan = accepted, grey = excluded
+      if (!withCands) return;
       discoverCands.value.forEach((c, i) => {
         const on = discoverSel.value[i] !== false;
         ctx.beginPath();
@@ -2142,6 +2761,23 @@ window.__tapApp = createApp({
           ctx.stroke();
         }
       });
+    }
+
+    function redraw() {
+      if (tab.value === 'infer') {
+        // Page ④ draws both: top annotation canvas (anchor / shared) and bottom prediction-refine canvas
+        const predOn = kind.value === 'result_points';
+        const annoKind = predOn ? lastAnnoKind.value : kind.value;
+        drawPoints(cvInf.value, bagForKind(annoKind), false, !predOn);
+        drawPoints(cvPred.value, bagForKind('result_points'), false, predOn);
+        return;
+      }
+      if (tab.value !== 'segment') return;
+      // Page ② draws both: first segmentation (prompt) and refine (correct)
+      const segOn = kind.value === 'prompt_points';
+      const fixOn = kind.value === 'correct_points';
+      drawPoints(cvSeg.value, bagForKind('prompt_points'), true, segOn);
+      drawPoints(cvFix.value, bagForKind('correct_points'), false, fixOn);
     }
 
     function checkSaved() {
@@ -2165,8 +2801,8 @@ window.__tapApp = createApp({
     }
 
     // ===== canvas 点击：添加点 =====
-    function onCanvasClick(e) {
-      const canvas = cv.value;
+    function onCanvasClick(e, canvasOverride = null) {
+      const canvas = canvasOverride || e.currentTarget || cv.value;
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
       // 物理像素坐标
@@ -2176,9 +2812,11 @@ window.__tapApp = createApp({
       const scale = canvas.width / Math.max(rect.width, 1);
       const hitR = 12 * scale;
 
-      // 1) Click a candidate ring: toggle accept, do not add a point
-      const ci = discoverCands.value.findIndex(c => Math.hypot(c.x - x, c.y - y) <= hitR);
-      if (ci >= 0) { toggleCand(ci); return; }
+      // 1) Click a candidate ring: toggle accept, do not add a point (candidates belong to the first pass)
+      if (kind.value === 'prompt_points') {
+        const ci = discoverCands.value.findIndex(c => Math.hypot(c.x - x, c.y - y) <= hitR);
+        if (ci >= 0) { toggleCand(ci); return; }
+      }
 
       // 2) Result-correction mode: select a point, then click the target spot to move it there.
       //    No adding or deleting — the row count must match the anchor keypoints.
@@ -2263,13 +2901,38 @@ window.__tapApp = createApp({
       touch(); redraw();
     }
 
+    // ---- Single-seed-frame guard: prompt / anchor may only live on one frame ----
+    const _SINGLE_FRAME_KINDS = ['prompt_points', 'anchor_points', 'shared_template_points'];
+    function _otherAnnFrames(k) {
+      const bag = store.value[vkey()]?.[k] || {};
+      return Object.keys(bag).map(Number)
+        .filter(f => f !== frameIdx.value
+                  && Object.values(bag[f] || {}).some(arr => (arr || []).length))
+        .sort((a, b) => a - b);
+    }
+    const multiAnnFrames = computed(() => (
+      videoSelected.value && _SINGLE_FRAME_KINDS.includes(kind.value)
+        ? _otherAnnFrames(kind.value) : []));
+    function clearOtherFrames() {
+      const frames = multiAnnFrames.value;
+      if (!frames.length) return;
+      const bag = store.value[vkey()]?.[kind.value] || {};
+      frames.forEach(f => { delete bag[f]; });
+      const kk = akey();
+      unsavedFrames.value[kk] = (unsavedFrames.value[kk] || []).filter(x => x === frameIdx.value);
+      notify(`Cleared points on frame ${frames.map(f => f + 1).join(', ')}. `
+             + `Seed frame is now ${frameIdx.value + 1}.`, 'success');
+      redraw();
+    }
+
     // ---- Unsaved-edit guard: warn before switching page or mode ----
     function _hasUnsaved() {
       if (!videoSelected.value) return false;
       const k = akey();
       if (kind.value === 'result_points') return predDirty.value;
       if (dirty.value[k]) return true;
-      if (kind.value === 'correct_points' && (unsavedFrames.value[k] || []).length) return true;
+      // Page ② has two canvases: warn about unsaved refine points even while on the first pass
+      if ((unsavedFrames.value[`${vkey()}|correct_points`] || []).length) return true;
       return false;
     }
 
@@ -2293,6 +2956,10 @@ window.__tapApp = createApp({
             await saveAllCorrections(true);
           } else {
             await savePoints();
+            // The first-pass page may also hold unsaved refine corrections
+            if ((unsavedFrames.value[`${vkey()}|correct_points`] || []).length) {
+              await saveAllCorrections(true);
+            }
           }
         } catch (e) {
           notify('Save failed: ' + (e.message || e), 'error');
@@ -2311,6 +2978,7 @@ window.__tapApp = createApp({
       if (kind.value === k) return;
       if (!(await _maybeSaveBeforeLeave())) return;
       kind.value = k;
+      if (k === 'anchor_points' || k === 'shared_template_points') lastAnnoKind.value = k;
       // 结果修正的数据来自推理产物而不是标注文件，走独立加载路径
       if (k === 'result_points') {
         predStatus.value = 'Loading predictions…';
@@ -2325,6 +2993,94 @@ window.__tapApp = createApp({
         // 底图来源随模式变化（修正模式=mask 叠加图），必须重载当前帧，否则看到的还是旧底图
         if (reloadImg && frameList.value.length) setFrame(frameIdx.value);
       });
+    }
+
+    // ===== Page ②: each canvas is bound to one annotation kind =====
+    // Clicking a canvas switches the edit target first, then drops the point so the first click is not lost
+    async function ensureKind(k) {
+      if (kind.value === k) return;
+      kind.value = k;
+      const key = akey();
+      if (!loadedAnn.value[key]) await loadAnnotationIfNeeded();
+      redraw();
+      savedThisFrame.value = checkSaved();
+    }
+    async function onSegCanvasClick(e) {
+      const canvas = e.currentTarget;
+      await ensureKind('prompt_points');
+      onCanvasClick(e, canvas);
+    }
+    async function onFixCanvasClick(e) {
+      const canvas = e.currentTarget;
+      await ensureKind('correct_points');
+      onCanvasClick(e, canvas);
+    }
+    async function onFixCanvasDown(e) {
+      const canvas = e.currentTarget;
+      await ensureKind('correct_points');
+      onCanvasDown(e, canvas);
+    }
+
+    // Correction points on the current frame (independent of the active kind)
+    const corrCountFix = computed(() => {
+      const bag = bagForKind('correct_points');
+      return Object.values(bag).reduce((s, a) => s + ((a && a.length) || 0), 0);
+    });
+
+    // ===== Page ④ prediction refine (its own final step) =====
+    // The top canvas always edits anchor / shared_template; only the bottom canvas edits predictions.
+    async function ensurePredKind() {
+      kind.value = 'result_points';
+      // Cache key includes video/frame; reload whenever it changes
+      if (!predLoaded.value || !predFrames.value[predKey()]) await loadResultFrame(frameIdx.value);
+      redraw();
+    }
+    // The page ④ prediction-refine canvas loads by default: auto-load on tab entry / frame / video change
+    // (does not switch the annotation kind and never auto-jumps, so the top annotation is unaffected)
+    watch(() => [tab.value, frameIdx.value, vkey()], async () => {
+      if (tab.value !== 'infer' || !videoSelected.value) return;
+      if (kind.value === 'result_points') return;   // setFrame handles loading in this mode
+      if (!predFrames.value[predKey()]) await loadResultFrame(frameIdx.value, false);
+    });
+    async function onInfCanvasClick(e) {
+      const canvas = e.currentTarget;
+      if (kind.value === 'result_points') {
+        kind.value = lastAnnoKind.value;
+        if (!loadedAnn.value[akey()]) await loadAnnotationIfNeeded();
+      }
+      onCanvasClick(e, canvas);
+    }
+    async function onInfCanvasDown(e) {
+      const canvas = e.currentTarget;
+      if (kind.value === 'result_points') {
+        kind.value = lastAnnoKind.value;
+        if (!loadedAnn.value[akey()]) await loadAnnotationIfNeeded();
+      }
+      onCanvasDown(e, canvas);
+    }
+    async function onPredCanvasClick(e) {
+      const canvas = e.currentTarget;
+      await ensurePredKind();
+      onCanvasClick(e, canvas);
+    }
+    async function onPredCanvasDown(e) {
+      const canvas = e.currentTarget;
+      await ensurePredKind();
+      onCanvasDown(e, canvas);
+    }
+    async function pickPredId(id) {
+      await ensurePredKind();
+      curId.value = id;
+      redraw();
+    }
+    async function pickPredPoint(id, i) {
+      await ensurePredKind();
+      curId.value = id;
+      selectPoint(id, i);
+    }
+    async function goPredFrame(i) {
+      await ensurePredKind();
+      goFrame(i);
     }
 
     async function applyPromptToAnchor() {
@@ -2388,6 +3144,20 @@ window.__tapApp = createApp({
         return;
       }
 
+      // 单帧约束：同一文件只能存一帧，多帧会互相覆盖 → 直接拒绝并提示清空
+      if (_SINGLE_FRAME_KINDS.includes(kind.value)) {
+        const others = _otherAnnFrames(kind.value);
+        if (others.length) {
+          notify(`Only one frame can be annotated: points also exist on frame `
+                 + `${others.map(f => f + 1).join(', ')}. Clear them first (button next to Save).`, 'error');
+          return;
+        }
+        if (!Object.values(curFrameAnn(false)).some(arr => (arr || []).length)) {
+          notify('No points on this frame to save', 'error');
+          return;
+        }
+      }
+
       const payload = kind.value === 'prompt_points'
         ? { ann_frame_idx: frameIdx.value, id_points: {} }
         : { frame: frameIdx.value, id_points: {} };
@@ -2425,41 +3195,30 @@ window.__tapApp = createApp({
     // ===== 页签切换 =====
     let runTabTimer = null;
     async function switchTab(t) {
-      // Only the annotate page needs guarding
-      if (tab.value === 'annotate' && t !== 'annotate') {
+      // Both annotation pages share the same stored points, so guard on leaving either
+      if ((tab.value === 'segment' || tab.value === 'infer') && t !== tab.value) {
         if (!(await _maybeSaveBeforeLeave())) return;
       }
       tab.value = t;
-      if (t === 'run') {
+      if (t === 'segment' || t === 'infer') _lastAnnoPage = t;
+
+      if (t === 'load' || t === 'segment' || t === 'train' || t === 'infer') {
         refreshStatus();
         loadGpus();
         if (runTabTimer) clearInterval(runTabTimer);
         runTabTimer = setInterval(() => { refreshStatus(); loadJobs(); loadGpus(); }, 5000);
-      } else {
-        if (runTabTimer) { clearInterval(runTabTimer); runTabTimer = null; }
-        if (t === 'results') loadResults();
-        else if (t === 'curves') loadCurves();
-        else if (t === 'settings') { loadParams(curProjectCfg.value); configSaved.value = false; }
-        else if (t === 'annotate') nextTick(redraw);
+      } else if (runTabTimer) {
+        clearInterval(runTabTimer);
+        runTabTimer = null;
       }
+
+      if (t === 'train') { loadCurves(); loadResults(); }
+      else if (t === 'infer') { loadResults(); nextTick(redraw); }
+      else if (t === 'segment') nextTick(redraw);
+      else if (t === 'settings') { loadParams(curProjectCfg.value); configSaved.value = false; }
     }
 
     // ===== 运行 =====
-    const sharedTemplate = ref(false);
-    async function setSharedTemplate(v) {
-      try {
-        await API(`/pipeline/${curProject.value}/shared_template`,
-                  { method: 'POST', body: JSON.stringify({ enabled: v }) });
-        sharedTemplate.value = v;
-        notify(v ? 'Shared template on: label one animal only'
-                 : 'Shared template off: every animal must be labeled', 'info');
-        await refreshStatus();
-      } catch (e) {
-        sharedTemplate.value = !v;   // 回滚勾选状态
-        notify('Toggle failed: ' + (e.message || e), 'error');
-      }
-    }
-
     async function refreshStatus() {
       if (!curProject.value) return;
       try {
@@ -2468,10 +3227,6 @@ window.__tapApp = createApp({
         const q = pick ? `?videos=${encodeURIComponent(pick.join(','))}` : '';
         const r = await API(`/pipeline/${curProject.value}/status${q}`);
         status.value = r;
-        const inf = (r.stages || []).find(s => s.key === 'infer');
-        if (inf && inf.detail && 'shared_template' in inf.detail) {
-          sharedTemplate.value = !!inf.detail.shared_template;
-        }
         if (r.active_job && (!activeJob.value || activeJob.value.id !== r.active_job.id)) {
           activeJob.value = r.active_job;
           connectJob(r.active_job.id);
@@ -2488,7 +3243,7 @@ window.__tapApp = createApp({
     }
 
     async function runAll() {
-      if (!confirm('Run segment → prepare → train → infer in order? Completed stages are skipped.')) return;
+      if (!confirm('Run segment → prepare → train → infer (incl. occlusion check) in order? Completed stages are skipped.')) return;
       await runStage('all');
     }
 
@@ -2536,12 +3291,13 @@ window.__tapApp = createApp({
         else if (st === 'cancelled') notify(`${lbl} cancelled`);
         else notify(`${lbl} failed${finished.error ? ': ' + finished.error : ''}`, 'error');
         refreshStatus();
-        if (tab.value === 'results') loadResults();
+        refreshStatus();
+        if (tab.value === 'train' || tab.value === 'infer') loadResults();
       });
       evtSource.onerror = () => { console.warn('SSE connection lost; the browser will reconnect automatically'); };
     }
 
-    async function runStage(stage) {
+    async function runStage(stage, sharedTemplate = null) {
       try {
         // 每阶段独立 GPU，未选则 fallback 全局 gpuInput
         const gpus = _gpuStr(stage);
@@ -2550,6 +3306,7 @@ window.__tapApp = createApp({
           body: JSON.stringify({
             project: curProject.value, stage,
             gpus, only: onlyPayload(),
+            shared_template: sharedTemplate,
           }),
         });
         activeJob.value = j;
@@ -2598,7 +3355,7 @@ window.__tapApp = createApp({
         notify('Delete failed: ' + (e.message || String(e)), 'error');
       }
       await refreshStatus();
-      if (tab.value === 'results') await loadResults();
+      if (tab.value === 'train' || tab.value === 'infer') await loadResults();
     }
 
     // ===== 结果 =====
@@ -2821,7 +3578,7 @@ window.__tapApp = createApp({
     async function initPredPreview() {
       const opts = pvVideoOptions.value;
       if (!opts.length) {
-        pv.value = { video: '', id: '', ids: [], allIds: false, frames: [], byFrame: {},
+        pv.value = { video: '', id: '', ids: [], allIds: true, frames: [], byFrame: {},
                      idx: 0, imgUrl: '', error: '', pointsById: [] };
         return;
       }
@@ -3258,7 +4015,7 @@ window.__tapApp = createApp({
 
     // ===== 键盘 =====
     function onKey(e) {
-      if (tab.value !== 'annotate') return;
+      if (tab.value !== 'segment' && tab.value !== 'infer') return;
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
       const k = e.key;
       if (k === 'ArrowLeft') { goFrame(frameIdx.value - 1); e.preventDefault(); }
@@ -3289,8 +4046,9 @@ window.__tapApp = createApp({
       repoPath, projects, curProject, curProjectCfg, showCreate, newProj,
       curVideo, role, kind, annFrame, fixLabel, corrFrames, corrCountThisFrame,
       loadCorrections, delCorrection, runCorrect, fixFromSeg,
-      tabs, tab, status, gpuInput, stageGpus, gpuList, gpuLoading, gpuError, loadGpus, batchSuggestion,
-      sharedTemplate, setSharedTemplate,
+      tabs, tab, showLog, segStages, trainStages, annoPageFor,
+      status, gpuInput, stageGpus, gpuList, gpuLoading, gpuError, loadGpus, batchSuggestion,
+      segStage, inferStage, runStage, cancelJob,
       runVideos, runVideoSummary, trainVideoNames, toggleRunVideo, selectAllRunVideos,
       activeJob, jobs, jobLog, logBox,
       stageLabel, barWidth, barClass, pctText, progressLabel, elapsed,
@@ -3302,12 +4060,16 @@ window.__tapApp = createApp({
       toggleSegPlay, onSegImgLoad, segSeek,
       paramValues, paramFields, videoGroups, allVideoNames,
       short, shortPath, pretty, detailText,
-      switchTab, refreshStatus, loadJobs, runAll, runStage, cancelJob, clearStage, connectJob,
+      switchTab, refreshStatus, loadJobs, runAll, clearStage, connectJob,
       clearVideo, stageHasAny,
       loadResults, loadPredVideos, loadPredFrames, onPvImgLoad, drawPv, downloadZip,
       addVideo, removeVideo, saveConfig, addNewId, renameId, removeId,
       frameList, frameIdx, frameLoading, frameError, imgUrl,
-      imgNaturalW, imgNaturalH, cv, canvasW, canvasH, displayW, displayH,
+      imgNaturalW, imgNaturalH, cv, cvSeg, cvFix, cvInf, cvPred, lastAnnoKind, annoKindActive, annoBag, canvasW, canvasH, displayW, displayH,
+      bagForKind, ensureKind, onSegCanvasClick, onFixCanvasClick, onFixCanvasDown, corrCountFix,
+      ensurePredKind, onInfCanvasClick, onInfCanvasDown, onPredCanvasClick, onPredCanvasDown,
+      pickPredId, pickPredPoint, goPredFrame,
+      ensureAnnoKind, annoSelect, annoRemoveAt, annoRemoveLast, annoDeleteSelected, annoClear,
       allPoints, curId, savedThisFrame, selectMode,
       ids, videos,
       curRole, curVideoName, curRoleLabel, videoSelected,
@@ -3315,8 +4077,9 @@ window.__tapApp = createApp({
       onCanvasDown, onCanvasMove, onCanvasUp,
       predLoaded, predEdited, predStatus, restorePredFrame,
       removeLastOf, removePointAt, clearId, switchKind, savePoints, applyPromptToAnchor,
-      runDiscover, acceptDiscover, clearDiscover, toggleCand, setAllCands, discoverSelCount,
-      discoverBusy, discoverCands, discoverMsg, discoverPreview,
+      multiAnnFrames, clearOtherFrames,
+      runDiscover, runAutoSeed, acceptDiscover, clearDiscover, toggleCand, setAllCands, discoverSelCount,
+      discoverBusy, discoverCands, discoverMsg, discoverPreview, autoSeedBusy,
       selPt, selectPoint, isSelPt, deleteSelectedPoint,
       goFrame, retryFrame, redraw, doCreate,
       unsavedCorrCount, saveAllCorrections,

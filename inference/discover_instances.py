@@ -3,6 +3,7 @@
 
 流程：用户在一只动物上打了点（或已经有该帧的分割 mask）→ 取这只的框当样例 →
 一次前向得到这一帧上所有同类实例的掩码、分数和"最靠内"的代表点。
+另外提供 action=auto_seed：按同一批文字候选自动挑提示词与播种帧，产出 prompt_points。
 产出的只是**候选点**，供前端确认后才写入 prompt_points，本脚本不碰任何标注文件。
 
 两种用法：
@@ -106,6 +107,10 @@ def load_processor(ckpt: str, gpu: str, conf: float):
 
 def handle(req: Dict, proc, ckpt: str, gpu: str) -> Dict:
     from PIL import Image
+
+    if req.get("action") == "auto_seed":
+        from text_seed import run_auto_seed
+        return run_auto_seed(proc, req)
 
     frames_dir = Path(req["frames_dir"])
     frames = list_frames(frames_dir)
@@ -223,7 +228,7 @@ def handle(req: Dict, proc, ckpt: str, gpu: str) -> Dict:
         "frame_name": img_path.name,
         "image_size": [W, H],
         "source": source,
-        "exemplar_box": [round(v, 1) for v in box_px],
+        "exemplar_box": ([round(v, 1) for v in box_px] if box_px is not None else None),
         "exemplar_score": (round(exemplar_score, 4) if exemplar_score is not None else None),
         "conf_thr": conf,
         "n_instances": len(instances),

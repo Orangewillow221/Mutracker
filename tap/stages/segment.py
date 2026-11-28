@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from ..config import ProjectConfig, VideoSpec
+from ..formats import frame_size, validate_point_json, _FRAME_EXTS
 from ..util import log, run_cmd, stage_done, mark_done, config_fingerprint, parse_only
 
 KIT = Path(__file__).resolve().parents[2] / "segmentation" / "sam3_kit"
@@ -19,9 +20,8 @@ SWAPFIX = KIT / "fix_id_swaps.py"
 
 
 def _n_frames(v: VideoSpec) -> int:
-    exts = {".png", ".jpg", ".jpeg"}
     return sum(1 for f in v.frames.iterdir()
-               if f.is_file() and f.suffix.lower() in exts)
+               if f.is_file() and f.suffix.lower() in _FRAME_EXTS)
 
 
 def _covered_frames(masks_dir: Path) -> set:
@@ -49,6 +49,10 @@ def _run_one(cfg: ProjectConfig, v: VideoSpec, out_root: Path, gpu: str) -> None
     seg_cfg = cfg.sec("segmentation")
     masks_dir = out_root / v.name / "masks"
     swapfix_dir = Path(str(masks_dir) + "_swapfix")
+
+    # 播种点严格校验：单帧、帧号/坐标在范围内、至少一个点
+    validate_point_json(v.prompt_points, kind="prompt", n_frames=_n_frames(v),
+                        img_wh=frame_size(v.frames))
 
     # tracker 产物 mask 不完整（含上次中途中断）→ 清空重跑，否则续用
     if not _is_complete(v, masks_dir):

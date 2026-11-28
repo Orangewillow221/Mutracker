@@ -69,13 +69,20 @@ python -c "from huggingface_hub import hf_hub_download as d; print(d('facebook/s
 ```bash
 cd /path/to/trackanypoint
 
+# 先激活 Web 服务环境（必须是 eloftr_web：它自带 cv2，换成没有 cv2 的环境分割预览会 500）
+conda activate eloftr_web
+
 # 前台跑（推荐，能实时看日志，Ctrl+C 停止）
-/path/to/envs/eloftr_web/bin/python -m tap_web --host 0.0.0.0 --port 8899
+python -m tap_web --host 0.0.0.0 --port 8899
 
 # 后台跑
-nohup /path/to/envs/eloftr_web/bin/python -m tap_web --host 0.0.0.0 --port 8899 \
+nohup python -m tap_web --host 0.0.0.0 --port 8899 \
     > /path/to/logs/tap_web.log 2>&1 &
 ```
+
+> 若终端提示 `conda: command not found` 或 `activate` 不可用，先执行
+> `source "$(conda info --base)/etc/profile.d/conda.sh"`（或 `conda init bash` 后重开终端），再 `conda activate eloftr_web`。
+> 不要把解释器写死成 `.../envs/eloftr_web/bin/python`：先激活环境、再用 `python` 启动，才能保证子进程和依赖都来自同一环境。
 
 启动后打开：http://127.0.0.1:8899
 
@@ -209,6 +216,14 @@ ssh -NL 8899:127.0.0.1:8899 <服务器地址>
   两种方法都要求该视频已有分割 mask；点候选会跳到该帧。
 - **按视频清空**：分割 / 推理 / 遮挡检测可按视频单独清空，只删选中视频的产物；准备数据集与训练仍是项目级整体清空。
 
+**标注校验（出错即停，不做静默兜底）**：
+
+- 提示点 / 标注全部动物 / 单模板都只允许**一帧播种**。如果在多帧上都点了点，保存会被拒绝并列出帧号，点旁边的 **清空其它帧** 可一键去掉其它帧的点。
+- 保存时还会拒绝：帧号越界、所有 ID 都没有点、坐标非有限值。
+- 分割、推理、遮挡检测在读标注文件前会再校验一次：多帧结构（`frames` / `frame_points`）、坐标落在画面外、点结构不是 `[x, y]` 都会直接报错并指出文件与具体位置，不会带着错误标注继续跑。
+- 不要求每个配置 ID 都标注：某个 ID 晚出现或本次不追踪是合法用法；但**一个点都没有**的文件会被拒绝。
+- 历史文件若没有帧字段（例如 manyfly 20 段的 anchor），按第 0 帧处理，保持兼容。
+
 ### 4. 分割
 
 **运行** 页 → **分割实例** 卡片 → 点 ▶ **运行**。
@@ -237,7 +252,7 @@ ssh -NL 8899:127.0.0.1:8899 <服务器地址>
 - **model_config（训练时）**：`eloftr_full`（原版稠密粗匹配） / `eloftr_full_sparse`（加速版稀疏粗匹配）
 - **backbone（训练时）**：`RepVGG`（默认） / `HRNet-W32`（ImageNet 预训练）。与 model_config 正交，四种组合各自使用独立的产物目录后缀，互不覆盖
 - **model_config（推理时）**：空 = 继承训练配置，也可以单独切换（方便 A/B）。注意下拉里只有「继承 / 原版 / 加速版」，**backbone 始终继承训练配置**
-- **距离限制**：默认 auto（相邻帧质心位移 p99.9 × 2），只有两个选项 —— 开启 / 关闭
+- **距离限制**：默认关闭（`search_radius_px: 0`）；开启时自动用相邻帧质心位移 p99.9 × 2 作为搜索半径，只有两个选项 —— 开启 / 关闭
 
 **遮挡检测（cycle）**：运行页的 **遮挡检测** 卡片可按视频单独运行。做法是循环一致性——把预测点反向匹配回锚点帧，回投距离超过 `cycle_thr` 的点判为遮挡（阈值在结果页可调，单位是 832 像素空间）。结果写成 `*_cycle.txt` sidecar，**不修改** pred；结果页勾选「遮挡空心」后，被遮挡的点画成空心。
 
@@ -311,4 +326,4 @@ A: 分割预览弹窗走缩略图（1280 宽），标注/修正视图是原尺�
 A: tqdm 的逐帧进度行现在按 5% 采样保留（避免刷屏拖死浏览器），要看精确进度请看卡片上的进度条；日志里仍会保留真实内容行（如 `frame N: mem=...`）。
 
 **Q: 启动服务后分割预览报 500「请用 eloftr_web 环境启动服务」？**
-A: 当前解释器没有 cv2。请用 `eloftr_web` 环境的 Python 启动（见第二章）。
+A: 当前解释器没有 cv2。请先 `conda activate eloftr_web` 再启动服务（见第二章）。

@@ -59,11 +59,12 @@ conda run -n sleap pip install -r <(grep -A200 '  - pip:' environments/sleap.yml
 # Or install directly from the pip list in environments/sleap.yml
 ```
 
-The Web service **must** be started with the `eloftr_web` interpreter (an environment without cv2 will return 500 for segmentation previews):
+Activate the `eloftr_web` environment first, then start the web service (an environment without cv2 will return 500 for segmentation previews):
 
 ```bash
 cd /path/to/trackanypoint
-/path/to/envs/eloftr_web/bin/python -m tap_web --host 0.0.0.0 --port 8899
+conda activate eloftr_web
+python -m tap_web --host 0.0.0.0 --port 8899
 ```
 
 Evaluation runs as a subprocess calling `evaluation/run_eval.py`; the interpreter is controlled by `TAP_PYTHON_SLEAP` (defaults to the current Python).
@@ -233,7 +234,7 @@ python run_pipeline.py --config configs/my_video.yaml --stage infer --only test1
   relies on the test video's masks (edge tracing + occlusion by other targets). **Checkpoint is determined by `inference.ckpt`**:
   `best` = automatically selects the lowest val_loss checkpoint under `logs/tb_logs/<exp_name>`; or specify a `.ckpt` path (absolute or relative to repo root).
   Model architecture is taken from `inference.model_config` (defaults to inheriting `training.model_config`); both must match.
-  Distance limit is controlled by `search_radius_px` (`auto` computes from p99.9 of inter-frame centroid displacement × multiplier on test video masks,
+  Distance limit is controlled by `search_radius_px` and defaults to `0` (disabled; `auto` computes from p99.9 of inter-frame centroid displacement × multiplier on test video masks,
   cached in `outputs/<name>/auto_search_radius.json`).
 - **Outputs**: `outputs/<name>/match[variant]/<video>/id_<KK>/frameB_<FRAME>_id_<KK>_pred.txt`
   (each file has K lines = K keypoint coordinates for that ID), log: `.../<video>.log`.
@@ -362,7 +363,7 @@ Key points:
 
 | Field | Default | Description |
 |---|---|---|
-| `search_radius_px` | `auto` | Distance limit (pixels). `auto` (default) = p99.9 of inter-frame centroid displacement × multiplier, scaled to 832 inference space, cached in `outputs/<name>/auto_search_radius.json`; numeric = fixed pixels; `0`/`null` = unlimited. Constraint applies to both coarse and fine matching |
+| `search_radius_px` | `0` | Distance limit (pixels). Default `0`/`null` = unlimited; `auto` = p99.9 of inter-frame centroid displacement × multiplier, scaled to 832 inference space, cached in `outputs/<name>/auto_search_radius.json`; numeric = fixed pixels. Constraint applies to both coarse and fine matching |
 | `search_radius_auto_multiplier` | `2` | Auto radius multiplier; environment variable `TAP_AUTO_RADIUS_MULT` takes precedence (for sweep experiments) |
 | `blackout_other_ids` | `true` | Whether to occlude other targets |
 | `other_id_fill` | `bg_mean` | Occlusion fill: `bg_mean`/`zero` |

@@ -59,11 +59,12 @@ conda run -n sleap pip install -r <(grep -A200 '  - pip:' environments/sleap.yml
 # 或直接按 environments/sleap.yml 的 pip 清单安装
 ```
 
-Web 服务必须用 `eloftr_web` 解释器启动（换成没有 cv2 的环境，分割预览会 500）：
+Web 服务必须先激活 `eloftr_web` 环境再启动（换成没有 cv2 的环境，分割预览会 500）：
 
 ```bash
 cd /path/to/trackanypoint
-/path/to/envs/eloftr_web/bin/python -m tap_web --host 0.0.0.0 --port 8899
+conda activate eloftr_web
+python -m tap_web --host 0.0.0.0 --port 8899
 ```
 
 评估阶段以子进程调用 `evaluation/run_eval.py`，解释器由环境变量 `TAP_PYTHON_SLEAP` 指定（默认 = 当前 python）。
@@ -234,8 +235,8 @@ python run_pipeline.py --config configs/my_video.yaml --stage infer --only test1
   依赖该测试视频的 mask（描边 + 他虫遮挡）。**ckpt 由 `inference.ckpt` 决定**：
   `best` = 在 `logs/tb_logs/<exp_name>` 下自动选 val_loss 最低的 ckpt；也可填具体 `.ckpt` 路径（绝对路径或相对仓库根）。
   模型结构取 `inference.model_config`（缺省继承 `training.model_config`），两者必须一致。
-  距离限制由 `search_radius_px` 控制（`auto` 会依据测试视频 mask 质心相邻帧位移 p99.9 × 乘数自动算，
-  结果缓存于 `outputs/<name>/auto_search_radius.json`）。
+  距离限制由 `search_radius_px` 控制，默认 `0`（关闭；`auto` 会依据测试视频 mask 质心相邻帧位移
+  p99.9 × 乘数自动算，结果缓存于 `outputs/<name>/auto_search_radius.json`）。
 - **产物**：`outputs/<name>/match[variant]/<video>/id_<KK>/frameB_<FRAME>_id_<KK>_pred.txt`
   （每个文件 K 行为该 ID 的 K 个关键点坐标），日志 `.../<video>.log`。
 - **检查**：`ls .../<video>/id_01 | wc -l` 应≈该视频帧数；抽帧叠图看轨迹是否连续。
@@ -363,7 +364,7 @@ cfg.LOFTR.COARSE.SPARSE_QUERY = True
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
-| `search_radius_px` | `auto` | 距离限制（像素）。`auto`（默认/缺省）= 相邻帧质心位移 p99.9 × 乘数，换算到 832 推理空间并缓存于 `outputs/<name>/auto_search_radius.json`；数值 = 固定像素；`0`/`null` = 不限制。约束同时替换 coarse 与 fine matching |
+| `search_radius_px` | `0` | 距离限制（像素）。默认 `0`/`null` = 不限制；`auto` = 相邻帧质心位移 p99.9 × 乘数，换算到 832 推理空间并缓存于 `outputs/<name>/auto_search_radius.json`；数值 = 固定像素。约束同时替换 coarse 与 fine matching |
 | `search_radius_auto_multiplier` | `2` | auto 半径乘数；环境变量 `TAP_AUTO_RADIUS_MULT` 优先（便于扫描实验） |
 | `blackout_other_ids` | `true` | 是否遮挡其他目标 |
 | `other_id_fill` | `bg_mean` | 遮挡填充：`bg_mean`/`zero` |

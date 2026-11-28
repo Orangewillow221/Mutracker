@@ -70,13 +70,20 @@ Resolution order: `SAM3_CHECKPOINT` > `<repo>/checkpoints/sam3.pt` > `~/.cache/m
 ```bash
 cd /path/to/trackanypoint
 
+# Activate the web-service env first (must be eloftr_web: it ships cv2; an env without cv2 makes segmentation preview return 500)
+conda activate eloftr_web
+
 # Foreground (recommended: live logs, Ctrl+C to stop)
-/path/to/envs/eloftr_web/bin/python -m tap_web --host 0.0.0.0 --port 8899
+python -m tap_web --host 0.0.0.0 --port 8899
 
 # Background
-nohup /path/to/envs/eloftr_web/bin/python -m tap_web --host 0.0.0.0 --port 8899 \
+nohup python -m tap_web --host 0.0.0.0 --port 8899 \
     > /path/to/logs/tap_web.log 2>&1 &
 ```
+
+> If `conda: command not found` or `activate` is unavailable, run
+> `source "$(conda info --base)/etc/profile.d/conda.sh"` first (or `conda init bash` and reopen the terminal), then `conda activate eloftr_web`.
+> Do not hard-code `.../envs/eloftr_web/bin/python`: activate the env, then launch with `python`, so subprocesses and dependencies all come from the same env.
 
 Then open: http://127.0.0.1:8899
 
@@ -211,6 +218,14 @@ Saving writes the path back into the matching video entry of `project.yaml`, so 
   Both require existing segmentation masks for that video; clicking a candidate jumps to that frame.
 - **Clear per video**: segmentation / inference / occlusion artifacts can be cleared for the selected video only, leaving other videos untouched; prepare and train clear the whole project.
 
+**Annotation validation (fail fast, no silent fallbacks)**
+
+- Prompt / anchor / template annotations must live on **one seed frame**. If points exist on several frames, saving is rejected with the frame list; the **Clear other frames** button next to Save removes the others.
+- Saving is also rejected for an out-of-range frame, an annotation where no ID has any point, or non-finite coordinates.
+- Segmentation, inference and occlusion re-validate the file before running: multi-frame structures (`frames` / `frame_points`), points outside the image, or malformed `[x, y]` entries abort with the offending file and position.
+- Not every configured ID needs points (an ID may appear later or be untracked in this run), but a file with **no points at all** is rejected.
+- Legacy files without a frame field (e.g. manyfly 20-segment anchors) are treated as frame 0 to stay compatible.
+
 ### 4. Segment
 
 **Run** page → **Segment instances** card → ▶ **Run**.
@@ -311,4 +326,4 @@ A: The preview dialog uses thumbnails (1280 px wide) while annotate/correct view
 A: tqdm per-frame lines are sampled at 5% to keep the browser responsive; use the card progress bar for exact progress. Real content lines (e.g. `frame N: mem=...`) are still kept.
 
 **Q: Segmentation preview returns 500 "please start the service with the eloftr_web env"?**
-A: The current interpreter lacks cv2. Start with the `eloftr_web` environment's Python (see section 2).
+A: The current interpreter lacks cv2. Run `conda activate eloftr_web` before starting the service (see section 2).

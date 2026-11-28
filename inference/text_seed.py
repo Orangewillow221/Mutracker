@@ -1,0 +1,322 @@
+"""无标注点的自动播种：用一批文字提示自动找到"所有动物都在画面里"的一帧并生成种子点。
+
+思路来自 auto_seed_sam3：
+  1. 候选词逐个试（先在 1 帧上筛出前几名，再在 2 帧上验证稳定性），
+     按「去重后数量对上的帧占比、平均分」挑提示词；
+  2. 用该词按 stride 抽样若干帧，去重 + 去边缘 + 去碎片后统计实例数；
+  3. 动物数量取扫描帧检出数的众数（不预设）；数量对得上、彼此不粘连、面积相近的帧里，挑最开阔的一帧；
+  4. 每个实例取 points_per_id 个躯干点，返回 {"ann_frame_idx": N, "id_points": {...}}。
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Dict, List
+
+import cv2
+import numpy as np
+from PIL import Image
+from scipy.ndimage import distance_transform_edt
+
+# "animal" / "creature" / "object" 在多数显微/俯拍数据上检不出；物种词效果最好，
+# "small object" / "dark object" 不依赖物种名，作为兜底。
+CANDIDATE_PROMPTS = [
+    "mouse", "rat", "worm", "C. elegans", "drosophila", "insect", "fish", "zebrafish",
+    "ant", "bee", "spider", "beetle", "larva", "tadpole", "frog", "bird", "lizard",
+    "snake", "monkey", "cat", "dog", "pig", "cow", "sheep", "horse",
+    "small object", "dark object",
+]
+
+COLORS = [(255, 0, 0), (0, 255, 0), (0, 128, 255), (255, 255, 0), (255, 0, 255),
+          (0, 255, 255), (255, 128, 0), (128, 0, 255)]
+
+FRAME_EXTS = {".jpg", ".jpeg", ".png"}
+
+
+def list_frames(frames_dir: Path) -> List[Path]:
+    return sorted(p for p in Path(frames_dir).iterdir() if p.suffix.lower() in FRAME_EXTS)
+
+
+def dedupe(masks, scores, min_score, overlap_thr):
+    """按分数从高到低保留；与已保留实例重叠超过阈值就丢掉（碎片/重复框）。"""
+    kept = []
+    for k in np.argsort(-scores):
+        if scores[k] < min_score:
+            break
+        m = masks[k]
+        a = m.sum()
+        if a == 0:
+            continue
+        dup = False
+        for j in kept:
+            inter = np.logical_and(m, masks[j]).sum()
+            if inter / min(a, masks[j].sum()) > overlap_thr:
+                dup = True
+                break
+        if not dup:
+            kept.append(k)
+    return kept
+
+
+def min_gap(masks, scale: int = 4) -> float:
+    """实例两两间的最小像素间隙（降采样计算，返回原图尺度）。"""
+    small = [cv2.resize(m.astype(np.uint8), None, fx=1 / scale, fy=1 / scale,
+                        interpolation=cv2.INTER_NEAREST).astype(bool) for m in masks]
+    best = np.inf
+    for i in range(len(small)):
+        if not small[i].any():
+            return 0.0
+        dt = distance_transform_edt(~small[i])
+        for j in range(i + 1, len(small)):
+            if small[j].any():
+                best = min(best, dt[small[j]].min())
+    return float(best * scale)
+
+
+def filter_kept(masks, kept, border: int = 2, min_area_frac: float = 0.25):
+    """去掉贴图像边缘的实例（画面外误检、半只出画）和远小于中位面积的碎片。"""
+    out = []
+    for k in kept:
+        m = masks[k]
+        if (m[:border].any() or m[-border:].any()
+                or m[:, :border].any() or m[:, -border:].any()):
+            continue
+        out.append(k)
+    if out:
+        med = np.median([masks[k].sum() for k in out])
+        out = [k for k in out if masks[k].sum() >= min_area_frac * med]
+    return out
+
+
+def detect(proc, state, prompt, min_score, overlap_thr):
+    proc.reset_all_prompts(state)
+    out = proc.set_text_prompt(prompt, state)
+    scores = out["scores"].float().cpu().numpy()
+    masks = out["masks"].cpu().numpy().astype(bool)
+    masks = masks.reshape(len(masks), *masks.shape[-2:])
+    kept = filter_kept(masks, dedupe(masks, scores, min_score, overlap_thr))
+    return masks, scores, kept
+
+
+def body_points(mask, n: int):
+    """躯干上的 n 个点：取距离变换较深的核心区，沿主轴按分位数取点再吸附回去。"""
+    dt = distance_transform_edt(mask)
+    core = dt >= 0.5 * dt.max()
+    ys, xs = np.nonzero(core)
+    pts = np.stack([xs, ys], 1).astype(np.float64)
+    if n == 1 or len(pts) < 3:
+        k = int(np.argmax(dt[ys, xs]))
+        return [[int(xs[k]), int(ys[k])]]
+    c = pts.mean(0)
+    _, _, vt = np.linalg.svd(pts - c, full_matrices=False)
+    proj = (pts - c) @ vt[0]
+    out = []
+    for q in np.linspace(0.15, 0.85, n):
+        target = c + np.quantile(proj, q) * vt[0]
+        k = int(np.argmin(((pts - target) ** 2).sum(1)))
+        out.append([int(pts[k, 0]), int(pts[k, 1])])
+    return out
+
+
+def mode_count(counts) -> int:
+    """非零数量里的众数；并列取较大的（粘连被并块比固定误检更常见）。"""
+    vals, freq = np.unique([c for c in counts if c > 0], return_counts=True)
+    if len(vals) == 0:
+        return 0
+    return int(vals[freq == freq.max()].max())
+
+
+def _even_idxs(n_items: int, n: int) -> List[int]:
+    n = max(1, min(n, n_items))
+    return list(dict.fromkeys(np.linspace(0, n_items - 1, n).round().astype(int).tolist()))
+
+
+def _state(proc, path: Path):
+    return proc.set_image(Image.open(path).convert("RGB"))
+
+
+def pick_prompt(proc, frames, n_ids, min_score, overlap_thr, probe_frames=3, log=None):
+    """先 1 帧粗筛候选词，再用 probe_frames 帧验证，返回 (prompt, target_count, info)。"""
+    idxs = _even_idxs(len(frames), probe_frames)
+    first = frames[idxs[0]]
+    st = _state(proc, first)
+    rough = []
+    for p in CANDIDATE_PROMPTS:
+        _, scores, kept = detect(proc, st, p, min_score, overlap_thr)
+        rough.append((float(np.mean(scores[kept])) if kept else 0.0, len(kept), p))
+    rough = [r for r in rough if r[1] > 0]
+    if not rough:
+        raise ValueError("no candidate text prompt produced any instance; "
+                         "try a lower min_score or pass an explicit prompt")
+    rough.sort(reverse=True)
+    shortlist = [p for _, _, p in rough[:4]]
+    if log:
+        log("  rough:", [(p, n, round(s, 3)) for s, n, p in rough[:6]])
+
+    stats: Dict[str, Dict[str, list]] = {p: {"counts": [], "scores": []} for p in shortlist}
+    for i, idx in enumerate(idxs):
+        state = st if i == 0 else _state(proc, frames[idx])
+        for p in shortlist:
+            _, scores, kept = detect(proc, state, p, min_score, overlap_thr)
+            stats[p]["counts"].append(len(kept))
+            stats[p]["scores"].extend(scores[kept].tolist())
+
+    ranked = []
+    for p, s in stats.items():
+        target = n_ids or mode_count(s["counts"])
+        hit = (sum(c == target for c in s["counts"]) / len(idxs)) if target else 0.0
+        ms = float(np.mean(s["scores"])) if s["scores"] else 0.0
+        ranked.append((hit, ms, p, target))
+    ranked.sort(reverse=True)
+    hit, ms, prompt, target = ranked[0]
+    if ms == 0.0:
+        raise ValueError("auto prompt selection failed: best candidate detected nothing")
+    if log:
+        log("  prompt rank:", [(p, t, round(h, 2), round(m, 3)) for h, m, p, t in ranked])
+    return prompt, target, {"hit": hit, "mean_score": ms,
+                            "counts": stats[prompt]["counts"]}
+
+
+def scan_frames(proc, frames, prompt, min_score, overlap_thr, stride, max_frames, log=None):
+    """按 stride 抽样，返回每帧的 (idx, kept, masks, scores, gap, area_ratio)。"""
+    idxs = list(range(0, len(frames), max(1, stride)))[:max_frames]
+    rows = []
+    for idx in idxs:
+        state = _state(proc, frames[idx])
+        masks, scores, kept = detect(proc, state, prompt, min_score, overlap_thr)
+        if not kept:
+            rows.append((idx, [], None, None, 0.0, 0.0))
+            continue
+        ms = [masks[k] for k in kept]
+        areas = np.array([m.sum() for m in ms], dtype=np.float64)
+        ratio = float(areas.max() / max(1.0, np.median(areas)))
+        rows.append((idx, kept, masks, scores, min_gap(ms), ratio))
+    if log:
+        good = [(r[0], len(r[1]), round(r[4], 1), round(r[5], 2)) for r in rows if r[1]]
+        log("  scan:", good[:20])
+    return rows
+
+
+def choose_frame(rows, want: int):
+    """从扫描结果里选一帧：优先实例数正好等于 want，否则取最接近的（多的按分数砍掉）。
+
+    返回 (idx, kept, masks, scores, gap, mean_score, n_ids, warning)。
+    """
+    cands = []
+    for idx, kept, masks, scores, gap, ratio in rows:
+        if not kept or gap <= 0 or ratio > 2.5:
+            continue
+        cands.append((idx, kept, masks, scores, gap, ratio, float(np.mean(scores[kept]))))
+    best_detected = max((len(r[1]) for r in rows), default=0)
+    if not cands:
+        raise ValueError(f"auto-seed found no usable frame (max {best_detected} instances); "
+                         f"lower min_score and retry")
+
+    exact = [c for c in cands if len(c[1]) == want]
+    if exact:
+        pool = exact
+    else:
+        # abs 差最小；同差时偏向"多检"（可以砍到 want），再比间隙
+        pool = sorted(cands, key=lambda c: (abs(len(c[1]) - want), len(c[1]) < want, -c[4]))
+        pool = pool[:1]
+    pool.sort(key=lambda c: (c[4], c[6]), reverse=True)
+    idx, kept, masks, scores, gap, _ratio, mean_score = pool[0]
+
+    detected = len(kept)
+    if detected > want:
+        keep_set = set(sorted(kept, key=lambda k: -scores[k])[:want])
+        kept = [k for k in kept if k in keep_set]
+    n_ids = len(kept)
+    warning = ""
+    if detected != want:
+        if detected > n_ids:
+            warning = (f"该帧检出 {detected} 只（期望 {want}），已保留分数最高的 {n_ids} 只；"
+                       f"请在预览图核对")
+        else:
+            warning = (f"只找到 {detected} 只（期望 {want}），已按这一帧生成 {detected} 个 ID；"
+                       f"可调低 min_score 或改 n_ids 重试")
+    return idx, kept, masks, scores, gap, mean_score, n_ids, warning
+
+
+def run_auto_seed(proc, req: dict) -> dict:
+    """GUI 自动分割主流程；返回可直接写进 prompt_points 的结构 + 预览信息。"""
+    frames_dir = Path(req["frames_dir"])
+    frames = list_frames(frames_dir)
+    if not frames:
+        raise ValueError(f"no frames in {frames_dir}")
+
+    n_ids = int(req.get("n_ids") or 0)
+    min_score = float(req.get("min_score") or 0.4)
+    overlap_thr = float(req.get("overlap_thr") or 0.5)
+    points_per_id = int(req.get("points_per_id") or 3)
+    prompt = (req.get("prompt") or "auto").strip()
+    max_frames = int(req.get("max_frames") or 25)
+    logs = []
+    if req.get("verbose"):
+        def log(*args):
+            logs.append(" ".join(str(a) for a in args))
+    else:
+        def log(*_a):
+            return None
+
+    info = {}
+    if prompt in ("", "auto"):
+        # 动物数量不预设：pick_prompt 只用它算命中率，最终由扫描结果的众数决定
+        prompt, _target, info = pick_prompt(
+            proc, frames, n_ids, min_score, overlap_thr,
+            probe_frames=int(req.get("probe_frames") or 3), log=log)
+
+    stride = max(1, int(np.ceil(len(frames) / max(1, max_frames))))
+    rows = scan_frames(proc, frames, prompt, min_score, overlap_thr,
+                       stride, max_frames, log=log)
+
+    counts = [len(r[1]) for r in rows]
+    want = n_ids or mode_count(counts)
+    idx, kept, masks, _scores, gap, mean_score, n_ids, warning = choose_frame(rows, want)
+
+    ms = [masks[k] for k in kept]
+    cents = []
+    for m in ms:
+        ys, xs = np.nonzero(m)
+        cents.append((xs.mean(), ys.mean()))
+    order = sorted(range(len(ms)), key=lambda i: (cents[i][0], cents[i][1]))
+
+    id_points = {}
+    pts_all = []
+    for new_id, i in enumerate(order, start=1):
+        pts = body_points(ms[i], points_per_id)
+        id_points[str(new_id)] = pts
+        pts_all.append(pts)
+
+    overlay = req.get("overlay_out")
+    if overlay:
+        img = Image.open(frames[idx]).convert("RGB")
+        vis = np.array(img).astype(np.float32)
+        for k, m in enumerate([ms[i] for i in order]):
+            c = np.array(COLORS[k % len(COLORS)], np.float32)
+            vis[m] = vis[m] * 0.45 + c * 0.55
+        vis = vis.clip(0, 255).astype(np.uint8)
+        for k, pts in enumerate(pts_all):
+            for x, y in pts:
+                cv2.circle(vis, (x, y), 5, (255, 255, 255), -1)
+                cv2.circle(vis, (x, y), 5, (0, 0, 0), 1)
+            x, y = pts[0]
+            cv2.putText(vis, str(k + 1), (x + 8, y - 8), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.8, (255, 255, 255), 2)
+        Path(overlay).parent.mkdir(parents=True, exist_ok=True)
+        Image.fromarray(vis).save(overlay)
+
+    return {
+        "ok": True,
+        "action": "auto_seed",
+        "prompt": prompt,
+        "ann_frame_idx": int(idx),
+        "n_ids": int(n_ids),
+        "id_points": id_points,
+        "gap": round(float(gap), 1),
+        "mean_score": round(float(mean_score), 3),
+        "warning": warning,
+        "scan": {"stride": stride, "frames": len(frames), "checked": len(rows),
+                 "counts": counts},
+        "prompt_info": info,
+        "logs": logs,
+    }

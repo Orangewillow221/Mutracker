@@ -35,6 +35,32 @@ PALETTE = [
 ]
 
 
+def _ffmpeg_has_encoder(name: str) -> bool:
+    """当前环境里的 ffmpeg 是否带某个编码器（够用即可，失败按缺失处理）。"""
+    try:
+        out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"],
+                             capture_output=True, text=True, timeout=15).stdout
+    except Exception:
+        return False
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == name:
+            return True
+    return False
+
+
+def _video_codec_args() -> list:
+    """优先 libx264（带 preset）；缺失时退回内建 mpeg4。
+
+    精简版 ffmpeg 没有编译 x264，`-preset` 这个 AVOption 就不存在，
+    会直接报 "Unrecognized option 'preset'"。退回 mpeg4 可保证仍能出片。
+    """
+    if _ffmpeg_has_encoder("libx264"):
+        return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
+    print("[render] libx264 not available; falling back to mpeg4", file=sys.stderr, flush=True)
+    return ["-c:v", "mpeg4", "-q:v", "2"]
+
+
 def _color(id_str: str) -> tuple:
     try:
         n = int(id_str)
@@ -187,9 +213,9 @@ def main() -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     ff = subprocess.Popen(
         ["ffmpeg", "-y", "-loglevel", "error",
-         "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}", "-r", str(a.fps), "-i", "-",
-         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)],
+         "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}", "-r", str(a.fps), "-i", "-"]
+        + _video_codec_args()
+        + ["-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)],
         stdin=subprocess.PIPE, stderr=subprocess.PIPE,
     )
 

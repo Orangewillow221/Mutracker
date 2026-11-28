@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import re
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -42,6 +43,105 @@ def load_point_json(p: Path) -> Tuple[int, Dict[int, np.ndarray]]:
     frame = int(d.get(frame_key, 0))
     ids = {int(k): np.asarray(v, dtype=float).reshape(-1, 2)
            for k, v in d["id_points"].items()}
+    return frame, ids
+
+
+_FRAME_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
+
+
+def frame_size(frames_dir: Path):
+    """读首个有效帧的 (width, height)；读不到返回 None。"""
+    import cv2
+
+    for f in sorted(Path(frames_dir).iterdir()):
+        if f.is_file() and f.suffix.lower() in _FRAME_EXTS:
+            img = cv2.imread(str(f))
+            if img is not None:
+                return int(img.shape[1]), int(img.shape[0])
+    return None
+
+
+def validate_point_json(p: Path, kind: str = "prompt", n_frames: int | None = None,
+                        img_wh=None) -> Tuple[int, Dict[int, np.ndarray]]:
+    """严格校验 prompt / anchor 标注文件；任何异常都抛出带上下文的错误。
+
+    规则（不做静默兜底）：
+      - 只允许单帧播种，出现 frames / frame_points 等多帧结构直接拒绝；
+      - 帧键可为 ann_frame_idx 或 frame（两者都在时数值必须一致；都缺省为第 0 帧）；
+      - id_points 非空、至少一个 ID 有点、坐标有限；
+      - 给了 n_frames / img_wh 时校验帧号与坐标范围。
+    注意：不要求每个配置 ID 都有点——部分 ID 晚出现或本次不追踪是合法用法。
+    """
+    path = Path(p)
+    if not path.is_file():
+        raise FileNotFoundError(f"annotation file not found: {path}")
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise ValueError(f"{path}: invalid JSON: {e}")
+    if not isinstance(d, dict):
+        raise ValueError(f"{path}: top level must be a JSON object")
+
+    for key in ("frames", "frame_points", "multi_frame"):
+        if key in d:
+            raise ValueError(f"{path}: multi-frame annotation ('{key}') is not supported; "
+                             f"annotate exactly one seed frame")
+
+    fkey = "ann_frame_idx" if kind == "prompt" else "frame"
+    present = [k for k in ("ann_frame_idx", "frame") if k in d]
+    if not present:
+        # 历史文件（如 manyfly_20seg 的 anchor）不写帧键，语义等同第 0 帧
+        frame = 0
+    else:
+        fkey = present[0]
+        try:
+            frame = int(d[fkey])
+        except (TypeError, ValueError):
+            raise ValueError(f"{path}: '{fkey}' must be an integer, got {d[fkey]!r}")
+        if len(present) == 2:
+            try:
+                other = int(d[present[1]])
+            except (TypeError, ValueError):
+                raise ValueError(f"{path}: '{present[1]}' must be an integer, got {d[present[1]]!r}")
+            if other != frame:
+                raise ValueError(f"{path}: conflicting seed frames "
+                                 f"({present[0]}={frame} vs {present[1]}={other})")
+    if n_frames is not None and not (0 <= frame < n_frames):
+        raise ValueError(f"{path}: seed frame {frame} out of range "
+                         f"(video has {n_frames} frames, valid 0..{n_frames - 1})")
+
+    idp = d.get("id_points")
+    if not isinstance(idp, dict) or not idp:
+        raise ValueError(f"{path}: 'id_points' must be a non-empty object")
+
+    ids: Dict[int, np.ndarray] = {}
+    n_nonempty = 0
+    for k, v in idp.items():
+        try:
+            oid = int(k)
+        except (TypeError, ValueError):
+            raise ValueError(f"{path}: ID key {k!r} is not an integer")
+        if not isinstance(v, list):
+            raise ValueError(f"{path}: ID {oid}: points must be a list")
+        pts = []
+        for i, pt in enumerate(v):
+            if not (isinstance(pt, (list, tuple)) and len(pt) == 2):
+                raise ValueError(f"{path}: ID {oid} point #{i}: expected [x, y], got {pt!r}")
+            x, y = float(pt[0]), float(pt[1])
+            if not (math.isfinite(x) and math.isfinite(y)):
+                raise ValueError(f"{path}: ID {oid} point #{i}: non-finite coordinate ({x}, {y})")
+            if img_wh is not None:
+                w, h = img_wh
+                if not (0 <= x < w and 0 <= y < h):
+                    raise ValueError(f"{path}: ID {oid} point #{i} ({x:.1f}, {y:.1f}) "
+                                     f"outside image {w}x{h}")
+            pts.append((x, y))
+        if pts:
+            n_nonempty += 1
+        ids[oid] = np.asarray(pts, dtype=float).reshape(-1, 2)
+
+    if n_nonempty == 0:
+        raise ValueError(f"{path}: annotation contains no points at all")
     return frame, ids
 
 

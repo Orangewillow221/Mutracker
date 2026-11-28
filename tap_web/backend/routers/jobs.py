@@ -39,6 +39,7 @@ async def submit_job(body: dict):
       stage:    str  segment|prepare|train|infer|eval|all（必需）
       gpus:     str  "0" 或 "0,1"（默认 "0"）
       only:     str  可选，只处理某视频名（train 阶段无效）
+      shared_template: bool 可选，infer 用单模板（true）/多模板（false）；缺省按标注自动判断
     """
     project = body.get("project")
     stage = body.get("stage")
@@ -46,6 +47,10 @@ async def submit_job(body: dict):
     only = body.get("only")
     if isinstance(only, (list, tuple)):
         only = ",".join(str(x).strip() for x in only if str(x).strip()) or None
+
+    shared_template = None
+    if "shared_template" in body and body["shared_template"] is not None:
+        shared_template = "on" if bool(body["shared_template"]) else "off"
 
     if not project:
         raise HTTPException(400, "project cannot be empty")
@@ -55,7 +60,8 @@ async def submit_job(body: dict):
     jm = get_job_manager()
     if jm.active_for(project) is not None:
         raise HTTPException(409, f"{project} already has a queued/running job; cancel it or wait for it to finish")
-    job = await jm.submit(project_name=project, stage=stage, gpus=gpus, only=only)
+    job = await jm.submit(project_name=project, stage=stage, gpus=gpus, only=only,
+                          shared_template=shared_template)
     return job.to_dict()
 
 

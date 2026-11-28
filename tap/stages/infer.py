@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from ..config import ProjectConfig
-from ..formats import load_point_json, points_to_anchor_spec
+from ..formats import (frame_size, points_to_anchor_spec, validate_point_json)
 from ..util import config_fingerprint, log, run_cmd, parse_only
 from .prepare import masks_for
 from .train import resolve_ckpt
@@ -30,6 +30,23 @@ def _as_bool(v, default: bool = False) -> bool:
     if isinstance(v, str):
         return v.strip().lower() not in ("0", "false", "no", "off", "")
     return bool(v)
+
+
+def _use_shared_template(ic: dict, v) -> bool:
+    """本次推理是否用单模板。
+
+    GUI 按标注方式显式传 on/off；auto / 未指定时逐视频判断：
+    该视频存在单模板标注文件就用单模板，否则用多模板。
+    """
+    mode = str(ic.get("shared_template_mode") or "").strip().lower()
+    if mode == "on":
+        return True
+    if mode == "off":
+        return False
+    if mode == "auto":
+        p = v.shared_template_points
+        return bool(p) and Path(p).is_file()
+    return _as_bool(ic.get("shared_template", False))
 
 
 def _frame_numbers(frames_dir: Path) -> list[int]:
@@ -62,6 +79,11 @@ def _pred_phys_frames(out_dir: Path, frame_off: int) -> set[int]:
         if m:
             tags.add(int(m.group(1)) + frame_off)
     return tags
+
+
+def _n_frames(frames_dir: Path) -> int:
+    return sum(1 for p in Path(frames_dir).iterdir()
+               if p.is_file() and p.suffix.lower() in _FRAME_EXTS)
 
 
 def _auto_multiplier(cfg: ProjectConfig) -> float:
@@ -164,10 +186,10 @@ def _auto_search_radius_px(cfg: ProjectConfig) -> float:
 def _search_radius(cfg: ProjectConfig) -> float | None:
     """解析 inference.search_radius_px：
     - 数字 > 0 : 手动指定
-    - 'auto' 或不设置该键 : 自动计算（相邻帧质心位移 p99.9 × 2）
-    - 0 / null : 关闭距离限制
+    - 0 / null / 不设置该键 : 关闭距离限制（默认）
+    - 'auto' : 自动计算（相邻帧质心位移 p99.9 × 2）
     """
-    r = cfg.sec("inference").get("search_radius_px", "auto")
+    r = cfg.sec("inference").get("search_radius_px", 0)
     if isinstance(r, str) and r.strip().lower() == "auto":
         return _auto_search_radius_px(cfg)
     return r
@@ -184,20 +206,24 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
     out_dir = out_root / v.name
 
     # 单模板模式：所有形态相同的动物只标一只，用它的点跟每帧每个实例分别匹配
-    shared_template = _as_bool(ic.get("shared_template", False))
+    shared_template = _use_shared_template(ic, v)
     if shared_template:
         pts_path = v.shared_template_points
         if not pts_path:
             raise ValueError(f"[{v.name}] inference.shared_template is enabled but "
                              f"shared_template_points (shared-template annotation) is not configured")
-        anchor_frame, anchor_pts = load_point_json(pts_path)
+        anchor_frame, anchor_pts = validate_point_json(
+            pts_path, kind="anchor", n_frames=_n_frames(v.frames),
+            img_wh=frame_size(v.frames))
         if len(anchor_pts) != 1:
             raise ValueError(f"[{v.name}] shared-template annotation must contain exactly 1 ID, "
                              f"got {len(anchor_pts)}: {sorted(anchor_pts)}")
         log("infer", f"[{v.name}] shared-template mode: template ID = {next(iter(anchor_pts))}, "
                      f"will be matched against all {len(cfg.ids)} instances")
     else:
-        anchor_frame, anchor_pts = load_point_json(v.anchor_points)
+        anchor_frame, anchor_pts = validate_point_json(
+            v.anchor_points, kind="anchor", n_frames=_n_frames(v.frames),
+            img_wh=frame_size(v.frames))
     # 标注是 0 起逻辑帧号，而帧文件可能从 00001.png 起：转换到物理帧号并同步 mask/输出偏移
     frame_off = _frame_number_offset(v.frames)
     if frame_off:
@@ -247,7 +273,7 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
     if ic["always_return"]:
         cmd.append("--always_return")
     # 单模板：一只动物的点匹配所有实例
-    if _as_bool(ic.get("shared_template", False)):
+    if shared_template:
         cmd.append("--shared_template")
     # 质心点分支（默认关闭；开启时 marker/radius 来自 config）
     cd = ic.get("centroid_dot") or {}
