@@ -6,7 +6,10 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
-from typing import Sequence
+from typing import TYPE_CHECKING, Sequence
+
+if TYPE_CHECKING:          # 仅用于类型注解，避免 config → util 的循环导入
+    from .config import ProjectConfig
 
 
 def log(stage: str, msg: str) -> None:
@@ -115,5 +118,10 @@ def config_fingerprint(cfg: ProjectConfig, stage: str) -> str:
         elif "backbone" in sec:
             sec["backbone"] = bb
     data = {"ids": cfg.ids, "name": cfg.name, "sec": sec}
+    if stage == "prepare":
+        # 训练视频集合变化（增删视频、换帧目录）也要重建数据集
+        data["train_videos"] = [
+            {"name": v.name, "frames": str(v.frames)} for v in cfg.train_videos
+        ]
     raw = json.dumps(data, sort_keys=True, default=str)
     return hashlib.md5(raw.encode()).hexdigest()[:8]

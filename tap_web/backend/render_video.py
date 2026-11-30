@@ -172,8 +172,13 @@ def main() -> int:
     ap.add_argument("--thickness", type=int, default=3)
     ap.add_argument("--trail", type=int, default=0)
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--progress-every", type=int, default=1000,
+                    help="每渲染多少帧打一行进度（Web 端按总帧数的 1%% 传入）")
     ap.add_argument("--cycle-thr", type=float, default=8.0,
                     help="Mark a point as occluded (hollow) when cycle distance > this value (832 px space)")
+    ap.add_argument("--cycle-dir", default=None,
+                    help="Directory with *_cycle.txt sidecars; defaults to --match-dir "
+                         "(smooth output dirs contain only predictions, so pass the raw dir)")
     ap.add_argument("--no-occlusion-hollow", action="store_true",
                     help="Ignore cycle sidecar and draw all points filled")
     a = ap.parse_args()
@@ -182,6 +187,7 @@ def main() -> int:
     frames_dir = Path(a.frames_dir)
     out_path = Path(a.out)
     match_dir = Path(a.match_dir)
+    cycle_dir = Path(a.cycle_dir) if a.cycle_dir else match_dir
     ids = [s for s in a.ids.split(",") if s]
     frame_files = sorted(frames_dir.glob("*.png"))
     if not frame_files:
@@ -196,7 +202,7 @@ def main() -> int:
         return 3
 
     cycles = {} if a.no_occlusion_hollow else load_cycles(
-        match_dir, ids, len(frame_files), float(a.cycle_thr))
+        cycle_dir, ids, len(frame_files), float(a.cycle_thr))
     if cycles:
         n_occl = sum(sum(1 for g in v.values() for x in g if x) for v in cycles.values())
         print(f"[render] occlusion flags: {len(cycles)} frames have cycle sidecar, "
@@ -263,7 +269,8 @@ def main() -> int:
             cv2.putText(img, f"frame {i:05d} / {n - 1}", (10, 24),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
             ff.stdin.write(img.tobytes())
-            if (i + 1) % 1000 == 0:
+            every = max(1, a.progress_every)
+            if (i + 1) % every == 0 or i + 1 == n:
                 print(f"[render] {i + 1}/{n} frames, {time.time() - t0:.0f}s", flush=True)
     except BrokenPipeError:
         pass

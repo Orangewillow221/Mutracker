@@ -14,6 +14,7 @@ import io
 import json
 import math
 import re
+import shutil
 from pathlib import Path
 from typing import List, Optional
 
@@ -244,6 +245,20 @@ def _pred_dir(project_name: str, video_name: str) -> Path:
     return load_project(project_name).match_dir / video_name
 
 
+def _invalidate_smooth(project_name: str, video_name: str) -> bool:
+    """手工修正/还原预测后删掉该视频的平滑产物。
+
+    时间平滑跨整段视频，改一帧就会让 <video>_smooth 全部过期；而结果页优先
+    展示平滑目录（project_paths.match_dir_for），不删就会继续显示旧轨迹。
+    平滑只是派生产物，可随时用 smooth 阶段重跑。
+    """
+    d = load_project(project_name).match_dir / f"{video_name}_smooth"
+    if not d.is_dir():
+        return False
+    shutil.rmtree(d)
+    return True
+
+
 def _find_pred(d: Path, frame: int, id_str: str) -> Optional[Path]:
     """定位某一帧某一 ID 的预测文件（目录用 id_%02d，文件名也允许不补零）。"""
     try:
@@ -361,16 +376,17 @@ def save_result_points(project_name: str, role: str, video_name: str, body: dict
             raise HTTPException(
                 400, f"id {id_str}: expected {len(old)} rows (one per anchor keypoint), got {len(rows)}")
 
-        if not bak.exists():
-            bak.write_text(p.read_text())
-            if cyc.is_file():
-                cbak.write_text(cyc.read_text())
         changed = [i for i, (a, b) in enumerate(zip(rows, old))
                    if (a is None) != (b is None)
                    or (a is not None and b is not None
                        and (abs(float(a[0]) - b[0]) > 1e-6 or abs(float(a[1]) - b[1]) > 1e-6))]
         if not changed:
-            continue
+            continue               # 内容没变：不写盘、也不建 .orig 备份
+
+        if not bak.exists():
+            bak.write_text(p.read_text())
+            if cyc.is_file():
+                cbak.write_text(cyc.read_text())
 
         out = []
         for r in rows:
@@ -391,4 +407,7 @@ def save_result_points(project_name: str, role: str, video_name: str, body: dict
                 cyc.write_text("\n".join(lines) + "\n")
         written.append(str(id_str))
 
-    return {"ok": True, "frame": frame, "written": written, "restored": restored}
+    # 改过任何点，旧的 <video>_smooth 就不再可信，删掉避免结果页显示旧轨迹
+    smooth_invalidated = bool(written or restored) and _invalidate_smooth(project_name, video_name)
+    return {"ok": True, "frame": frame, "written": written, "restored": restored,
+            "smooth_invalidated": smooth_invalidated}

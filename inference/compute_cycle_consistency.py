@@ -25,7 +25,7 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -43,6 +43,7 @@ from multimouse_match_anchor_to_all_frames import (  # noqa: E402
     align_ids_to_mask_ids,
     align_shared_template_id,
     apply_masked_only,
+    background_fill_for,
     bg_mean_outside_union,
     blackout_other_except_current,
     draw_edge_on_gray,
@@ -120,7 +121,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--shared_template", action="store_true",
                    help="Same as inference single-template mode: provide points for 1 animal only, compare per instance")
     p.add_argument("--blackout_other_ids", action="store_true")
-    p.add_argument("--other_id_fill", choices=["black", "bg_mean"], default="black")
+    p.add_argument("--other_id_fill", choices=["black", "bg_mean", "bg_image"], default="black")
+    p.add_argument("--background_path", default=None,
+                   help="other_id_fill=bg_image 时使用的纯净背景（与推理一致），缺失回退 bg_mean")
+    p.add_argument("--blackout_dilate_px", type=int, default=2,
+                   help="填充前被抹掉 mask 的膨胀像素（与推理一致，默认 2）")
     p.add_argument("--no_draw_edge_input", action="store_true")
     p.add_argument("--edge_value", type=int, default=0)
     p.add_argument("--edge_width", type=int, default=2)
@@ -129,7 +134,8 @@ def parse_args() -> argparse.Namespace:
 
 def build_input(gray: np.ndarray, mask: np.ndarray, masks_dir: Path, mask_idx: int,
                 obj_id: int, ids: List[int], args, fill: float,
-                target_size: Tuple[int, int]) -> np.ndarray:
+                target_size: Tuple[int, int],
+                fill_img: Optional[np.ndarray] = None) -> np.ndarray:
     """构造单只个体的模型输入（与推理脚本逐行同构）。"""
     img = gray.copy()
     if args.blackout_other_ids:
@@ -138,7 +144,9 @@ def build_input(gray: np.ndarray, mask: np.ndarray, masks_dir: Path, mask_idx: i
                 continue
             mp = masks_dir / f"frame_{mask_idx:06d}_id_{oid}.png"
             if mp.exists():
-                blackout_other_except_current(img, read_mask_bin(mp), mask, fill_value=fill)
+                blackout_other_except_current(img, read_mask_bin(mp), mask,
+                                              fill_value=fill, fill_img=fill_img,
+                                              dilate_px=int(args.blackout_dilate_px))
     img_r = cv2.resize(img, target_size)
     mask_r = None
     if not args.no_draw_edge_input or args.masked_only:
@@ -229,9 +237,15 @@ def main() -> int:
 
     # ── 锚点图输入（每个 ID 一张 832 输入 + 832 空间锚点坐标）──
     fill_anchor = 0.0
-    if args.blackout_other_ids and args.other_id_fill == "bg_mean":
+    bg_anchor: Optional[np.ndarray] = None
+    if args.blackout_other_ids and args.other_id_fill in ("bg_mean", "bg_image"):
         fill_anchor = bg_mean_outside_union(
             imgA_orig, union_masks_for_ids(masks_dir, anchor_mask_idx, ids))
+        if args.other_id_fill == "bg_image":
+            bg_anchor = background_fill_for(imgA_orig, args.background_path)
+            if bg_anchor is None:
+                print(f"[cycle] clean background unavailable ({args.background_path}); "
+                      "fallback to bg_mean", flush=True)
 
     anchor_inputs: Dict[int, np.ndarray] = {}
     anchor_kpts_832: Dict[int, np.ndarray] = {}
@@ -245,7 +259,7 @@ def main() -> int:
             raise RuntimeError(f"Anchor mask size mismatch: id={oid}")
         anchor_inputs[oid] = build_input(
             imgA_orig, maskA, masks_dir, anchor_mask_idx, oid, ids, args,
-            fill_anchor, target_size)
+            fill_anchor, target_size, fill_img=bg_anchor)
         anchor_kpts_832[oid] = resize_points(
             kpts_by_id[oid], original_size, target_size).astype(np.float64)
 
@@ -307,9 +321,12 @@ def main() -> int:
             continue
 
         fill_b = 0.0
-        if args.blackout_other_ids and args.other_id_fill == "bg_mean":
+        bg_b: Optional[np.ndarray] = None
+        if args.blackout_other_ids and args.other_id_fill in ("bg_mean", "bg_image"):
             fill_b = bg_mean_outside_union(
                 imgB_orig, union_masks_for_ids(masks_dir, logical, ids))
+            if args.other_id_fill == "bg_image":
+                bg_b = background_fill_for(imgB_orig, args.background_path)
 
         for oid in ids:
             # 帧侧按实例 ID 取 pred/mask；模板侧（anchor 图与基准点）按 tmpl_of 映射
@@ -327,7 +344,7 @@ def main() -> int:
                 continue
 
             imgB_r = build_input(imgB_orig, maskB, masks_dir, logical, oid, ids, args,
-                                fill_b, target_size)
+                                fill_b, target_size, fill_img=bg_b)
 
             pred_orig = read_pred_xy(pred_path)
             n_kp = int(pred_orig.shape[0])

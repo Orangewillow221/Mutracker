@@ -5,6 +5,9 @@
   - prepare：material 素材对数 / (总帧数 × ID 数)
   - train  ：日志 Epoch N（或已有 ckpt 的 epoch）/ training.epochs
   - infer  ：预测文件数 / 总帧数
+  - cycle  ：*_cycle.txt 覆盖帧数 / 预测帧数
+  - smooth ：<video>_smooth 下的预测帧数 / 原始预测帧数
+  - eval   ：日志里已打印 RMSE 的视频数 / 带 gt 的测试视频数
 stage=all 时按日志里最后一个 "===== stage: X =====" 判断当前子阶段。
 
 计数一律带 2 秒缓存，SSE 每 0.5 秒刷新也不会反复扫盘。
@@ -22,9 +25,10 @@ _TTL = 2.0
 
 _MASK_RE = re.compile(r"frame_(\d+)_id_\d+\.png$")
 _PRED_RE = re.compile(r"frameB_(\d+)_id_\d+_pred\.txt$")
+_CYCLE_RE = re.compile(r"frameB_(\d+)_id_\d+_cycle\.txt$")
 _STAGE_RE = re.compile(r"=====\s*stage:\s*(\w+)\s*=====")
 _EPOCH_RE = re.compile(r"[Ee]poch\s+(\d+)")
-_STAGES = ["segment", "prepare", "train", "infer", "correct"]
+_STAGES = ["segment", "prepare", "train", "infer", "cycle", "smooth", "eval", "correct"]
 
 
 def _cached(key: str, fn) -> Any:
@@ -83,6 +87,22 @@ def _pred_frames(d: Path) -> int:
         return len(seen)
 
     return _cached(f"predf::{d}", go)
+
+
+def _cycle_frames(d: Path) -> int:
+    """已算完循环一致性的帧数（每个 ID 每帧一个 *_cycle.txt）。"""
+    if not d.is_dir():
+        return 0
+
+    def go() -> int:
+        seen = set()
+        for p in d.rglob("*_cycle.txt"):
+            m = _CYCLE_RE.search(p.name)
+            if m:
+                seen.add(m.group(1))
+        return len(seen)
+
+    return _cached(f"cyclef::{d}", go)
 
 
 def _current_stage(stage: str, lines: List[str]) -> str:
@@ -175,6 +195,22 @@ def compute_progress(project: str, stage: str, only: Optional[str],
         cur = sum(_pred_frames(ref.match_dir / (v.get("name") or "")) for v in videos)
         total = n_frames
         label = f"Inferred {cur}/{total} frames"
+    elif cur_stage == "cycle":
+        # 反向匹配为每帧每 ID 写一个 *_cycle.txt，按帧去重
+        cur = sum(_cycle_frames(ref.match_dir / (v.get("name") or "")) for v in videos)
+        total = sum(_pred_frames(ref.match_dir / (v.get("name") or "")) for v in videos) or n_frames
+        label = f"Cycle checked {cur}/{total} frames"
+    elif cur_stage == "eval":
+        # 每个视频评估完打印一行 "... RMSE(all)=..."；总数取带 gt 的测试视频数。
+        # eval 不接 --only（stage=all 时也会评估所有 gt 视频），所以不按 only 过滤。
+        total = sum(1 for v in vids if v.get("gt"))
+        cur = min(sum(1 for ln in lines if "RMSE(all)=" in ln), total)
+        label = f"Evaluated {cur}/{total} videos"
+    elif cur_stage == "smooth":
+        # 平滑产物另写在 <video>_smooth，进度按已平滑帧数 / 原始预测帧数
+        cur = sum(_pred_frames(ref.match_dir / f"{v.get('name')}_smooth") for v in videos)
+        total = sum(_pred_frames(ref.match_dir / (v.get("name") or "")) for v in videos) or n_frames
+        label = f"Smoothed {cur}/{total} frames"
     elif cur_stage == "correct":
         # 修正只重写「首个修正帧 → 片尾」，进度条按这一段计，而不是整段视频
         fixed = 0

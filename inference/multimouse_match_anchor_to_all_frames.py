@@ -209,13 +209,50 @@ def blackout_other_except_current(
     other_mask: np.ndarray,
     current_mask: np.ndarray,
     fill_value: float = 0.0,
+    fill_img: Optional[np.ndarray] = None,
+    dilate_px: int = 0,
 ) -> None:
-    """Fill pixels where other_mask is on but current_mask is off (overlap keeps img)."""
+    """Fill pixels where other_mask is on but current_mask is off (overlap keeps img).
+
+    fill_img 给定时按像素填充（纯净背景），否则退回到标量灰度。
+    dilate_px > 0 时先把 other_mask 膨胀，吃掉 mask 边界上 1~2px 的抗锯齿残留，
+    否则填完仍会看到一条细黑边；当前目标 mask 不膨胀，重叠区永远保留原图。
+    """
     if other_mask.shape[:2] != img.shape[:2] or current_mask.shape[:2] != img.shape[:2]:
         return
+    if dilate_px > 0:
+        k = np.ones((int(dilate_px) * 2 + 1, int(dilate_px) * 2 + 1), dtype=np.uint8)
+        other_mask = cv2.dilate((other_mask > 0).astype(np.uint8), k, iterations=1)
     kill = (other_mask > 0) & (current_mask == 0)
+    if fill_img is not None and fill_img.shape[:2] == img.shape[:2]:
+        img[kill] = fill_img[kill]
+        return
     v = int(np.round(np.clip(fill_value, 0, 255)))
     img[kill] = np.uint8(v)
+
+
+_BG_FILL_CACHE: Dict[Tuple[str, int, int], np.ndarray] = {}
+
+
+def background_fill_for(img: np.ndarray, path: Optional[str]) -> Optional[np.ndarray]:
+    """纯净背景（prepare 阶段提取的 background.jpg）对齐到当前帧尺寸。
+
+    训练是「目标贴到真实背景上」，推理把其他 ID 填回同一张背景，
+    比平涂均值更接近训练分布。读取失败返回 None，由调用方回退均值。
+    """
+    if not path:
+        return None
+    h, w = img.shape[:2]
+    key = (str(path), h, w)
+    if key in _BG_FILL_CACHE:
+        return _BG_FILL_CACHE[key]
+    bg = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    if bg is None:
+        return None
+    if bg.shape[:2] != (h, w):
+        bg = cv2.resize(bg, (w, h), interpolation=cv2.INTER_LINEAR)
+    _BG_FILL_CACHE[key] = bg
+    return bg
 
 
 def mask_boundary(mask_bin: np.ndarray, edge_width: int = 1) -> np.ndarray:
@@ -381,9 +418,23 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--other_id_fill",
         type=str,
-        choices=["black", "bg_mean"],
+        choices=["black", "bg_mean", "bg_image"],
         default="black",
-        help="Fill for suppressed other-id pixels: black (0) or mean gray outside union of --ids masks.",
+        help="Fill for suppressed other-id pixels: black (0), mean gray outside union of --ids masks, "
+             "or per-pixel clean background (bg_image，与训练「目标贴真实背景」一致).",
+    )
+    p.add_argument(
+        "--background_path",
+        type=str,
+        default=None,
+        help="Clean background image (prepare 的 background.jpg)。other_id_fill=bg_image 时使用，"
+             "缺失或读取失败自动回退 bg_mean。",
+    )
+    p.add_argument(
+        "--blackout_dilate_px",
+        type=int,
+        default=2,
+        help="填充前把被抹掉的 mask 膨胀多少像素（默认 2，吃掉抗锯齿边界残留；当前目标 mask 不膨胀）",
     )
     p.add_argument(
         "--draw_edge_input",
@@ -803,9 +854,15 @@ def main() -> None:
         raise ValueError("--mask_index_scale must be >= 1")
     anchor_mask_idx = mask_file_index(anchor_frame, int(args.frame_index_offset), mask_scale)
     fill_anchor = 0.0
-    if args.blackout_other_ids and args.other_id_fill == "bg_mean":
+    bg_anchor: Optional[np.ndarray] = None
+    if args.blackout_other_ids and args.other_id_fill in ("bg_mean", "bg_image"):
         u_a = union_masks_for_ids(masks_dir, anchor_mask_idx, ids)
         fill_anchor = bg_mean_outside_union(imgA_orig, u_a)
+        if args.other_id_fill == "bg_image":
+            bg_anchor = background_fill_for(imgA_orig, args.background_path)
+            if bg_anchor is None:
+                print(f"[blackout] clean background unavailable ({args.background_path}); "
+                      "fallback to bg_mean for anchor")
 
     # ---- Centroid-dot bookkeeping (per frame mask set at orig resolution) ----
     cdot_enabled = bool(args.draw_centroid_dot)
@@ -860,13 +917,15 @@ def main() -> None:
         maskA = anchor_masks[obj_id]
         imgA_used = imgA_orig.copy()
         if args.blackout_other_ids:
-            fa = fill_anchor if args.other_id_fill == "bg_mean" else 0.0
+            fa = fill_anchor if args.other_id_fill != "black" else 0.0
             for oid in ids:
                 if oid == obj_id:
                     continue
                 p_o = masks_dir / f"frame_{anchor_mask_idx:06d}_id_{oid}.png"
                 if p_o.exists():
-                    blackout_other_except_current(imgA_used, read_mask_bin(p_o), maskA, fill_value=fa)
+                    blackout_other_except_current(imgA_used, read_mask_bin(p_o), maskA,
+                                                  fill_value=fa, fill_img=bg_anchor,
+                                                  dilate_px=int(args.blackout_dilate_px))
         # 与训练同步：描边在 resize 之后的 832 画布上做，宽度由同一个 edge_width 控制
         imgA_edge = None
 
@@ -1013,9 +1072,12 @@ def main() -> None:
         out_b_tag = output_frame_tag(frameB, mask_scale, int(args.output_frame_offset))
 
         fill_b = 0.0
-        if args.blackout_other_ids and args.other_id_fill == "bg_mean":
+        bg_b: Optional[np.ndarray] = None
+        if args.blackout_other_ids and args.other_id_fill in ("bg_mean", "bg_image"):
             ub = union_masks_for_ids(masks_dir, frameB_mask_idx, ids)
             fill_b = bg_mean_outside_union(imgB_orig, ub)
+            if args.other_id_fill == "bg_image":
+                bg_b = background_fill_for(imgB_orig, args.background_path)
 
         masks_B_r_by_id: Dict[int, np.ndarray] = {
             oid: cv2.resize((mm > 0).astype(np.uint8), target_size, interpolation=cv2.INTER_NEAREST)
@@ -1048,7 +1110,7 @@ def main() -> None:
 
             imgB_used = imgB_orig.copy()
             if args.blackout_other_ids:
-                fb = fill_b if args.other_id_fill == "bg_mean" else 0.0
+                fb = fill_b if args.other_id_fill != "black" else 0.0
                 for oid in ids:
                     if oid == obj_id:
                         continue
@@ -1057,7 +1119,9 @@ def main() -> None:
                         other_mm = masks_B_orig_by_id.get(oid)
                         if other_mm is None:
                             other_mm = read_mask_bin(p_o)
-                        blackout_other_except_current(imgB_used, other_mm, maskB, fill_value=fb)
+                        blackout_other_except_current(imgB_used, other_mm, maskB,
+                                                      fill_value=fb, fill_img=bg_b,
+                                                      dilate_px=int(args.blackout_dilate_px))
             imgB_edge = None
 
             # ---- Centroid dot on frameB input ----

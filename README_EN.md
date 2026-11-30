@@ -30,6 +30,7 @@ Web GUI documentation: [WEB_GUIDE_EN.md](WEB_GUIDE_EN.md); Chinese docs: [README
 | `infer` | `--stage infer` | Propagate keypoints from anchor frame across the video (distance limit / occlusion by other targets / edge tracing — all config-driven) | Test video masks + anchor JSON + ckpt | `outputs/<name>/match*/<video>/id_*/...pred.txt` |
 | `eval` | `--stage eval` | RMSE and HOTA on sparse GT | GT CSV + predictions | `outputs/<name>/metrics*/{per_video.csv,summary.json}` |
 | `cycle` | `--stage cycle` | Cycle-consistency occlusion detection: reverse-match back to anchor; re-projection distance > `inference.cycle_thr` → occluded | Predictions + masks + ckpt | Sidecar `*_cycle.txt` next to predictions (predictions unchanged) |
+| `smooth` | `--stage smooth` | Trajectory smoothing: spatial graph smoothing (chain over point order) + Hampel spike removal + adaptive Gaussian; runs automatically after inference | Predictions | `outputs/<name>/match*/<video>_smooth/` (predictions unchanged) |
 
 Train/test splits are specified directly in the YAML — **the project performs no data splitting**. Annotations typically cover only 1 frame with keypoints.
 
@@ -152,7 +153,7 @@ TAP_PYTHON_SLEAP=/path/to/envs/sleap/bin/python \
 ```
 
 `--stage all` executes `segment → prepare → train → infer → eval` in order. Completed segmentation/inference directories are automatically skipped;
-`cycle` is an optional post-inference step (comparable cost to one inference pass), not included in `all` — specify `--stage cycle` explicitly when needed.
+`cycle` is an optional post-inference step (comparable cost to one inference pass) that runs automatically after `infer`, together with trajectory smoothing (`smooth`, writes `<video>_smooth` and leaves predictions unchanged); run `--stage cycle` / `--stage smooth` explicitly to redo them.
 Stage checkpoints are stored in `outputs/<name>/.markers/`; delete the corresponding `.done` file to re-run that stage (see [Checkpoints, Re-runs & Troubleshooting](#checkpoints-re-runs--troubleshooting)).
 
 ## Stage Details
@@ -366,7 +367,7 @@ Key points:
 | `search_radius_px` | `0` | Distance limit (pixels). Default `0`/`null` = unlimited; `auto` = p99.9 of inter-frame centroid displacement × multiplier, scaled to 832 inference space, cached in `outputs/<name>/auto_search_radius.json`; numeric = fixed pixels. Constraint applies to both coarse and fine matching |
 | `search_radius_auto_multiplier` | `2` | Auto radius multiplier; environment variable `TAP_AUTO_RADIUS_MULT` takes precedence (for sweep experiments) |
 | `blackout_other_ids` | `true` | Whether to occlude other targets |
-| `other_id_fill` | `bg_mean` | Occlusion fill: `bg_mean`/`zero` |
+| `other_id_fill` | `bg_image` | Occlusion fill: `bg_image` (per-pixel clean background from prepare, matches training; falls back to `bg_mean` if missing) / `bg_mean` / `black` |
 | `draw_edge` | `true` | Whether to draw mask contour edges (shared by training, inference and cycle detection) |
 | `edge_width` | `2` | Edge width (px, 832 space; shared by training, inference and evaluation rendering) |
 | `maskB_dilate` | `6` | maskB dilation radius |

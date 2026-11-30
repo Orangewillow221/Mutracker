@@ -8,7 +8,8 @@
 
 阶段: segment -> prepare -> train -> infer -> eval
 每阶段产物在 outputs/<dataset.name>/ 下，已完成的分割/推理目录自动跳过。
-infer 结束后会自动执行一次遮挡检测（cycle）并生成 *_cycle.txt sidecar。
+infer 结束后会自动执行一次遮挡检测（cycle）并生成 *_cycle.txt sidecar，
+随后做轨迹平滑，另写 match/<video>_smooth（原始预测不动）。
 """
 from __future__ import annotations
 
@@ -22,10 +23,11 @@ from tap.config import ProjectConfig  # noqa: E402
 from tap.util import log, parse_only  # noqa: E402
 from tap.stages import eval as st_eval, infer as st_infer, prepare as st_prepare
 from tap.stages import correct as st_correct, cycle as st_cycle, segment as st_segment, train as st_train
+from tap.stages import smooth as st_smooth
 
-# all 阶段按这个顺序跑；cycle 已并入 infer（推理后自动遮挡检测）
+# all 阶段按这个顺序跑；cycle / smooth 已并入 infer（推理后自动遮挡检测 + 轨迹平滑）
 STAGES = ["segment", "prepare", "train", "infer", "eval"]
-OPTIONAL_STAGES = ["correct", "cycle"]
+OPTIONAL_STAGES = ["correct", "cycle", "smooth"]
 
 
 def main() -> int:
@@ -70,12 +72,16 @@ def main() -> int:
             st_infer.run(cfg, gpus=args.gpus, only=args.only)
             # 推理完成后自动做遮挡检测（反向匹配），产物为 *_cycle.txt sidecar
             st_cycle.run(cfg, gpus=args.gpus, only=args.only)
+            # 再做轨迹平滑，另写 <video>_smooth，原始预测保持不动
+            st_smooth.run(cfg, only=args.only)
         elif stage == "eval":
             st_eval.run(cfg, only=args.only)
         elif stage == "correct":
             st_correct.run(cfg, gpu=args.gpus.split(",")[0].strip(), only=args.only)
         elif stage == "cycle":
             st_cycle.run(cfg, gpus=args.gpus, only=args.only)
+        elif stage == "smooth":
+            st_smooth.run(cfg, only=args.only)
     log("pipeline", "all done")
     return 0
 

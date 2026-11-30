@@ -37,9 +37,10 @@ def _covered_frames(masks_dir: Path) -> set:
     return out
 
 
-def _is_complete(v: VideoSpec, masks_dir: Path) -> bool:
-    """mask 是否覆盖视频的（几乎）全部帧；中途中断留下的目录判为不完整。"""
-    n = _n_frames(v)
+def _is_complete(frames_dir: Path, masks_dir: Path) -> bool:
+    """mask 是否覆盖帧目录的（几乎）全部帧；中途中断留下的目录判为不完整。"""
+    n = sum(1 for f in Path(frames_dir).iterdir()
+            if f.is_file() and f.suffix.lower() in _FRAME_EXTS)
     if n <= 0 or not masks_dir.is_dir():
         return False
     return len(_covered_frames(masks_dir)) >= max(1, int(n * 0.98))
@@ -55,7 +56,7 @@ def _run_one(cfg: ProjectConfig, v: VideoSpec, out_root: Path, gpu: str) -> None
                         img_wh=frame_size(v.frames))
 
     # tracker 产物 mask 不完整（含上次中途中断）→ 清空重跑，否则续用
-    if not _is_complete(v, masks_dir):
+    if not _is_complete(v.frames, masks_dir):
         shutil.rmtree(masks_dir, ignore_errors=True)
         shutil.rmtree(swapfix_dir, ignore_errors=True)  # masks 重跑后 swapfix 随之失效
         masks_dir.mkdir(parents=True, exist_ok=True)
@@ -72,7 +73,7 @@ def _run_one(cfg: ProjectConfig, v: VideoSpec, out_root: Path, gpu: str) -> None
         run_cmd(cmd, log_path=out_root / v.name / "segment.log", env_extra=env, cwd=KIT)
 
     # 身份交换修复产物不完整 → 补跑；完整 → 跳过
-    if _is_complete(v, swapfix_dir):
+    if _is_complete(v.frames, swapfix_dir):
         log("segment", f"[{v.name}] masks complete"
                        f" ({len(_covered_frames(swapfix_dir))}/{_n_frames(v)} frames), skipping")
         return
@@ -88,7 +89,7 @@ def run(cfg: ProjectConfig, gpu: str = "0", only: str | None = None) -> None:
     if stage_done(markers, "segment", fp) and not only_names:
         # 按视频清空后项目级标记仍在：缺 mask 的视频要能补跑，不能整体跳过
         missing = [v.name for v in cfg.videos
-                   if not _is_complete(v, out_root / v.name / "masks_swapfix")]
+                   if not _is_complete(v.frames, out_root / v.name / "masks_swapfix")]
         if not missing:
             log("segment", f"already done (fingerprint={fp}), skipping")
             return

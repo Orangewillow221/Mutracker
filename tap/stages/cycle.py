@@ -16,7 +16,7 @@ from pathlib import Path
 from ..config import ProjectConfig
 from ..formats import frame_size, points_to_anchor_spec, validate_point_json
 from ..util import log, run_cmd, parse_only
-from .infer import _use_shared_template, _model_cfg, _n_frames
+from .infer import _use_shared_template, _model_cfg, _n_frames, _blackout_args
 from .prepare import masks_for
 from .train import resolve_ckpt
 
@@ -36,7 +36,8 @@ def _cycle_thr(cfg: ProjectConfig) -> float:
         return 8.0
 
 
-def _cycle_masks_dir(cfg: ProjectConfig, vname: str, pred_dir: Path) -> Path:
+def _cycle_masks_dir(cfg: ProjectConfig, vname: str, pred_dir: Path,
+                     frames_dir: Path | None = None) -> Path:
     """选用来做反向匹配的 mask 目录。
 
     必须与推理时用的是同一版 mask，否则回投距离会把「ID 对照错位」误判成遮挡。
@@ -49,7 +50,7 @@ def _cycle_masks_dir(cfg: ProjectConfig, vname: str, pred_dir: Path) -> Path:
         d = Path(str(override))
         return d if d.is_absolute() else cfg.out_root() / str(override)
 
-    chosen = masks_for(cfg.out_root(), vname)
+    chosen = masks_for(cfg.out_root(), vname, frames_dir)
     preds = list(pred_dir.glob("id_*/frameB_*_pred.txt"))
     if preds and chosen.is_dir():
         newest_pred = max(p.stat().st_mtime for p in preds)
@@ -97,7 +98,7 @@ def run(cfg: ProjectConfig, gpus: str = "0", only: str | None = None) -> None:
         cmd = [
             sys.executable, str(CYCLE),
             "--frames_dir", str(v.frames),
-            "--masks_dir", str(_cycle_masks_dir(cfg, v.name, pred_dir)),
+            "--masks_dir", str(_cycle_masks_dir(cfg, v.name, pred_dir, v.frames)),
             "--pred_root", str(pred_dir),
             "--anchor_frame", str(anchor_frame),
             "--ids", ",".join(str(x) for x in cfg.ids),
@@ -106,8 +107,8 @@ def run(cfg: ProjectConfig, gpus: str = "0", only: str | None = None) -> None:
             "--config_path", str(model_cfg_path),
             "--gpu_id", gpu_list[i % len(gpu_list)],
         ]
-        if ic.get("blackout_other_ids"):
-            cmd += ["--blackout_other_ids", "--other_id_fill", str(ic["other_id_fill"])]
+        # 与推理完全相同的遮挡输入构造（纯净背景 / 均值 / 黑）
+        cmd += _blackout_args(cfg, ic, v.name)
         # 与推理一致：anchor 点 ID 自动对齐到 mask ID，否则反向匹配的基准点会错位
         _align = ic.get("auto_align_ids", True)
         if isinstance(_align, str):

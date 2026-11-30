@@ -45,6 +45,16 @@ class ProjectRef:
     def match_dir(self) -> Path:
         return self.out / f"match{self.variant}"
 
+    def match_dir_for(self, video: str) -> Path:
+        """某视频实际用于展示的预测目录：有平滑产物就优先 <video>_smooth。
+
+        原始预测始终保留在 match/<video>；平滑只是另写一份，可随时删除回退。
+        """
+        smooth = self.match_dir / f"{video}_smooth"
+        if smooth.is_dir() and any(smooth.glob("id_*/frameB_*_pred.txt")):
+            return smooth
+        return self.match_dir / video
+
     @property
     def metrics_dir(self) -> Path:
         return self.out / f"metrics{self.variant}"

@@ -5,9 +5,10 @@ Web 服务自身的 python 没装 tensorboard，但跑训练用的 eloftr_sam3 �
 从 stdout 拿到 JSON 后返回给前端。
 
 用法:
-    python tb_reader.py <log_dir> [max_age_seconds]
-输出:
+    python tb_reader.py <log_dir> [max_age_seconds] [out_json]
+输出（stdout，或给了 out_json 时写文件）:
     {"runs": [{"run": "version_0", "scalars": {"train/loss": [{"step":0,"value":1.2}], ...}}], "error": null}
+进度: 每个 run 解析前后向 stderr 打一行 "[tb] 解析 <run> <done>/<total>"。
 
 缓存说明：
 每个 version 目录下写 .tap_curves_cache.json。events 文件动辄数百 MB
@@ -95,12 +96,25 @@ def read_run_cached(run_dir: Path, max_age: float) -> tuple[dict, str]:
 
 
 def main() -> int:
+    out_path = Path(sys.argv[3]) if len(sys.argv) > 3 else None
+
+    def emit(payload: dict) -> None:
+        """有 out 参数时写文件（Web 端据此读 JSON），否则打到 stdout。"""
+        text = json.dumps(payload)
+        if out_path is not None:
+            try:
+                out_path.write_text(text, encoding="utf-8")
+                return
+            except OSError:
+                pass
+        print(text)
+
     if len(sys.argv) < 2:
-        print(json.dumps({"runs": [], "error": "missing log_dir"}))
+        emit({"runs": [], "error": "missing log_dir"})
         return 1
     log_dir = Path(sys.argv[1])
     if not log_dir.is_dir():
-        print(json.dumps({"runs": [], "error": f"log_dir not found: {log_dir}"}))
+        emit({"runs": [], "error": f"log_dir not found: {log_dir}"})
         return 0
     # 训练中文件持续增长，强制重解析的间隔（秒）；0 = 每次都重解析
     max_age = float(sys.argv[2]) if len(sys.argv) > 2 else 300.0
@@ -111,17 +125,19 @@ def main() -> int:
         [p for p in log_dir.iterdir() if p.is_dir() and p.name.startswith("version_")],
         key=lambda p: p.stat().st_mtime,
     )
-    for vd in version_dirs:
-        if _event_file(vd) is None:
-            continue
+    todo = [vd for vd in version_dirs if _event_file(vd) is not None]
+    for i, vd in enumerate(todo):
+        # 首次解析大 events 文件可达 100s 级，逐 run 报进度给 Web 前端
+        print(f"[tb] 解析 {vd.name} {i}/{len(todo)}", file=sys.stderr, flush=True)
         try:
             scalars, status = read_run_cached(vd, max_age)
         except Exception as e:
             runs.append({"run": vd.name, "scalars": {}, "error": repr(e)})
             continue
         runs.append({"run": vd.name, "scalars": scalars, "status": status})
+        print(f"[tb] 解析 {vd.name} {i + 1}/{len(todo)}", file=sys.stderr, flush=True)
 
-    print(json.dumps({"runs": runs, "error": None}))
+    emit({"runs": runs, "error": None})
     return 0
 
 

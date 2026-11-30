@@ -13,18 +13,49 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
-from ..anchor_select import suggest_anchor_geom
+from ..anchor_select import (
+    compute_geom_rows,
+    geom_cache_signature,
+    load_geom_cache,
+    save_geom_cache,
+    top_entries,
+)
 from ..discover import get_worker
 from ..jobs import get_job_manager, pipeline_python, sleep_env
 from ..project_paths import load_project
+from ..tasks import finish as finish_task
+from ..tasks import run_with_progress
+from ..tasks import start as start_task
+from ..tasks import update as update_task
 
 router = APIRouter()
+
+# 选锚后台任务：task_key（"<project>:anchor"）→ 正在运行的参数签名。
+# 同一个项目同时只跑一个；参数完全相同的重复请求直接复用。
+_ANCHOR_LOCK = threading.Lock()
+_ANCHOR_RUNNING: Dict[str, str] = {}
+
+# dense 选锚子进程的进度行（anchor_select.py 写到 stderr）：
+#   "[anchor] GPU 匹配打分 12/30"
+_ANCHOR_PROGRESS_RE = re.compile(r"^\[anchor\]\s+(.+?)\s+(\d+)/(\d+)\s*$")
+
+
+def _parse_anchor_progress(line: str):
+    m = _ANCHOR_PROGRESS_RE.match(line.strip())
+    if not m:
+        return None
+    return int(m.group(2)), int(m.group(3)), m.group(1)
+
+
+# tb_reader 的进度行："[tb] 解析 version_0 0/2"
+_TB_PROGRESS_RE = re.compile(r"^\[tb\]\s+(.+?)\s+(\d+)/(\d+)\s*$")
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -69,10 +100,11 @@ _CLEAR_MARKERS = {
     "train": ["train"],
     "infer": [],
     "cycle": [],
+    "smooth": [],
 }
 
 
-_PER_VIDEO_STAGES = ("segment", "infer", "cycle")
+_PER_VIDEO_STAGES = ("segment", "infer", "cycle", "smooth")
 
 
 def _video_names(ref) -> List[str]:
@@ -87,9 +119,13 @@ def _has_stage_artifacts(ref, stage: str) -> bool:
         seg = ref.out / "segmentation"
         return seg.is_dir() and any(seg.glob("*/masks*/frame_*.png"))
     if stage == "infer":
-        return ref.match_dir.is_dir() and any(p.is_dir() for p in ref.match_dir.iterdir())
+        # <video>_smooth 是平滑产物，不算 infer 的产物（否则清空后标记永远清不掉）
+        return ref.match_dir.is_dir() and any(
+            p.is_dir() and not p.name.endswith("_smooth") for p in ref.match_dir.iterdir())
     if stage == "cycle":
         return ref.match_dir.is_dir() and any(ref.match_dir.glob("*/*_cycle.txt"))
+    if stage == "smooth":
+        return ref.match_dir.is_dir() and any(ref.match_dir.glob("*_smooth"))
     return True
 
 
@@ -108,15 +144,26 @@ def _clear_one_video(ref, stage: str, vname: str) -> Dict[str, Any]:
         targets.append(ref.out / "segmentation" / vname)
     elif stage == "infer":
         targets.append(ref.match_dir / vname)
+        # 原始预测删了，基于它生成的平滑产物也一并失效（<vname>_smooth 若本身是
+        # 另一个视频目录则不能碰）
+        if f"{vname}_smooth" not in known:
+            targets.append(ref.match_dir / f"{vname}_smooth")
         targets.extend([ref.match_dir / f"{vname}.log", ref.match_dir / f"{vname}.cycle.log"])
         rendered = ref.out / "rendered"
         if rendered.is_dir():
             for pat in (f"{vname}.mp4", f"{vname}_*.mp4"):
                 targets.extend(sorted(rendered.glob(pat)))
-    else:  # cycle
-        d = ref.match_dir / vname
-        if d.is_dir():
-            targets.extend(sorted(d.glob("*_cycle.txt")))
+    else:  # cycle / smooth
+        if stage == "cycle":
+            d = ref.match_dir / vname
+            if d.is_dir():
+                targets.extend(sorted(d.glob("*_cycle.txt")))
+        if stage == "smooth":
+            out = f"{vname}_smooth"
+            if out in known:
+                raise HTTPException(
+                    409, f"{vname} 的平滑目录名 {out} 与另一个视频重名，拒绝删除；请先重命名视频")
+            targets.append(ref.match_dir / out)
 
     allowed = [ref.out.resolve(), ref.match_dir.resolve()]
     deleted: List[str] = []
@@ -194,6 +241,10 @@ def clear_stage(project: str, stage: str, video: Optional[str] = None):
             n += 1
         return {"stage": stage, "deleted": [f"{n} *_cycle.txt files"], "cleared_markers": [],
                 "freed_mb": 0}
+    elif stage == "smooth":
+        # 跳过与现有视频同名的目录：那可能是另一个视频的预测目录而不是平滑产物
+        known = set(_video_names(ref))
+        targets.extend(p for p in sorted(ref.match_dir.glob("*_smooth")) if p.name not in known)
 
     allowed = [ref.out.resolve(), ref.log_dir.resolve(), (ref.repo / "configs" / "data").resolve()]
 
@@ -434,6 +485,25 @@ def stage_status(project: str, videos: Optional[str] = None):
         "hint": "Occlusion check runs automatically after inference (infer job includes it); points with a large back-projection distance are marked occluded and drawn hollow in visualizations",
     })
 
+    # ── 6. smooth（推理后自动执行，另写 <video>_smooth）──
+    sm_counts = {}
+    for v in videos:
+        vname = v.get("name", "?")
+        sdir = match_dir / f"{vname}_smooth"
+        n_sm = sum(1 for _ in sdir.rglob("*_pred.txt")) if sdir.is_dir() else 0
+        sm_counts[vname] = {"smooth_files": n_sm, "pred_files": inf_counts.get(vname, 0)}
+    stages.append({
+        "key": "smooth", "label": "Trajectory smoothing",
+        "ready": infer_done,
+        "done": infer_done and all(sm_counts.get(v.get("name", "?"), {}).get("smooth_files", -1)
+                                   >= sm_counts.get(v.get("name", "?"), {}).get("pred_files", 0) > 0
+                                   for v in eval_videos),
+        "blockers": [] if infer_done else ["infer stage is not complete yet"],
+        "detail": sm_counts,
+        "hint": "Runs automatically after inference (infer job includes it); writes match/<video>_smooth "
+                "with spatial chain smoothing + Hampel/adaptive Gaussian, leaving raw predictions untouched",
+    })
+
     # ── 运行中的任务 ──
     jm = get_job_manager()
     active = jm.active_for(project)
@@ -464,7 +534,8 @@ def train_curve(project: str):
     """读取 logs/tb_logs/<name>/version_*/events 下的 scalar 指标，返回给前端画图。
 
     Web 服务自身 python 没装 tensorboard，所以通过 subprocess 调 pipeline_python
-    执行 tb_reader.py，由它解析 tfevents 并把结果以 JSON 打到 stdout。
+    执行 tb_reader.py，由它解析 tfevents 并把结果写成 JSON（临时文件），
+    解析期间逐 run 打进度行，供前端显示进度条。
     """
     ref = load_project(project)
     log_dir = ref.log_dir
@@ -475,23 +546,49 @@ def train_curve(project: str):
     if not Path(py).is_file():
         raise HTTPException(500, f"pipeline python not found: {py}")
 
-    try:
-        # 大 events 文件（val 图像写进 tfevents，可达 ~1GB）首次解析要 100s 级；
-        # tb_reader 内部有磁盘缓存，重复访问毫秒级。第二个参数为训练中的重解析间隔。
-        proc = subprocess.run(
-            [py, str(_TB_READER), str(log_dir), "300"],
-            capture_output=True, text=True, timeout=600,
-        )
-    except subprocess.TimeoutExpired:
-        raise HTTPException(504, "Timed out parsing tfevents (600s)")
+    # 大 events 文件（val 图像写进 tfevents，可达 ~1GB）首次解析要 100s 级；
+    # tb_reader 内部有磁盘缓存，重复访问毫秒级。第二个参数为训练中的重解析间隔。
+    task_key = f"{project}:tb"
+    start_task(task_key, "解析训练日志（首次约需 1 分钟）")
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
 
-    if proc.returncode != 0:
-        raise HTTPException(500, f"tb_reader failed: {proc.stderr[-500:]}")
+    def _parse_tb_progress(line: str):
+        m = _TB_PROGRESS_RE.match(line.strip())
+        if not m:
+            return None
+        return int(m.group(2)), int(m.group(3)), m.group(1)
 
     try:
-        data = json.loads(proc.stdout)
-    except json.JSONDecodeError as e:
-        raise HTTPException(500, f"tb_reader output is not valid JSON: {e}; tail: {proc.stdout[-300:]}")
+        with tempfile.TemporaryDirectory() as td:
+            out_json = Path(td) / "curves.json"
+            try:
+                rc, raw = run_with_progress(
+                    [py, str(_TB_READER), str(log_dir), "300", str(out_json)],
+                    task_key, env=env, timeout=600.0, parse=_parse_tb_progress,
+                )
+            except subprocess.TimeoutExpired:
+                finish_task(task_key, False, "timeout")
+                raise HTTPException(504, "Timed out parsing tfevents (600s)")
+
+            if rc != 0:
+                finish_task(task_key, False, raw[-300:])
+                raise HTTPException(500, f"tb_reader failed: {raw[-500:]}")
+            if not out_json.is_file():
+                finish_task(task_key, False, "no output")
+                raise HTTPException(500, f"tb_reader produced no output; tail: {raw[-300:]}")
+            try:
+                data = json.loads(out_json.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as e:
+                finish_task(task_key, False, "invalid json")
+                raise HTTPException(500, f"tb_reader output is not valid JSON: {e}; tail: {raw[-300:]}")
+    except HTTPException:
+        raise
+    except Exception as e:
+        finish_task(task_key, False, repr(e))
+        raise
+
+    finish_task(task_key, True)
     data["log_dir"] = str(log_dir)
     return data
 
@@ -525,14 +622,19 @@ def _frame_offset(frames_dir: Path) -> int:
 
 @router.post("/{project}/suggest_anchor")
 def suggest_anchor(project: str, body: Dict[str, Any]):
-    """AI 推荐推理起始锚帧。
+    """AI 推荐推理起始锚帧（异步执行，geom 结果带磁盘缓存）。
 
     body:
-      video: str  — 测试视频名（dataset.videos[*].name）
+      video: str  — 视频名（dataset.videos[*].name）
       method: "geom" | "dense"  — 选锚方法；默认 "geom"
       top_n: int  — 返回前几帧；默认 5
       gpu_id: str  — dense 模式用哪张卡；默认 "0"
-    返回：{ frame_idx, score, ...features }[]，按 score 降序。
+      refresh: bool  — geom 忽略缓存重算；默认 false
+
+    返回：
+      - 200：命中缓存，直接带 recommendations（按 score 降序）；
+      - 202：{state:"running", task_key}，后台计算中；推荐列表在
+        /api/tasks/progress?key=<task_key> 的 done 快照的 result 里。
     """
     ref = load_project(project)
     vname = body.get("video")
@@ -577,14 +679,46 @@ def suggest_anchor(project: str, body: Dict[str, Any]):
     top_n = int(body.get("top_n") or 5)
     method = str(body.get("method") or "geom").strip().lower()
 
+    # 选锚是分钟级计算（大数据集全量 geom 要十几分钟），不能让 HTTP 请求死等：
+    # 提交到后台线程后立即返回 202 + task_key，前端轮询 /api/tasks/progress，
+    # 完成后的快照里带 result（推荐列表）。geom 结果另按「帧目录/mask 目录 mtime
+    # + ID」缓存到磁盘，同一份分割产物下重复点击直接命中。
+    task_key = f"{project}:anchor"
+
     if method == "geom":
-        rows = suggest_anchor_geom(
-            frames_dir, masks_dir, ids,
-            top_n=top_n,
-            frame_index_offset=frame_off,
-        )
+        cache_path = ref.out / ".cache" / f"anchor_geom_{vname}.json"
+        sig = geom_cache_signature(frames_dir, masks_dir, ids)
+        cached = None if body.get("refresh") else load_geom_cache(cache_path, sig)
+        if cached is not None:
+            return {
+                "video": vname, "method": method, "ids": ids,
+                "frame_index_offset": frame_off,
+                "frames_dir": str(frames_dir), "masks_dir": str(masks_dir),
+                "recommendations": top_entries(cached, top_n),
+                "cached": True,
+            }
+
+        def _work() -> None:
+            ok, err, result = True, None, []
+            try:
+                rows = compute_geom_rows(
+                    frames_dir, masks_dir, ids,
+                    progress=lambda label, cur, total: update_task(
+                        task_key, cur=cur, total=total, label=label),
+                )
+                save_geom_cache(cache_path, sig, rows)
+                result = top_entries(rows, top_n)
+            except Exception as e:          # 后台线程不能把异常抛给请求
+                ok, err = False, repr(e)
+            finally:
+                with _ANCHOR_LOCK:
+                    _ANCHOR_RUNNING.pop(task_key, None)
+                finish_task(task_key, ok, err, result=result)
+
+        sig_key = json.dumps(sig, sort_keys=True)
+
     elif method == "dense":
-        # dense 需要 ckpt 和 model config
+        # dense 需要 ckpt 和 model config（这些校验放请求线程，能立刻返回错误）
         ckpts = sorted(ref.log_dir.glob("version_*/checkpoints/epoch=*.ckpt")) if ref.log_dir.is_dir() else []
         if not ckpts:
             raise HTTPException(400, "dense mode requires a trained ckpt, but none was found under log_dir")
@@ -604,48 +738,72 @@ def suggest_anchor(project: str, body: Dict[str, Any]):
             raise HTTPException(500, "pipeline python not found; set TAP_PYTHON")
         env = os.environ.copy()
         env["CUDA_VISIBLE_DEVICES"] = gpu
-        with tempfile.TemporaryDirectory() as td:
-            out_json = Path(td) / "dense.json"
-            cmd = [
-                py, str(_REPO_ROOT / "tap_web" / "backend" / "anchor_select.py"),
-                "--frames-dir", str(frames_dir),
-                "--masks-dir", str(masks_dir),
-                "--ids", ",".join(str(i) for i in ids),
-                "--cfg", str(cfg_path),
-                "--ckpt", str(ckpt_path),
-                "--top-n", str(top_n),
-                "--offset", str(frame_off),
-                "--device", "cuda",
-                "--out", str(out_json),
-            ]
+        env["PYTHONUNBUFFERED"] = "1"
+
+        def _work() -> None:
+            ok, err, result = True, None, []
             try:
-                proc = subprocess.run(
-                    cmd, capture_output=True, text=True, env=env,
-                    cwd=str(_REPO_ROOT), timeout=1800,
-                )
-            except subprocess.TimeoutExpired:
-                raise HTTPException(504, "dense anchor select timed out after 1800s")
-            if proc.returncode != 0 or not out_json.is_file():
-                raw = (proc.stderr or proc.stdout or "")
-                if "No module named 'torch'" in raw:
-                    raise HTTPException(
-                        500,
-                        f"dense mode needs torch, but the pipeline interpreter ({py}) has none; "
-                        "start the web service with TAP_PYTHON pointing to the eloftr_sam3 env, "
-                        "or set web.python in project.yaml",
-                    )
-                tail = raw.strip().splitlines()[-6:]
-                raise HTTPException(500, "dense anchor select failed: " + " | ".join(tail))
-            rows = json.loads(out_json.read_text(encoding="utf-8")).get("rows", [])
+                with tempfile.TemporaryDirectory() as td:
+                    out_json = Path(td) / "dense.json"
+                    cmd = [
+                        py, str(_REPO_ROOT / "tap_web" / "backend" / "anchor_select.py"),
+                        "--frames-dir", str(frames_dir),
+                        "--masks-dir", str(masks_dir),
+                        "--ids", ",".join(str(i) for i in ids),
+                        "--cfg", str(cfg_path),
+                        "--ckpt", str(ckpt_path),
+                        "--top-n", str(top_n),
+                        "--device", "cuda",
+                        "--out", str(out_json),
+                    ]
+                    try:
+                        # 子进程逐行输出 "[anchor] 阶段 cur/total"，用于前端进度条
+                        rc, raw = run_with_progress(
+                            cmd, task_key, env=env, timeout=1800.0,
+                            parse=_parse_anchor_progress,
+                        )
+                    except subprocess.TimeoutExpired:
+                        raise RuntimeError("dense anchor select timed out after 1800s")
+                    if rc != 0 or not out_json.is_file():
+                        if "No module named 'torch'" in raw:
+                            raise RuntimeError(
+                                f"dense mode needs torch, but the pipeline interpreter ({py}) has none; "
+                                "start the web service with TAP_PYTHON pointing to the eloftr_sam3 env, "
+                                "or set web.python in project.yaml")
+                        tail = raw.strip().splitlines()[-6:]
+                        raise RuntimeError("dense anchor select failed: " + " | ".join(tail))
+                    result = json.loads(out_json.read_text(encoding="utf-8")).get("rows", [])
+            except Exception as e:
+                ok, err = False, str(e)
+            finally:
+                with _ANCHOR_LOCK:
+                    _ANCHOR_RUNNING.pop(task_key, None)
+                finish_task(task_key, ok, err, result=result)
+
+        sig_key = json.dumps({
+            "method": "dense", "video": vname, "ids": ids,
+            "top_n": top_n, "gpu": gpu, "masks_dir": str(masks_dir),
+        }, sort_keys=True)
+
     else:
         raise HTTPException(400, f"Unknown method: {method} (available: geom / dense)")
 
-    return {
-        "video": vname, "method": method, "ids": ids,
-        "frame_index_offset": frame_off,
-        "frames_dir": str(frames_dir), "masks_dir": str(masks_dir),
-        "recommendations": rows,
-    }
+    # 同项目同时只允许一个选锚任务；完全相同的请求（连点）复用正在跑的那次
+    with _ANCHOR_LOCK:
+        running = _ANCHOR_RUNNING.get(task_key)
+        if running is not None and running != sig_key:
+            raise HTTPException(
+                409, "Another anchor selection is already running for this project; wait for it to finish")
+        started = running is None
+        if started:
+            _ANCHOR_RUNNING[task_key] = sig_key
+
+    if started:
+        start_task(task_key, "准备中…", video=vname, method=method)
+        threading.Thread(target=_work, name=f"tap-anchor-{project}", daemon=True).start()
+
+    return JSONResponse(status_code=202, content={
+        "state": "running", "task_key": task_key, "video": vname, "method": method})
 
 
 @router.post("/{project}/discover_instances")

@@ -133,7 +133,7 @@ def _auto_search_radius_px(cfg: ProjectConfig) -> float:
     # 结果与串行逐位一致。
     jobs: list[tuple[str, int, int, Path]] = []
     for v in cfg.videos:
-        mdir = masks_for(cfg.out_root(), v.name)
+        mdir = masks_for(cfg.out_root(), v.name, v.frames)
         per_id: dict[int, dict[int, Path]] = {}
         for f in sorted(mdir.glob("frame_*_id_*.png")):
             parts = f.stem.split("_")  # frame_000123_id_4
@@ -181,6 +181,48 @@ def _auto_search_radius_px(cfg: ProjectConfig) -> float:
     log("infer", f"search_radius_px=auto -> adjacent-frame centroid displacement p99.9 = {p999:.1f} px "
                  f"(n={len(disps)}), radius = {mult:g}x = {radius:.1f} px")
     return radius
+
+
+def background_path(cfg: ProjectConfig, video: str | None = None) -> Path | None:
+    """该视频可用的纯净背景。
+
+    优先用 prepare 阶段为该视频单独提取的 background/<video>.jpg；老项目只有
+    训练集池化的 material/background/background.jpg，退回它。
+    """
+    prep = cfg.out_root() / "preparation"
+    if video:
+        p = prep / "background" / f"{video}.jpg"
+        if p.is_file():
+            return p
+    p = prep / "material" / "background" / "background.jpg"
+    return p if p.is_file() else None
+
+
+def _blackout_args(cfg: ProjectConfig, ic: dict, video: str | None = None) -> list:
+    """其他实例遮挡的输入构造参数。
+
+    bg_image：把其他 ID 填回纯净背景的对应像素，与训练「目标贴真实背景」一致；
+    背景缺失时回退 bg_mean，保证老项目不崩。cycle 必须走同一套参数。
+    """
+    if not ic.get("blackout_other_ids"):
+        return []
+    fill = str(ic.get("other_id_fill", "bg_image"))
+    args = ["--blackout_other_ids"]
+    if fill == "bg_image":
+        bg = background_path(cfg, video)
+        if bg is not None:
+            args += ["--background_path", str(bg)]
+        else:
+            fill = "bg_mean"
+    args += ["--other_id_fill", fill]
+    # 填充前膨胀被抹掉的 mask，吃掉 mask 边界的抗锯齿残留（默认 2px）
+    try:
+        dil = int(ic.get("blackout_dilate_px", 2))
+    except (TypeError, ValueError):
+        dil = 2
+    if dil > 0:
+        args += ["--blackout_dilate_px", str(dil)]
+    return args
 
 
 def _search_radius(cfg: ProjectConfig) -> float | None:
@@ -237,7 +279,7 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
     cmd = [
         sys.executable, str(INFER),
         "--frames_dir", str(v.frames),
-        "--masks_dir", str(masks_for(cfg.out_root(), v.name)),
+        "--masks_dir", str(masks_for(cfg.out_root(), v.name, v.frames)),
         "--anchor_frame", str(anchor_frame + frame_off),
         "--ids", ",".join(str(i) for i in cfg.ids),
         "--id_points", points_to_anchor_spec(anchor_pts),
@@ -262,9 +304,8 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
     r = _search_radius(cfg)
     if r is not None and r > 0:
         cmd += ["--search_radius_px", str(r)]
-    # 他虫遮挡
-    if ic["blackout_other_ids"]:
-        cmd += ["--blackout_other_ids", "--other_id_fill", ic["other_id_fill"]]
+    # 他虫遮挡（默认用纯净背景逐像素填充，缺失自动回退均值）
+    cmd += _blackout_args(cfg, ic, v.name)
     # 描边（默认开）
     if not ic["draw_edge"]:
         cmd.append("--no_draw_edge_input")

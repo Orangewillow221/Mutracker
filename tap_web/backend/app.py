@@ -52,7 +52,8 @@ def create_app() -> FastAPI:
     )
 
     # 引入路由
-    from .routers import annotate, jobs, pipeline, projects, results, gpus, correct
+    from .routers import annotate, jobs, pipeline, projects, results, gpus, correct, tasks
+    app.include_router(tasks.router, prefix="/api/tasks", tags=["tasks"])
     app.include_router(projects.router, prefix="/api/projects", tags=["projects"])
     app.include_router(annotate.router, prefix="/api/annotate", tags=["annotate"])
     app.include_router(jobs.router, prefix="/api/jobs", tags=["jobs"])
@@ -77,8 +78,9 @@ def create_app() -> FastAPI:
             """SPA fallback —— 非 API 路径返回前端页面。
             默认英文（index_en.html）；中文在 /index.html，页面内可切换并记住选择。
             HTML 返回加 no-cache，避免浏览器用旧版前端缓存。"""
-            f = _frontend_dist / full_path
-            if full_path and f.is_file():
+            f = (_frontend_dist / full_path).resolve()
+            # resolve 后必须仍在 dist 内，避免 ../ 绕过静态目录读到仓库其他文件
+            if full_path and f.is_file() and f.is_relative_to(_frontend_dist.resolve()):
                 r = FileResponse(f)
             else:
                 r = FileResponse(_frontend_dist / "index_en.html")

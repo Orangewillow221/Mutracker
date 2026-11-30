@@ -88,7 +88,8 @@ DEFAULTS: Dict[str, Any] = {
     "inference": {
         "search_radius_px": 0,   # 距离限制；默认关闭（0/null）；auto=相邻帧质心位移p99.9×2；数值=固定像素
         "blackout_other_ids": True,
-        "other_id_fill": "bg_mean",  # bg_mean | zero
+        "other_id_fill": "bg_image",  # bg_image（纯净背景，推荐）| bg_mean | black
+        "blackout_dilate_px": 2,      # 填充前膨胀被抹掉 mask 的像素数（消抗锯齿黑边）
         "draw_edge": True,           # 是否描边
         "edge_width": 2,             # 描边宽度 px（832 空间；训练/推理/遮挡共用）
         "maskB_dilate": 6,

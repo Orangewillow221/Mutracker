@@ -388,7 +388,15 @@
                   Geom + Dense (GPU)
                 </button>
               </div>
-              <div v-if="anchorSuggestLoading" class="text-xs text-slate-400 text-center py-4">Analyzing...</div>
+              <div v-if="anchorSuggestLoading" class="py-2 px-1">
+                <div class="flex justify-between text-[11px] text-slate-400 mb-1 gap-2">
+                  <span class="truncate">{{ anchorSuggestProg.label || 'Preparing…' }}</span>
+                  <span class="shrink-0">{{ anchorSuggestProg.pct }}% · {{ anchorSuggestProg.elapsed }}s</span>
+                </div>
+                <div class="w-full h-1.5 bg-slate-700 rounded overflow-hidden">
+                  <div class="h-full bg-amber-500 transition-all" :style="{width: anchorSuggestProg.pct + '%'}"></div>
+                </div>
+              </div>
               <div v-else-if="anchorSuggestError" class="text-xs text-rose-400 p-2">{{ anchorSuggestError }}</div>
               <div v-else-if="!anchorSuggestRows.length" class="text-xs text-slate-500 text-center py-4">No suggestions (run segmentation first)</div>
               <div v-else class="space-y-1 max-h-56 overflow-y-auto">
@@ -772,8 +780,14 @@
           </label>
           <span class="ml-auto text-xs text-slate-500 font-mono">{{ curveLogDir }}</span>
         </div>
+        <div v-if="curveLoading" class="flex items-center gap-2 text-xs text-slate-400 mt-2">
+          <span class="w-40 h-1.5 bg-slate-700 rounded overflow-hidden inline-block">
+            <span class="h-full bg-sky-500 block transition-all" :style="{width: curveProg.pct + '%'}"></span>
+          </span>
+          <span>{{ curveProg.label || 'Preparing…' }} {{ curveProg.pct }}% · {{ curveProg.elapsed }}s</span>
+        </div>
         <div v-if="curveError" class="bg-red-900/30 border border-red-700 text-red-300 rounded p-3 text-xs mt-2">{{ curveError }}</div>
-        <div v-else-if="!curveTags.length" class="text-slate-500 text-sm p-6 text-center">
+        <div v-else-if="!curveLoading && !curveTags.length" class="text-slate-500 text-sm p-6 text-center">
           No training logs yet. Run the train stage first.
         </div>
         <div v-else class="bg-slate-900 border border-slate-700 rounded p-3 mt-2" style="height:52vh;">
@@ -931,7 +945,15 @@
                   Geometry + Dense (GPU)
                 </button>
               </div>
-              <div v-if="anchorSuggestLoading" class="text-xs text-slate-400 text-center py-4">Analyzing...</div>
+              <div v-if="anchorSuggestLoading" class="py-2 px-1">
+                <div class="flex justify-between text-[11px] text-slate-400 mb-1 gap-2">
+                  <span class="truncate">{{ anchorSuggestProg.label || 'Preparing…' }}</span>
+                  <span class="shrink-0">{{ anchorSuggestProg.pct }}% · {{ anchorSuggestProg.elapsed }}s</span>
+                </div>
+                <div class="w-full h-1.5 bg-slate-700 rounded overflow-hidden">
+                  <div class="h-full bg-amber-500 transition-all" :style="{width: anchorSuggestProg.pct + '%'}"></div>
+                </div>
+              </div>
               <div v-else-if="anchorSuggestError" class="text-xs text-rose-400 p-2">{{ anchorSuggestError }}</div>
               <div v-else-if="!anchorSuggestRows.length" class="text-xs text-slate-500 text-center py-4">No suggestions (run segmentation first)</div>
               <div v-else class="space-y-1 max-h-56 overflow-y-auto">
@@ -1026,6 +1048,8 @@
         <span class="text-slate-500">"Label all animals" runs multi-template inference, "Label one animal" runs single-template inference; the occlusion check runs automatically afterwards, results below</span>
         <span class="ml-auto font-mono text-slate-500">{{ results.artifacts ? results.artifacts.outputs_root : '' }}</span>
         <button @click="loadResults" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1">↻ Refresh results</button>
+        <button @click="runStage('smooth')" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1"
+                title="Re-run trajectory smoothing on the current predictions (already runs automatically after inference); results prefer the smoothed version and keep raw predictions">↻ Re-smooth</button>
       </div>
 
       <div v-if="!status.stages.length" class="text-slate-500 text-sm p-6 text-center">Loading…</div>
@@ -1137,6 +1161,12 @@
                   class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 rounded px-3 py-1 text-sm font-medium">
             {{ rv.busy ? 'Rendering…' : 'Generate video' }}
           </button>
+          <span v-if="rv.busy" class="flex items-center gap-2 text-xs text-slate-400">
+            <span class="w-24 h-1.5 bg-slate-700 rounded overflow-hidden inline-block">
+              <span class="h-full bg-emerald-500 block transition-all" :style="{width: rv.prog.pct + '%'}"></span>
+            </span>
+            {{ rv.prog.label || 'Preparing…' }} {{ rv.prog.pct }}% · {{ rv.prog.elapsed }}s
+          </span>
           <span v-if="rv.msg" class="text-xs"
                 :class="rv.ok ? 'text-emerald-400' : 'text-amber-400'">{{ rv.msg }}</span>
           <a v-if="rv.ok && rv.video"
@@ -1540,6 +1570,8 @@ window.__tapApp = createApp({
     const anchorSuggestError = ref('');
     const anchorSuggestRows = ref([]);
     const anchorSuggestMethod = ref('geom');
+    // 选锚进度（同步长任务，轮询 /api/tasks/progress）
+    const anchorSuggestProg = ref({ pct: 0, label: '', elapsed: 0 });
 
     function vkey() { return `${curRole.value}/${curVideoName.value}`; }
     function akey() { return `${vkey()}|${kind.value}`; }
@@ -1838,6 +1870,8 @@ window.__tapApp = createApp({
     const curveRun = ref('');           // 当前选中的 run 名（''=全部叠加）
     const curveLogDir = ref('');
     const curveError = ref('');
+    const curveLoading = ref(false);    // 首次解析大 events 文件可能要 1 分钟级
+    const curveProg = ref({ pct: 0, label: '', elapsed: 0 });
     let curveChart = null;              // Chart.js 实例
 
     const curveTags = computed(() => {
@@ -1947,9 +1981,10 @@ window.__tapApp = createApp({
 
     // ===== 结果 =====
     const results = ref({ artifacts: null, metrics: null, trajectories: null });
-    const pv = ref({ video: '', id: '', ids: [], allIds: true, frames: [], byFrame: {},
+    const pv = ref({ video: '', id: '', ids: [], allIds: true, frames: [], predGroups: [],
                      idx: 0, imgUrl: '', error: '', pointsById: [] });
-    const rv = ref({ video: '', trail: 15, fps: 10, busy: false, ok: false, msg: '' });
+    const rv = ref({ video: '', trail: 15, fps: 10, busy: false, ok: false, msg: '',
+                     prog: { pct: 0, label: '', elapsed: 0 } });
     // 分割预览
     const seg = ref({
       open: false, video: '', role: 'video', roleIdx: 0,
@@ -2067,7 +2102,8 @@ window.__tapApp = createApp({
       return s.length > 180 ? s.slice(0, 180) + '…' : s;
     }
     const STAGE_LABELS = { segment: 'Segment instances', prepare: 'Prepare dataset', train: 'Train matcher',
-                           infer: 'Propagate keypoints', correct: 'Refine segmentation', all: 'All stages' };
+                           infer: 'Propagate keypoints', correct: 'Refine segmentation',
+                           cycle: 'Cycle consistency', smooth: 'Smooth tracks', all: 'All stages' };
     function stageLabel(k) { return STAGE_LABELS[k] || (k || ''); }
     function barWidth(p) { return p && p.total ? Math.max(p.pct, 2) + '%' : '100%'; }
     function barClass(p) { return p && p.total ? 'bg-sky-500' : 'bg-sky-700 animate-pulse'; }
@@ -2453,18 +2489,57 @@ window.__tapApp = createApp({
       anchorSuggestShow.value = !anchorSuggestShow.value;
     }
 
+    // 轮询同步长任务进度（选锚 / 渲染视频 / 训练曲线解析）；返回停止函数
+    function pollTask(key, onUpdate, interval = 700) {
+      let stopped = false;
+      (async () => {
+        while (!stopped) {
+          try {
+            const p = await API(`/tasks/progress?key=${encodeURIComponent(key)}`);
+            if (p && p.state === 'running') onUpdate(p);
+          } catch (e) { /* 进度只是锦上添花，轮询失败忽略 */ }
+          await new Promise(r => setTimeout(r, interval));
+        }
+      })();
+      return () => { stopped = true; };
+    }
+
+    // Wait for a background task (anchor selection): done returns the snapshot (with result), failed throws
+    async function waitTaskDone(key, onUpdate) {
+      for (;;) {
+        let p = null;
+        try { p = await API(`/tasks/progress?key=${encodeURIComponent(key)}`); }
+        catch (e) { /* progress is best-effort; keep polling through network hiccups */ }
+        if (p && p.state === 'running' && onUpdate) onUpdate(p);
+        if (p && p.state === 'done') return p;
+        if (p && p.state === 'failed') throw new Error(p.error || 'Task failed');
+        if (p && p.state === 'unknown') throw new Error('Task state lost (the service may have restarted); please retry');
+        await new Promise(r => setTimeout(r, 700));
+      }
+    }
+
     async function runAnchorSuggest(method) {
       if (!curVideoName.value) return;
       anchorSuggestMethod.value = method;
       anchorSuggestLoading.value = true;
       anchorSuggestError.value = '';
       anchorSuggestRows.value = [];
+      anchorSuggestProg.value = { pct: 0, label: '准备中…', elapsed: 0 };
+      const key = `${curProject.value}:anchor`;
+      const onProg = p => {
+        anchorSuggestProg.value = { pct: p.pct || 0, label: p.label || '', elapsed: p.elapsed || 0 };
+      };
       try {
         const r = await API(`/pipeline/${curProject.value}/suggest_anchor`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ video: curVideoName.value, method, top_n: 5 }),
         });
-        anchorSuggestRows.value = r.recommendations || [];
+        if (r.recommendations) {
+          anchorSuggestRows.value = r.recommendations;   // cache hit: results returned directly
+        } else {
+          const t = await waitTaskDone(key, onProg);     // 202: computing in the background
+          anchorSuggestRows.value = t.result || [];
+        }
       } catch (e) {
         anchorSuggestError.value = e.message || String(e);
       } finally {
@@ -3378,6 +3453,10 @@ window.__tapApp = createApp({
     async function renderVideo() {
       if (!rv.value.video || !curProject.value) return;
       rv.value.busy = true; rv.value.msg = ''; rv.value.ok = false;
+      rv.value.prog = { pct: 0, label: '准备中…', elapsed: 0 };
+      const stopPoll = pollTask(`${curProject.value}:render`, p => {
+        rv.value.prog = { pct: p.pct || 0, label: p.label || '', elapsed: p.elapsed || 0 };
+      });
       try {
         const r = await API(`/results/${curProject.value}/render_video`, {
           method: 'POST',
@@ -3393,6 +3472,7 @@ window.__tapApp = createApp({
         rv.value.ok = false;
         rv.value.msg = '✗ ' + (e.message || String(e)).slice(0, 200);
       } finally {
+        stopPoll();
         rv.value.busy = false;
       }
     }
@@ -3500,6 +3580,11 @@ window.__tapApp = createApp({
     async function loadCurves(force) {
       if (!curProject.value) return;
       curveError.value = '';
+      curveLoading.value = true;
+      curveProg.value = { pct: 0, label: '准备中…', elapsed: 0 };
+      const stopPoll = pollTask(`${curProject.value}:tb`, p => {
+        curveProg.value = { pct: p.pct || 0, label: p.label || '', elapsed: p.elapsed || 0 };
+      });
       try {
         const r = await API(`/pipeline/${curProject.value}/train_curve`);
         curveLogDir.value = r.log_dir || '';
@@ -3514,6 +3599,9 @@ window.__tapApp = createApp({
       } catch (e) {
         curveError.value = e.message || String(e);
         curveRuns.value = [];
+      } finally {
+        stopPoll();
+        curveLoading.value = false;
       }
     }
 
@@ -3578,7 +3666,7 @@ window.__tapApp = createApp({
     async function initPredPreview() {
       const opts = pvVideoOptions.value;
       if (!opts.length) {
-        pv.value = { video: '', id: '', ids: [], allIds: true, frames: [], byFrame: {},
+        pv.value = { video: '', id: '', ids: [], allIds: true, frames: [], predGroups: [],
                      idx: 0, imgUrl: '', error: '', pointsById: [] };
         return;
       }
@@ -3612,22 +3700,21 @@ window.__tapApp = createApp({
 
     async function loadPredFrames() {
       pv.value.frames = [];
-      pv.value.byFrame = {};
+      pv.value.predGroups = [];
       pv.value.error = '';
       pvPoints.value = [];
       pv.value.pointsById = [];
       pv.value.imgUrl = '';
       if (!pv.value.video) return;
       if (!pv.value.allIds && !pv.value.id) return;
-      // 全部 ID 模式：id 传空，后端返回该项目下所有 ID 的预测文件
+      // 全部 ID 模式：id 传空，后端返回该项目下所有 ID 的预测帧号
       const idParam = pv.value.allIds ? '' : pv.value.id;
       try {
         const r = await API(`/results/${curProject.value}/pred_list?video=${encodeURIComponent(pv.value.video)}&id=${encodeURIComponent(idParam)}`);
-        const byFrame = {};
-        for (const e of (r.frames || [])) (byFrame[e.index] ||= []).push(e);
-        pv.value.byFrame = byFrame;
-        pv.value.frames = Object.keys(byFrame).map(Number).sort((a, b) => a - b)
-          .map(i => ({ index: i }));
+        // 后端按 ID 分组只回帧号（长视频 5 ID × 15000 帧时逐文件记录有几 MB），
+        // 具体文件名在取某一帧时按 frameB_<frame:06d>_id_<id:02d>_pred.txt 拼出。
+        pv.value.predGroups = (r.ids || []).map(g => ({ ...g, indexSet: new Set(g.indices || []) }));
+        pv.value.frames = (r.indices || []).map(i => ({ index: i }));
       } catch (e) { pv.value.error = 'Failed to load prediction list: ' + e.message; return; }
       if (!pv.value.frames.length) {
         pv.value.error = pv.value.allIds ? 'No prediction files for this project' : 'No prediction files for this ID';
@@ -3653,8 +3740,15 @@ window.__tapApp = createApp({
       }
       pv.value.imgUrl = `/api/annotate/${curProject.value}/test/${pv.value.video}/frame`
         + `?filename=${encodeURIComponent(fname)}&_=${Date.now()}`;
-      // 该帧下所有 ID 的预测文件（单 ID 模式时只有一条）
-      const entries = pv.value.byFrame[e.index] || [];
+      // 该帧下所有 ID 的预测文件（单 ID 模式时只有一条）；
+      // 文件名与 run_match.py 的写出规则一致：frameB_<frame:06d>_id_<id:02d>_pred.txt
+      const entries = (pv.value.predGroups || [])
+        .filter(g => g.indexSet.has(e.index))
+        .map(g => ({
+          id: g.id,
+          dir_id: g.dir_id,
+          file: `frameB_${String(e.index).padStart(6, '0')}_id_${String(g.dir_id).padStart(2, '0')}_pred.txt`,
+        }));
       try {
         const thr = Number(pvCycleThr.value) || 0;
         const groups = await Promise.all(entries.map(async en => {
@@ -4084,9 +4178,11 @@ window.__tapApp = createApp({
       goFrame, retryFrame, redraw, doCreate,
       unsavedCorrCount, saveAllCorrections,
       anchorSuggestShow, anchorSuggestLoading, anchorSuggestError, anchorSuggestRows, anchorSuggestMethod,
+      anchorSuggestProg,
       toggleAnchorSuggest, runAnchorSuggest, useAnchorSuggest,
       onImgLoad, onImgError,
       curveCanvas, curveRuns, curveTag, curveRun, curveLogDir, curveError,
+      curveLoading, curveProg,
       curveTags, curveRunNames, loadCurves, renderChart,
     };
   }

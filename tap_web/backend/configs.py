@@ -69,11 +69,21 @@ class Workspace:
             if d.is_dir() and (d / "project.yaml").exists()
         )
 
-    def get_project(self, name: str) -> Optional[ProjectPaths]:
+    def _project_root(self, name: str) -> Optional[Path]:
+        """项目名 → workspace 下的项目目录。
+
+        只接受单层目录名：拒绝 "/"、"\\"、".."、绝对路径等写法，避免
+        get/delete 被构造成 workspace 之外的路径（例如 name=".."）。
+        """
+        if not name or name in (".", "..") or "/" in name or "\\" in name \
+                or Path(name).is_absolute():
+            return None
         p = self.root / name
-        if (p / "project.yaml").exists():
-            return ProjectPaths.create(p)
-        return None
+        return p if (p / "project.yaml").exists() else None
+
+    def get_project(self, name: str) -> Optional[ProjectPaths]:
+        p = self._project_root(name)
+        return ProjectPaths.create(p) if p is not None else None
 
     def create_project(self, name: str) -> ProjectPaths:
         p = self.root / name
@@ -84,8 +94,8 @@ class Workspace:
         return paths
 
     def delete_project(self, name: str) -> bool:
-        p = self.root / name
-        if not p.exists():
+        p = self._project_root(name)
+        if p is None:
             return False
         shutil.rmtree(p)
         return True

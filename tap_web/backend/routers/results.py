@@ -7,10 +7,13 @@ outputs/<dataset.name>/ 下；若项目通过 web.repo_root 绑定了其他工�
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
+import os
 import sys
 import re
 import shutil
+import threading
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -18,10 +21,22 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 
 from ..project_paths import load_project
+from ..tasks import finish as finish_task
+from ..tasks import run_with_progress
+from ..tasks import start as start_task
 
 router = APIRouter()
 
 PRED_RE = re.compile(r"^frameB_(\d+)_id_(\d+)_pred\.txt$")
+# render_video.py 的进度行："[render] 1200/15000 frames, 42s"
+_RENDER_PROGRESS_RE = re.compile(r"^\[render\]\s+(\d+)/(\d+)\s+frames")
+
+
+def _parse_render_progress(line: str):
+    m = _RENDER_PROGRESS_RE.match(line.strip())
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2)), "渲染视频帧"
 
 
 def masks_version(d: Path) -> str:
@@ -36,10 +51,102 @@ def masks_version(d: Path) -> str:
         return "0"
 
 
-def _n_files(d: Path, pattern: str = "*") -> int:
+# 目录统计缓存：match/segmentation 动辄十几万文件，全量 stat 一遍要几秒。
+# 用「目录树 mtime 签名」判断是否需要重算——新增文件一定改变所在目录的 mtime，
+# 所以只 stat 两层子目录、不扫文件，签名本身就足够便宜。
+_STATS_CACHE: Dict[tuple, Dict[str, Any]] = {}
+_STATS_LOCK = threading.Lock()
+
+
+def _dir_sig(d: Path, max_depth: int = 2, max_children: int = 64) -> str:
+    """目录树的轻量签名：只 stat 到两层子目录，用于缓存失效判断。
+
+    产物结构最多两层：segmentation/<video>/masks、match/<video>/id_XX、
+    train/<version>/checkpoints——文件增删都会改变所在目录的 mtime，所以
+    统计到这一层就够，再往下只会白白扫几万个文件。
+
+    子目录特别多时（如 preparation/val_pairs 下有十几万个子目录）不再逐个
+    stat，只记父目录 mtime + 子目录数量——新增/删除条目本身会改变父目录 mtime。
+    """
+    try:
+        st = d.stat()
+    except OSError:
+        return "missing"
+    parts = [str(st.st_mtime_ns)]
+    stack = [(str(d), 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth >= max_depth:
+            continue
+        try:
+            with os.scandir(cur) as it:
+                dirs = [e for e in it if e.is_dir(follow_symlinks=False)]
+        except OSError:
+            continue
+        if len(dirs) > max_children:
+            parts.append(f"{cur}:fanout{len(dirs)}")
+            continue
+        for e in dirs:
+            try:
+                parts.append(f"{e.path}:{e.stat(follow_symlinks=False).st_mtime_ns}")
+                stack.append((e.path, depth + 1))
+            except OSError:
+                continue
+    return hashlib.md5("|".join(parts).encode("utf-8", "replace")).hexdigest()
+
+
+def _dir_stats(d: Path) -> tuple[int, int]:
+    """单遍 scandir 递归统计文件数与总字节数（比 pathlib rglob 少建大量 Path 对象）。"""
     if not d.is_dir():
-        return 0
-    return sum(1 for _ in d.rglob(pattern) if _.is_file())
+        return 0, 0
+    n = 0
+    total = 0
+    stack = [str(d)]
+    while stack:
+        cur = stack.pop()
+        try:
+            it = os.scandir(cur)
+        except OSError:
+            continue
+        with it:
+            for e in it:
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        stack.append(e.path)
+                    elif e.is_file(follow_symlinks=False):
+                        n += 1
+                        total += e.stat(follow_symlinks=False).st_size
+                except OSError:
+                    pass
+    return n, total
+
+
+def _cached_stats(d: Path) -> tuple[int, int]:
+    """带缓存的 _dir_stats：产物没变（目录树 mtime 未变）时直接命中。"""
+    key = ("stats", str(d))
+    sig = _dir_sig(d)
+    with _STATS_LOCK:
+        hit = _STATS_CACHE.get(key)
+    if hit is not None and hit["sig"] == sig:
+        return hit["n"], hit["bytes"]
+    n, total = _dir_stats(d)
+    with _STATS_LOCK:
+        _STATS_CACHE[key] = {"sig": sig, "n": n, "bytes": total}
+    return n, total
+
+
+def _n_files(d: Path, pattern: str = "*") -> int:
+    """带缓存的 rglob 计数（pattern 只用于区分缓存键）。"""
+    key = ("count", str(d), pattern)
+    sig = _dir_sig(d)
+    with _STATS_LOCK:
+        hit = _STATS_CACHE.get(key)
+    if hit is not None and hit["sig"] == sig:
+        return hit["n"]
+    n = sum(1 for f in d.rglob(pattern) if f.is_file()) if d.is_dir() else 0
+    with _STATS_LOCK:
+        _STATS_CACHE[key] = {"sig": sig, "n": n}
+    return n
 
 
 @router.get("/{project}/artifacts")
@@ -54,12 +161,12 @@ def list_artifacts(project: str):
     }
     result = {}
     for key, d in stage_dirs.items():
+        n_files, n_bytes = _cached_stats(d)
         result[key] = {
             "path": str(d),
             "exists": d.is_dir(),
-            "n_files": _n_files(d),
-            "size_mb": round(sum(f.stat().st_size for f in d.rglob("*") if f.is_file()) / 1e6, 1)
-            if d.is_dir() else 0,
+            "n_files": n_files,
+            "size_mb": round(n_bytes / 1e6, 1),
         }
     return {"dataset_name": ref.name, "outputs_root": str(ref.out),
             "repo_root": str(ref.repo), "artifacts": result}
@@ -103,7 +210,8 @@ def list_trajectories(project: str):
     result = []
     for v in videos:
         vname = v.get("name", "?")
-        vdir = ref.match_dir / vname
+        # 有平滑产物时展示平滑版；原始预测仍在 match/<video>
+        vdir = ref.match_dir_for(vname)
         ids = sorted([d.name.replace("id_", "") for d in vdir.iterdir() if d.is_dir()]) \
             if vdir.is_dir() else []
         result.append({
@@ -112,44 +220,58 @@ def list_trajectories(project: str):
             "ids": ids,
             "n_pred_files": _n_files(vdir, "*_pred.txt"),
             "dir": str(vdir),
+            "smoothed": vdir != ref.match_dir / vname,
         })
     return {"match_dir": str(ref.match_dir), "videos": result}
 
 
 @router.get("/{project}/pred_list")
 def list_pred_files(project: str, video: str, id: str = ""):
-    """列出某测试视频（可指定 ID）的逐帧预测文件。
+    """列出某测试视频（可指定 ID）的逐帧预测帧号。
 
-    返回的 index 是推理时使用的帧号（frameB_<index>_id_<id>_pred.txt）。
+    长视频 5 个 ID × 15000 帧时，逐文件回一条 JSON 会有 7 万多条记录、几 MB，
+    浏览器解析和建索引都很慢。这里按 ID 分组只回帧号数组；文件名由前端按
+    frameB_<index:06d>_id_<id:02d>_pred.txt 拼出（与 run_match.py 的写出规则一致）。
     """
     ref = load_project(project)
-    vdir = ref.match_dir / video
+    vdir = ref.match_dir_for(video)
     if not vdir.is_dir():
-        return {"video": video, "id": id, "frames": []}
+        return {"video": video, "id": id, "ids": [], "indices": []}
 
     id_dirs = [vdir / f"id_{id}"] if id else sorted(vdir.glob("id_*"))
-    frames = []
+    groups: List[Dict[str, Any]] = []
+    all_idx = set()
     for d in id_dirs:
         if not d.is_dir():
             continue
-        for f in d.glob("frameB_*_pred.txt"):
-            m = PRED_RE.match(f.name)
-            if not m:
-                continue
-            frames.append({
-                "index": int(m.group(1)),
-                "id": str(int(m.group(2))),
-                "file": f.name,
-                "dir_id": d.name.replace("id_", ""),
-            })
-    frames.sort(key=lambda x: (x["id"], x["index"]))
-    return {"video": video, "id": id, "frames": frames}
+        idx: List[int] = []
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    if not e.is_file(follow_symlinks=False):
+                        continue
+                    m = PRED_RE.match(e.name)
+                    if m:
+                        idx.append(int(m.group(1)))
+        except OSError:
+            continue
+        if not idx:
+            continue
+        idx.sort()
+        dir_id = d.name[len("id_"):]
+        try:
+            id_str = str(int(dir_id))
+        except ValueError:
+            id_str = dir_id
+        groups.append({"id": id_str, "dir_id": dir_id, "indices": idx})
+        all_idx.update(idx)
+    return {"video": video, "id": id, "ids": groups, "indices": sorted(all_idx)}
 
 
 @router.get("/{project}/preview/{video}/{id}/{filename}")
 def preview_pred(project: str, video: str, id: str, filename: str):
     ref = load_project(project)
-    f = ref.match_dir / video / f"id_{id}" / filename
+    f = ref.match_dir_for(video) / f"id_{id}" / filename
     if not f.is_file():
         raise HTTPException(404, f"File not found: {f}")
     return FileResponse(f, media_type="text/plain")
@@ -252,8 +374,8 @@ def render_trajectory_video(project: str, body: Dict[str, Any]):
     if not frame_files:
         raise HTTPException(404, f"No PNG files in frames directory: {frames_dir}")
 
-    # 读预测文件
-    match_dir = ref.match_dir / vname
+    # 读预测文件（有平滑产物时用 <video>_smooth；cycle sidecar 仍在原目录）
+    match_dir = ref.match_dir_for(vname)
     if not match_dir.is_dir():
         raise HTTPException(404, f"Prediction directory not found: {match_dir} (run infer first)")
     all_ids = sorted([d.name.replace("id_", "") for d in match_dir.iterdir() if d.is_dir()])
@@ -288,6 +410,7 @@ def render_trajectory_video(project: str, body: Dict[str, Any]):
         str(script_path),
         "--frames-dir", str(frames_dir),
         "--match-dir", str(match_dir),
+        "--cycle-dir", str(ref.match_dir / vname),
         "--out", str(out_path),
         "--ids", ",".join(want_ids),
         "--fps", str(fps),
@@ -297,17 +420,26 @@ def render_trajectory_video(project: str, body: Dict[str, Any]):
     ]
     if not hollow:
         cmd.append("--no-occlusion-hollow")
+    # 每 ~1% 打一行进度，前端轮询显示进度条（15000 帧时约 100 行）
+    cmd += ["--progress-every", str(max(1, len(frame_files) // 100))]
+
+    task_key = f"{project}:render"
+    start_task(task_key, f"渲染 {vname}", video=vname, total=len(frame_files))
     try:
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=1800,
+        rc, raw = run_with_progress(
+            cmd, task_key, timeout=1800.0,
             env={**os.environ, "PYTHONUNBUFFERED": "1"},
+            parse=_parse_render_progress,
         )
     except subprocess.TimeoutExpired:
+        finish_task(task_key, False, "timeout")
         raise HTTPException(504, "Rendering timed out (1800s)")
 
-    if proc.returncode != 0 or not out_path.is_file():
-        raise HTTPException(500, f"Rendering failed rc={proc.returncode}: {proc.stderr[-800:]}")
+    if rc != 0 or not out_path.is_file():
+        finish_task(task_key, False, raw[-300:])
+        raise HTTPException(500, f"Rendering failed rc={rc}: {raw[-800:]}")
 
+    finish_task(task_key, True)
     size_kb = out_path.stat().st_size // 1024
     return {
         "video": vname, "out_path": str(out_path),
@@ -403,18 +535,25 @@ def _overlay(project: str, video: str, filename: str, request: Request,
     etag = f'"{masks_version(masks_dir)}-{alpha}{_wtag}"'
     if request is not None and request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
-    # 用正则精确匹配帧号（先把 filename 里的帧号转 int，再和 mask 里的帧号 int 比较，避免位数差异的子串误匹配）
-    # ⚠ 帧文件命名不一定从 0 开始（很多视频是 00001.png ~ 01060.png），
-    #   但 SAM3 内部帧索引永远从 0 起——mask 文件名 frame_00000_id_*.png 一定对应
-    #   帧文件排序位置的第一个（而不管它叫 00000 还是 00001）。
-    #   所以：若 stem int 匹配不到任何 mask，再尝试 stem int - 1。
+    # mask 文件名里的帧号是 SAM3 处理帧的【排序位置】（永远 0 起），跟帧文件
+    # 叫 00000 还是 00001 无关。所以按排序位置配对，不能拿 stem int 直接比。
+    # 同样这也顺手拒绝 filename 带 "../" 之类的越界写法（不在排序表里）。
     import re as _re
-    _frame_re = _re.compile(r"^(\d+)")
     _mask_re = _re.compile(r"^frame_(\d+)_id_(\d+)\.png$")
-    m_frame = _frame_re.match(Path(filename).stem)
-    if not m_frame:
-        raise HTTPException(400, f"Could not extract a frame index from {filename}")
-    frame_idx = int(m_frame.group(1))
+    exts = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
+
+    def _num_key(p):
+        m = _re.fullmatch(r"0*(\d+)", p.stem)
+        return (0, int(m.group(1)), p.name) if m else (1, 0, p.name)
+
+    sorted_names = [p.name for p in sorted(
+        (p for p in frames_dir.iterdir() if p.is_file() and p.suffix.lower() in exts),
+        key=_num_key)]
+    try:
+        frame_idx = sorted_names.index(Path(filename).name)
+    except ValueError:
+        raise HTTPException(400, f"Frame is not in the frames directory: {filename}")
+
     # 预扫一遍 mask 文件名，拿所有存在的 mask frame_idx（也顺手找 mask 文件）
     mask_by_idx: Dict[int, list] = {}
     for f in masks_dir.iterdir():
@@ -423,18 +562,9 @@ def _overlay(project: str, video: str, filename: str, request: Request,
             mask_by_idx.setdefault(int(mm.group(1)), []).append((int(mm.group(2)), f))
     for k in mask_by_idx:
         mask_by_idx[k].sort(key=lambda x: x[0])
-    # 优先用 stem int；没有则 fallback stem int - 1（帧文件 1-based vs SAM3 0-based）
-    candidate_indices = [frame_idx]
-    if frame_idx - 1 >= 0:
-        candidate_indices.append(frame_idx - 1)
-    all_masks = None
-    for ci in candidate_indices:
-        if ci in mask_by_idx:
-            all_masks = mask_by_idx[ci]
-            frame_idx = ci  # 规范化：后续渲染用正确的 mask idx
-            break
+    all_masks = mask_by_idx.get(frame_idx)
     if all_masks is None:
-        raise HTTPException(404, f"No mask found for frame {filename} in {video} (tried idx {candidate_indices})")
+        raise HTTPException(404, f"No mask found for frame {filename} in {video} (mask idx {frame_idx})")
 
     # 进程内渲染：cv2 装在 eloftr_web 环境里，省掉每次请求起子进程 + import cv2
     # 的约 0.3s 固定开销（渲染逻辑见 tap_web/backend/overlay_render.py）。

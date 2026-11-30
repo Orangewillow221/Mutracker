@@ -30,6 +30,7 @@ Web GUI 使用说明见 [WEB_GUIDE.md](WEB_GUIDE.md)；英文文档见 [README_E
 | `infer` | `--stage infer` | 从锚点帧向全视频双向传播关键点（前后两个方向；距离限制/他虫遮挡/描边全部 config 化） | 测试视频 mask + anchor JSON + ckpt | `outputs/<name>/match*/<video>/id_*/...pred.txt` |
 | `eval` | `--stage eval` | 稀疏 GT 上的 RMSE 与 HOTA | GT CSV + 预测 | `outputs/<name>/metrics*/{per_video.csv,summary.json}` |
 | `cycle` | `--stage cycle` | 循环一致性遮挡检测：反向匹配回锚点，回投距离 > `inference.cycle_thr` 判为遮挡 | 预测 + mask + ckpt | 同目录 `*_cycle.txt` sidecar（不改 pred） |
+| `smooth` | `--stage smooth` | 轨迹平滑：空间图平滑（按点序链式）+ Hampel 去跳点 + 自适应高斯；推理结束后自动执行 | 预测 | `outputs/<name>/match*/<video>_smooth/`（不改 pred） |
 
 训练集/测试集由用户在 YAML 中直接给定，**项目不做任何数据划分**；标注通常只有 1 帧有关键点。
 
@@ -152,7 +153,8 @@ TAP_PYTHON_SLEAP=/path/to/envs/sleap/bin/python \
 ```
 
 `--stage all` 会按 `segment → prepare → train → infer → eval` 顺序执行。已完成的分割/推理目录自动跳过；
-`cycle` 是可选的推理后处理（耗时≈一次推理），不在 `all` 里，需要时显式 `--stage cycle`。
+`infer` 结束后会自动做遮挡检测（`cycle`）和轨迹平滑（`smooth`），平滑另写 `<video>_smooth`、原始预测不动；
+需要单独重跑时显式 `--stage cycle` / `--stage smooth`。
 阶段断点在 `outputs/<name>/.markers/`，删除对应 `.done` 可重跑该阶段（详见「断点、重跑与排错」）。
 
 ## 分阶段详解
@@ -367,7 +369,7 @@ cfg.LOFTR.COARSE.SPARSE_QUERY = True
 | `search_radius_px` | `0` | 距离限制（像素）。默认 `0`/`null` = 不限制；`auto` = 相邻帧质心位移 p99.9 × 乘数，换算到 832 推理空间并缓存于 `outputs/<name>/auto_search_radius.json`；数值 = 固定像素。约束同时替换 coarse 与 fine matching |
 | `search_radius_auto_multiplier` | `2` | auto 半径乘数；环境变量 `TAP_AUTO_RADIUS_MULT` 优先（便于扫描实验） |
 | `blackout_other_ids` | `true` | 是否遮挡其他目标 |
-| `other_id_fill` | `bg_mean` | 遮挡填充：`bg_mean`/`zero` |
+| `other_id_fill` | `bg_image` | 遮挡填充：`bg_image`（用 prepare 提取的纯净背景逐像素填充，与训练一致，缺失自动回退 `bg_mean`）/`bg_mean`/`black` |
 | `draw_edge` | `true` | 是否绘制 mask 轮廓描边（训练、推理、遮挡检测共用） |
 | `edge_width` | `2` | 描边宽度（px，832 空间；训练/推理/评估渲染共用此参数） |
 | `maskB_dilate` | `6` | maskB 膨胀半径 |

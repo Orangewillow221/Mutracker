@@ -24,11 +24,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
-STAGES = ["segment", "prepare", "train", "infer", "correct", "cycle"]
+STAGES = ["segment", "prepare", "train", "infer", "correct", "cycle", "smooth"]
 
 # 内存中每任务保留的日志行上限（与前端 JOB_LOG_MAX 对齐）：
 # 避免长任务/恢复认领时一次性把整份大日志灌进内存并灌给 SSE，撑爆浏览器。
 MAX_LOG_LINES = 2000
+JOB_RUNNER = Path(__file__).resolve().parent / "job_runner.py"
 
 # tqdm 进度条（segment/correct 的 frame loading、propagate in video、train epoch 等）：
 #   "frame loading (JPEG):  12%|█▏        | 1800/15000 [00:03<00:20,  8.1it/s]"
@@ -341,6 +342,24 @@ class JobManager:
         from . import configs as _cfg
         return _cfg.DEFAULT_WORKSPACE / project / "logs" / "running" / f"{job_id}.json"
 
+    def _rc_path(self, project: str, job_id: str) -> Path:
+        """任务退出码 sidecar（由 job_runner.py 写入，服务重启后据此判 done/failed）。"""
+        return self._running_marker_path(project, job_id).with_suffix(".rc")
+
+    @staticmethod
+    def _read_rc(path: Path) -> Optional[int]:
+        try:
+            return int(path.read_text().strip())
+        except (OSError, ValueError):
+            return None
+
+    @staticmethod
+    def _unlink_quiet(p: Path) -> None:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
     def _write_running_marker(self, job: Job, pid: int, log_start_offset: int) -> None:
         try:
             p = self._running_marker_path(job.project_name, job.id)
@@ -439,10 +458,9 @@ class JobManager:
                 if not job_id:
                     continue
                 if not self._pid_alive(pid):
-                    try:
-                        mf.unlink()          # 孤儿标记：任务已结束，清理即可
-                    except OSError:
-                        pass
+                    # 任务已结束：清掉标记与退出码 sidecar（历史记录另有 jobs_history）
+                    self._unlink_quiet(mf)
+                    self._unlink_quiet(self._rc_path(proj_dir.name, job_id))
                     continue
                 job = Job(
                     id=job_id,
@@ -472,8 +490,20 @@ class JobManager:
                 await asyncio.sleep(0.5)
             self._ingest_log(job)   # 收最后一波日志
             job.finished_at = time.time()
+            rc = self._read_rc(self._rc_path(job.project_name, job.id))
+            if rc is not None:
+                job.returncode = rc
             if job.status != "cancelled":
-                job.status = "done"
+                if rc == 0:
+                    job.status = "done"
+                elif rc is None:
+                    # 包装器没来得及写 sidecar（被强杀）：不能当成成功
+                    job.status = "failed"
+                    job.error = ("service restarted while the job was running; "
+                                 "exit status unavailable (see log)")
+                else:
+                    job.status = "failed"
+                    job.error = f"exit code {rc}"
         except asyncio.CancelledError:
             # 服务关闭导致监视协程被取消：任务进程仍在跑，保留标记供下次重启认领
             raise
@@ -485,6 +515,7 @@ class JobManager:
             # 同样只在任务进程确实结束后才清理标记并落历史
             if not self._pid_alive(pid):
                 self._remove_running_marker(job.project_name, job.id)
+                self._unlink_quiet(self._rc_path(job.project_name, job.id))
                 _persist_job(job)
 
     async def _run(self, job: Job):
@@ -509,14 +540,15 @@ class JobManager:
                 if not runner.is_file():
                     raise FileNotFoundError(f"Work repository is missing run_pipeline.py: {runner}")
 
+                py = ref.python() or pipeline_python()
                 cmd = [
-                    ref.python() or pipeline_python(), str(runner),
+                    py, str(runner),
                     "--config", str(cfg_path),
                     "--stage", job.stage,
                     "--gpus", job.gpus,
                 ]
                 # prepare / train 始终按 role 的全量训练集执行，不接受视频筛选
-                if job.only and job.stage in ("segment", "infer", "correct", "cycle"):
+                if job.only and job.stage in ("segment", "infer", "correct", "cycle", "smooth"):
                     cmd += ["--only", job.only]
                 # 推理模式由标注界面决定：单模板标注传 on，多模板标注传 off
                 if job.shared_template in ("on", "off") and job.stage in ("infer", "cycle"):
@@ -526,6 +558,14 @@ class JobManager:
                 env["CUDA_VISIBLE_DEVICES"] = job.gpus
                 env["PYTHONUNBUFFERED"] = "1"      # 实时日志的关键
                 env["TAP_PYTHON_SLEAP"] = ref.sleap_python() or sleep_env()
+
+                # 包一层 job_runner：任务进程退出时把 exit code 落盘，
+                # Web 服务重启后据此判定 done / failed（拿不到子进程状态时）。
+                rc_file = self._rc_path(job.project_name, job.id)
+                rc_file.parent.mkdir(parents=True, exist_ok=True)
+                self._unlink_quiet(rc_file)
+                env["TAP_JOB_RC_FILE"] = str(rc_file)
+                cmd = [py, str(JOB_RUNNER), *cmd]
 
                 job.log_path = (_cfg.DEFAULT_WORKSPACE / job.project_name / "logs"
                                 / f"job_{job.id}_{job.stage}.log")
@@ -585,6 +625,7 @@ class JobManager:
                 # 此时必须保留标记，供下次启动 recover_running() 重新认领。
                 if proc is None or proc.returncode is not None:
                     self._remove_running_marker(job.project_name, job.id)
+                    self._unlink_quiet(self._rc_path(job.project_name, job.id))
                 if log_fh is not None:
                     log_fh.close()
                 if job.status in ("done", "failed", "cancelled"):

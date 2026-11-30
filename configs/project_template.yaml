@@ -52,7 +52,8 @@ inference:
   search_radius_px: 0
   search_radius_auto_multiplier: 2
   blackout_other_ids: true       # 遮挡其他目标
-  other_id_fill: bg_mean         # bg_mean | zero
+  other_id_fill: bg_image        # bg_image（纯净背景逐像素，推荐）| bg_mean | black
+  blackout_dilate_px: 2          # 填充前膨胀被抹掉 mask，消掉边界抗锯齿细线
   draw_edge: true                # 是否绘制 mask 轮廓描边
   edge_width: 2                  # 描边宽度 px
   maskB_dilate: 6

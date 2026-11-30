@@ -16,11 +16,13 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -36,11 +38,25 @@ for _d in (str(_REPO_ROOT), str(_REPO_ROOT / "inference")):
 
 _FRAME_EXTS = {".png", ".jpg", ".jpeg", ".bmp"}
 _MASK_RE = re.compile(r"^frame_(\d+)_id_(\d+)\.png$")
+_NUM_RE = re.compile(r"^0*(\d+)$")
+
+
+def frame_sort_key(p: Path):
+    """与 sam3_kit.collect_frame_files 一致：按帧号的数值排序。"""
+    m = _NUM_RE.fullmatch(p.stem)
+    return (0, int(m.group(1)), p.name) if m else (1, 0, p.name)
 
 
 def list_frames(frames_dir: Path) -> List[Path]:
-    return sorted(p for p in frames_dir.iterdir()
-                  if p.is_file() and p.suffix.lower() in _FRAME_EXTS)
+    """列出参与分割/选锚的帧，顺序与 mask 文件名里的 frame_XXXXXX 索引一致。
+
+    只收纯数字命名的图（sam3_kit.collect_frame_files 同样只收 stem.isdigit()），
+    并按数值排序：mask 的 frame_idx 是「排序位置」，不是文件名里的数字。
+    """
+    return sorted((p for p in frames_dir.iterdir()
+                   if p.is_file() and p.suffix.lower() in _FRAME_EXTS
+                   and p.stem.isdigit()),
+                  key=frame_sort_key)
 
 
 def list_masks_by_frame(masks_dir: Path, ids: List[int], frame_mask_idx: int) -> Dict[int, Path]:
@@ -69,202 +85,216 @@ def union_mask(masks_dir: Path, ids: List[int], frame_mask_idx: int) -> Optional
 
 # ── 纯几何特征（源自 select_anchor_unsupervised.py） ────────────────────────────
 
-def mask_feats(bin_mask: np.ndarray, gray: Optional[np.ndarray] = None) -> Dict[str, float]:
-    """Return dict of geometric features from a single binary mask (0/1).
+def mask_feats(m: np.ndarray) -> Optional[Dict[str, float]]:
+    """单帧 union mask 的几何特征，逐项与插件 select_anchor_unsupervised.py:mask_feats 一致。
 
-    多分量 mask（多只鼠 union）要把所有连通分量的轮廓点合并后再算 convex hull，
-    否则 solidity / elong 等特征会严重偏离（area 取 union 总和但 hull 只覆盖第一个分量）。
+    mask 取外轮廓里面积最大的一条（原版行为），不合并多连通分量；
+    contrast / dark_mean / bbox_aspect 由 image_extra_feats 在全图上补。
     """
-    m = (bin_mask > 0).astype(np.uint8)
-    H, W = m.shape[:2]
-    area = float(m.sum())
-    if area < 20:
-        return {k: float("nan") for k in [
-            "elong", "solidity", "bend", "eccentricity", "circularity",
-            "extent", "skinny", "occupy", "bbox_aspect", "defect_depth",
-            "contrast", "skin_defect"]}
+    m = (np.asarray(m) > 0).astype(np.uint8) * 255
+    cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return None
+    c = max(cnts, key=cv2.contourArea)
+    area = float(cv2.contourArea(c)) + 1e-6
+    hull = cv2.convexHull(c)
+    hull_area = float(cv2.contourArea(hull)) + 1e-6
+    solidity = float(area / hull_area)
+    peri = float(cv2.arcLength(c, True)) + 1e-6
+    circularity = float(4 * np.pi * area / (peri * peri))
+    rw, rh = cv2.minAreaRect(c)[1]
+    maj, minr = max(rw, rh), max(min(rw, rh), 1e-6)
+    elong = float(maj / minr)
+    extent = float(area / (maj * minr + 1e-6))
+    eccentricity = float(np.sqrt(max(0.0, 1.0 - (minr / maj) ** 2)))
+    skinny = float(peri * peri / area)
 
-    # 所有轮廓合并（多分量 → 一个"虚拟轮廓"）
-    contours, _ = cv2.findContours(m, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
-    if not contours:
-        return {k: 0.0 for k in [
-            "elong", "solidity", "bend", "eccentricity", "circularity",
-            "extent", "skinny", "occupy", "bbox_aspect", "defect_depth",
-            "contrast", "skin_defect"]}
+    ys, xs = np.where(m > 0)
+    if len(xs) < 20:
+        return None
+    pts = np.stack([xs, ys], 1).astype(np.float64)
+    X = pts - pts.mean(0)
+    eig, vec = np.linalg.eigh(np.cov(X.T))
+    order = np.argsort(eig)[::-1]
+    v = vec[:, order[0]]
+    proj = X @ v
+    axis_len = float(proj.max() - proj.min())
+    occupy = float((m > 0).mean())
 
-    all_pts = np.vstack([c.reshape(-1, 2) for c in contours]).astype(np.float32)
+    # 骨架弯折：先把外轮廓 approxPolyDP 简化，再看相邻向量的方向变化
+    c2 = cv2.approxPolyDP(c, 1.5, True).reshape(-1, 2).astype(np.float64)
+    if len(c2) >= 3:
+        vv = np.diff(c2, axis=0, append=c2[:1])
+        ang = np.arctan2(vv[:, 1], vv[:, 0])
+        dang = np.diff(ang, append=ang[:1])
+        dang = (dang + np.pi) % (2 * np.pi) - np.pi
+        bend = float(np.mean(np.abs(dang)))
+    else:
+        bend = 0.0
 
-    # Moments（用整个 mask 算，天然正确）
-    M = cv2.moments(m)
-    mu00 = M["m00"] + 1e-12
-    mu20 = M["mu20"] / mu00
-    mu02 = M["mu02"] / mu00
-    mu11 = M["mu11"] / mu00
-    a = mu20 + mu02
-    b = np.sqrt(max(0.0, (mu20 - mu02) ** 2 + 4 * mu11 ** 2))
-    l1 = 0.5 * (a + b)
-    l2 = 0.5 * (a - b)
-    eccentricity = float(np.sqrt(max(0.0, 1 - l2 / (l1 + 1e-12)))) if l1 > 0 else 0.0
-
-    # Convex hull（所有轮廓点）
-    hull = cv2.convexHull(all_pts.astype(np.int32))
-    hull_area = float(cv2.contourArea(hull))
-    solidity = float(area / hull_area) if hull_area > 0 else 1.0
-
-    # MinAreaRect（所有轮廓点）
-    rect = cv2.minAreaRect(all_pts)
-    (rx, ry), (w, h), _ = rect
-    long_side = max(w, h); short_side = max(1e-6, min(w, h))
-    elong = float(long_side / short_side)
-    bbox_aspect = float(long_side / (long_side + short_side))
-
-    # Circularity（所有轮廓的周长总和 vs union area）
-    perimeter = float(sum(cv2.arcLength(c, True) for c in contours))
-    circularity = float(4 * np.pi * area / (perimeter ** 2)) if perimeter > 0 else 0.0
-
-    # Bend = convex hull 相邻点向量夹角均值
-    bend = 0.0
-    if len(hull) >= 6:
-        pts = hull.reshape(-1, 2).astype(np.float32)
-        vecs = np.roll(pts, -1, axis=0) - pts
-        vecs[-1] = pts[0] - pts[-1]
-        norms = np.linalg.norm(vecs, axis=1, keepdims=True)
-        norms[norms == 0] = 1
-        u = vecs / norms
-        cos = np.sum(u * np.roll(u, -1, axis=1), axis=1)
-        bend = float(np.mean(np.arccos(np.clip(cos, -1, 1))))
-
-    # Extent = union area / boundingRect area
-    x0, y0, bw, bh = cv2.boundingRect(m)
-    ext_area = float(bw * bh) if bw > 0 and bh > 0 else 1.0
-    extent = float(area / ext_area)
-
-    # Occupy = union area / image area
-    occupy = float(area / (W * H))
-
-    # Skinny = perimeter / area
-    skinny = float(perimeter / area) if area > 0 else 0.0
-
-    # Defect depth（需要单一 contour，退化：取最大的那个轮廓算 convexity defect）
     defect_depth = 0.0
-    largest = max(contours, key=lambda c: cv2.contourArea(c))
-    hull2_idx = cv2.convexHull(largest, returnPoints=False)
-    if len(hull2_idx) >= 3:
+    if len(c) >= 5 and hull_area > area * 1.01:
+        hull_ix = cv2.convexHull(c, returnPoints=False)
         try:
-            defects = cv2.convexityDefects(largest, hull2_idx)
-            if defects is not None:
-                dep = defects[:, 0, 3] / 256.0
-                defect_depth = float(np.max(dep)) if len(dep) else 0.0
-        except Exception:
+            defects = cv2.convexityDefects(c, hull_ix)
+            if defects is not None and len(defects) > 0:
+                depths = defects[:, 0, 3] / 256.0
+                defect_depth = float(np.mean(depths))
+        except cv2.error:
             pass
 
-    # Contrast / skin_defect = union 覆盖区域的灰度标准差
-    contrast = 0.0
-    skin_defect = 0.0
-    if gray is not None and gray.shape[:2] == (H, W):
-        g = gray[m > 0]
-        if len(g) > 10:
-            contrast = float(np.std(g))
-            low = float((g < np.percentile(g, 20)).sum() / len(g))
-            skin_defect = low
-
     return {
-        "elong": elong, "solidity": solidity, "bend": bend,
-        "eccentricity": eccentricity, "circularity": circularity,
-        "extent": extent, "skinny": skinny, "occupy": occupy,
-        "bbox_aspect": bbox_aspect, "defect_depth": defect_depth,
-        "contrast": contrast, "skin_defect": skin_defect,
+        "elong": elong,
+        "axis_len": axis_len,
+        "solidity": solidity,
+        "bend": bend,
+        "circularity": circularity,
+        "maj": float(maj),
+        "area": area,
+        "extent": extent,
+        "eccentricity": eccentricity,
+        "skinny": skinny,
+        "occupy": occupy,
+        "defect_depth": defect_depth,
+        # 由 image_extra_feats 补
+        "contrast": 0.0,
+        "dark_mean": 0.0,
+        "bbox_aspect": 1.0,
     }
+
+
+def image_extra_feats(img: np.ndarray, pct: float = 28.0) -> Dict[str, float]:
+    """整帧暗区统计（原版 image_extra_feats）：contrast / dark_mean / bbox_aspect。"""
+    thr = np.percentile(img, pct)
+    pix = img[img < thr].astype(np.float32)
+    out = {"contrast": 0.0, "dark_mean": 0.0, "bbox_aspect": 1.0}
+    if pix.size > 10:
+        out["dark_mean"] = float(pix.mean())
+        out["contrast"] = float(pix.std())
+    ys, xs = np.where(img < thr)
+    if len(xs) > 30:
+        h = max(int(ys.max() - ys.min()), 1)
+        w = max(int(xs.max() - xs.min()), 1)
+        out["bbox_aspect"] = float(max(h, w) / min(h, w))
+    return out
+
+
+# expanded 默认权重（选帧不用 RMSE；与插件 EXPANDED_WEIGHTS 完全一致）
+EXPANDED_WEIGHTS = {
+    "abs": 1.0,
+    "elong": 0.2,
+    "sol": 0.5,
+    "bend": 0.5,
+    "ecc": 0.4,
+    "circ": 0.3,
+    "extent": 0.3,
+    "skinny": 0.2,
+    "contrast": 0.3,
+    "defect": 0.2,
+    "occupy": 0.2,
+    "bbox": 0.2,
+}
+
+
+def zscore(xs: np.ndarray) -> np.ndarray:
+    return (xs - xs.mean()) / (xs.std() + 1e-8)
+
+
+def _upper_med_mu(elong: np.ndarray):
+    med = float(np.median(elong))
+    upper = elong[elong >= med]
+    mu = float(np.median(upper)) if len(upper) else med
+    return med, mu, upper
 
 
 def score_rows(rows: List[Dict[str, float]], method: str = "expanded") -> List[float]:
-    """把每行特征 dict 合成一个标量分数。分数越高越"像好锚帧"。
+    """把每行特征 dict 合成一个标量分数（分数越高越像好锚帧）。
 
-    method 可选：
+    规则逐项照抄插件 select_anchor_unsupervised.py:score_rows：
       - expanded（默认）: 12 维加权 z-score，μ 取 elong 上半中位数
-      - sweet_upper_med  : 更精简的几何规则（插件旧版，效果略差）
+      - sweet_upper_med  : -z(|elong-μ|) + 0.5*z(sol) - 0.5*z(bend)
     """
     if not rows:
         return []
+    elong = np.array([r["elong"] for r in rows], dtype=float)
+    sol = np.array([r["solidity"] for r in rows], dtype=float)
+    bend = np.array([r["bend"] for r in rows], dtype=float)
+    med, mu, _ = _upper_med_mu(elong)
 
-    keys = [k for k in rows[0].keys() if not k.startswith("_")]
-    # 先丢掉缺 NaN 的行
-    valid = [r for r in rows if not any(np.isnan(r.get(k, float("nan"))) for k in keys)]
-    if not valid:
-        return [float("nan")] * len(rows)
+    if method == "expanded":
+        circ = np.array([r["circularity"] for r in rows], dtype=float)
+        ecc = np.array([r["eccentricity"] for r in rows], dtype=float)
+        extent = np.array([r["extent"] for r in rows], dtype=float)
+        skinny = np.array([r["skinny"] for r in rows], dtype=float)
+        contrast = np.array([r["contrast"] for r in rows], dtype=float)
+        defect = np.array([r["defect_depth"] for r in rows], dtype=float)
+        occupy = np.array([r["occupy"] for r in rows], dtype=float)
+        bbox = np.array([r["bbox_aspect"] for r in rows], dtype=float)
+        occ_med = float(np.median(occupy))
+        W = EXPANDED_WEIGHTS
+        scores = (
+            -W["abs"] * zscore(np.abs(elong - mu))
+            + W["elong"] * zscore(elong)
+            + W["sol"] * zscore(sol)
+            - W["bend"] * zscore(bend)
+            + W["ecc"] * zscore(ecc)
+            - W["circ"] * zscore(circ)
+            + W["extent"] * zscore(extent)
+            + W["skinny"] * zscore(skinny)
+            + W["contrast"] * zscore(contrast)
+            - W["defect"] * zscore(defect)
+            - W["occupy"] * zscore(np.abs(occupy - occ_med))
+            + W["bbox"] * zscore(bbox)
+        )
+    elif method == "sweet_upper_med":
+        scores = (
+            -zscore(np.abs(elong - mu))
+            + 0.5 * zscore(sol)
+            - 0.5 * zscore(bend)
+        )
+    else:
+        raise ValueError(f"unknown scoring method: {method}")
 
-    arr = np.array([[r[k] for k in keys] for r in valid], dtype=np.float64)
-    mu = arr.mean(axis=0)
-    sd = arr.std(axis=0) + 1e-9
-    z = (arr - mu) / sd  # shape (N_valid, D)
-
-    # 插件 expanded 权重
-    weights = {
-        "elong": -1.0, "solidity": 0.5, "bend": -0.5,
-        "eccentricity": 0.4, "circularity": -0.3,
-        "extent": 0.3, "skinny": 0.2, "contrast": 0.3,
-        "defect_depth": -0.2, "bbox_aspect": 0.2,
-    }
-    # elong 的中心 μ* 改成"elong 上半中位数"而不是全段均值
-    elong_idx = keys.index("elong") if "elong" in keys else -1
-    if elong_idx >= 0:
-        elong_vals = arr[:, elong_idx]
-        med = float(np.median(elong_vals))
-        upper = elong_vals[elong_vals >= med]
-        mu_star = float(np.median(upper)) if len(upper) else med
-        z[:, elong_idx] = (elong_vals - mu_star) / (sd[elong_idx] + 1e-9)
-        # elong 的"偏离量"作为惩罚：越远离 μ* 分数越低
-        z[:, elong_idx] = -np.abs(z[:, elong_idx])
-
-    # occupy 用 |x - median| 惩罚
-    if "occupy" in keys:
-        oi = keys.index("occupy")
-        occ_vals = arr[:, oi]
-        occ_med = float(np.median(occ_vals))
-        z[:, oi] = -np.abs(occ_vals - occ_med) / (sd[oi] + 1e-9)
-        weights["occupy"] = -0.2
-
-    w = np.array([weights.get(k, 0.0) for k in keys], dtype=np.float64)
-    scores = z @ w  # shape (N_valid,)
-
-    # 回填到原 rows 位置（NaN 行给极小值）
-    result: List[float] = []
-    j = 0
-    for r in rows:
-        if j < len(valid) and r is valid[j]:
-            result.append(float(scores[j])); j += 1
-        else:
-            result.append(float("-inf"))
-    return result
+    for i, r in enumerate(rows):
+        r["elong_mu"] = mu
+        r["elong_absdev"] = float(abs(elong[i] - mu))
+    return [float(s) for s in scores]
 
 
-def suggest_anchor_geom(
+def compute_geom_rows(
     frames_dir: Path,
     masks_dir: Path,
     ids: List[int],
-    top_n: int = 5,
-    mask_scale: int = 1,
-    frame_index_offset: int = 0,
     skip_every: int = 1,
     workers: int = 8,
+    progress: Optional[Callable[[str, int, int], None]] = None,
 ) -> List[Dict[str, Any]]:
-    """纯几何选锚。返回 top_n 推荐，每项含 frame_idx、score、feats。"""
+    """纯几何选锚：逐帧算特征与分数，按分数降序返回全部帧（不截断）。
+
+    progress(label, cur, total): 可选进度回调；每处理约 1% 的帧调用一次。
+    """
     frame_files = list_frames(frames_dir)
     if not frame_files:
         return []
 
-    N = len(frame_files)
-    # 物理帧号 → 逻辑帧号
-    logical = [i for i in range(0, N, max(1, int(skip_every)))]
+    logical = list(range(0, len(frame_files), max(1, int(skip_every))))
+    total = len(logical)
+    step = max(total // 100, 1)
+    counter = {"n": 0}
+    counter_lock = threading.Lock()
 
     # 预扫：每帧 union mask + gray 图（线程池并发）
     def collect(idx: int) -> Optional[Tuple[int, np.ndarray, Optional[np.ndarray]]]:
-        frame_mask_idx = idx + int(frame_index_offset)
-        union = union_mask(masks_dir, ids, frame_mask_idx)
-        if union is None or union.sum() < 50:
-            return None
-        gray = cv2.imread(str(frame_files[idx]), cv2.IMREAD_GRAYSCALE)
-        return (idx, union, gray)
+        # mask 文件名索引 = 帧目录排序位置（SAM3 propagate 的 frame_idx 就是这样命名的），
+        # 与帧文件自身从 0 还是 1 开始无关，不能加 frame_index_offset。
+        union = union_mask(masks_dir, ids, idx)
+        gray = None if union is None else cv2.imread(str(frame_files[idx]), cv2.IMREAD_GRAYSCALE)
+        with counter_lock:
+            counter["n"] += 1
+            done = counter["n"]
+        if progress is not None and (done % step == 0 or done == total):
+            progress("扫描帧几何特征", done, total)
+        return None if union is None else (idx, union, gray)
 
     with ThreadPoolExecutor(max_workers=workers) as ex:
         col = list(ex.map(collect, logical, chunksize=32))
@@ -272,22 +302,104 @@ def suggest_anchor_geom(
 
     rows: List[Dict[str, Any]] = []
     for idx, union, gray in col:
-        feats = mask_feats(union, gray)
+        feats = mask_feats(union)
+        if feats is None:
+            continue
+        if gray is not None:
+            feats.update(image_extra_feats(gray, 28.0))
         rows.append({"_frame_idx": idx, **feats})
+    if not rows:
+        return []
 
-    scores = score_rows(rows)
-    for r, s in zip(rows, scores):
+    for r, s in zip(rows, score_rows(rows, "expanded")):
         r["score"] = s
 
-    rows.sort(key=lambda r: r.get("score", float("-inf")), reverse=True)
+    rows.sort(key=lambda r: r["score"], reverse=True)
+    return rows
+
+
+def top_entries(rows: List[Dict[str, Any]], top_n: int = 5) -> List[Dict[str, Any]]:
+    """把（已按分数降序的）特征行截成返回给前端的 top_n 条目。"""
     out = []
     for r in rows[:top_n]:
         entry = {"frame_idx": int(r["_frame_idx"]), "score": float(r["score"])}
         for k, v in r.items():
             if not k.startswith("_") and k != "score":
-                entry[k] = round(float(v), 4) if not np.isnan(v) else None
+                entry[k] = round(float(v), 4)
         out.append(entry)
     return out
+
+
+def suggest_anchor_geom(
+    frames_dir: Path,
+    masks_dir: Path,
+    ids: List[int],
+    top_n: int = 5,
+    skip_every: int = 1,
+    workers: int = 8,
+    progress: Optional[Callable[[str, int, int], None]] = None,
+) -> List[Dict[str, Any]]:
+    """纯几何选锚（与插件 expanded 规则严格一致）。返回 top_n 推荐，按分数降序。"""
+    rows = compute_geom_rows(frames_dir, masks_dir, ids,
+                             skip_every=skip_every, workers=workers, progress=progress)
+    return top_entries(rows, top_n)
+
+
+# ── 选锚结果缓存 ──────────────────────────────────────────────────────────────
+# 几何选锚要逐帧读 mask + 原图，mouse 级数据（15000 帧 × 5 ID）要十几分钟。
+# 结果只取决于帧目录 / mask 目录的内容与 ID 列表，所以按「目录 mtime + ID」
+# 做签名落到磁盘：同一份分割产物下重复点推荐直接命中，不再重算。
+
+CACHE_VERSION = 1
+
+
+def geom_cache_signature(frames_dir: Path, masks_dir: Path,
+                         ids: List[int]) -> Dict[str, Any]:
+    """几何选锚结果的失效签名（目录内容或 ID 变化都会换签名）。"""
+    def _mtime(p: Path) -> int:
+        try:
+            return int(p.stat().st_mtime_ns)
+        except OSError:
+            return 0
+
+    frames_dir, masks_dir = Path(frames_dir), Path(masks_dir)
+    return {
+        "v": CACHE_VERSION,
+        "frames_dir": str(frames_dir),
+        "frames_mtime": _mtime(frames_dir),
+        "n_frames": len(list_frames(frames_dir)),
+        "masks_dir": str(masks_dir),
+        "masks_mtime": _mtime(masks_dir),
+        "ids": sorted(int(i) for i in ids),
+    }
+
+
+def load_geom_cache(path: Path, signature: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    """读缓存；签名不一致（产物变了）返回 None。"""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if data.get("signature") != signature:
+        return None
+    rows = data.get("rows")
+    if not isinstance(rows, list) or not rows:
+        return None
+    return rows
+
+
+def save_geom_cache(path: Path, signature: Dict[str, Any],
+                    rows: List[Dict[str, Any]]) -> None:
+    """原子写缓存；失败静默（缓存只是加速，不影响功能）。"""
+    p = Path(path)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(json.dumps({"signature": signature, "rows": rows},
+                                  ensure_ascii=False), encoding="utf-8")
+        tmp.replace(p)
+    except OSError:
+        pass
 
 
 # ── Dense reference 打分（源自 dense_rank_testlike.py） ─────────────────────────
@@ -394,7 +506,6 @@ def suggest_anchor_dense(
     ckpt_path: Path,
     top_n: int = 5,
     ref_frames: Optional[List[int]] = None,
-    frame_index_offset: int = 0,
     edge_width: int = 1,
     target_size: int = 832,
     device: str = "cuda",
@@ -403,11 +514,14 @@ def suggest_anchor_dense(
     align_thr: float = 8.0,
     sample_mode: str = "axis",
     seed: int = 0,
+    progress: Optional[Callable[[str, int, int], None]] = None,
 ) -> List[Dict[str, Any]]:
     """Dense 选锚：几何粗筛候选 + EloFTR 参考帧匹配打分。
 
     打分细节与插件 dense_rank_testlike.py 的默认配置对齐：
     sample_mode=axis / score_mode=axis_kpts / n_points=12 / align_thr=8 / n_refs=10。
+
+    progress(label, cur, total): 可选进度回调（粗筛逐帧 + 打分逐候选帧）。
     """
     import torch
     from pathlib import Path as _Path
@@ -416,11 +530,14 @@ def suggest_anchor_dense(
     if not frame_files:
         return []
 
+    if progress is not None:
+        progress("几何粗筛候选帧", 0, 0)
     N = len(frame_files)
     # 候选帧：先用几何方法粗筛 → 前 30 个高分帧当候选（每 ~50 帧抽一帧）
     geom_top = suggest_anchor_geom(
         frames_dir, masks_dir, ids, top_n=60,
-        frame_index_offset=frame_index_offset, skip_every=max(1, N // 200),
+        skip_every=max(1, N // 200),
+        progress=progress,
     )
     candidates = [r["frame_idx"] for r in geom_top[:30]]
     if not candidates:
@@ -431,13 +548,15 @@ def suggest_anchor_dense(
     refs = ref_frames if ref_frames else [candidates[i] for i in idxs]
     rng = np.random.default_rng(seed)
 
+    if progress is not None:
+        progress("加载匹配模型", 0, 0)
     model = _prepare_model(_Path(cfg_path), _Path(ckpt_path), device)
 
     def _testlike(idx: int) -> Tuple[np.ndarray, Optional[np.ndarray]]:
         """构造 idx 帧的 testlike（blackout + bg_mean + edge）与其 union mask。"""
         import multimouse_match_anchor_to_all_frames as inf
         gray = cv2.imread(str(frame_files[idx]), cv2.IMREAD_GRAYSCALE)
-        frame_mask_idx = idx + int(frame_index_offset)
+        frame_mask_idx = idx
         union = union_mask(masks_dir, ids, frame_mask_idx)
         bg = inf.bg_mean_outside_union(gray, union)
         per_id_bg = gray.copy()
@@ -482,7 +601,9 @@ def suggest_anchor_dense(
         return t, msk
 
     with torch.no_grad():
-        for ci in candidates:
+        for ci_no, ci in enumerate(candidates):
+            if progress is not None:
+                progress("GPU 匹配打分", ci_no, len(candidates))
             img0_t, mask0 = _prep(ci)
             if sample_mode == "axis":
                 kpts = _sample_xy_axis(mask0, n_points, (target_size, target_size))
@@ -508,6 +629,8 @@ def suggest_anchor_dense(
                 "n_matches": float(np.mean(n_list)) if n_list else 0.0,
                 "mean_conf": float(np.mean(conf_list)) if conf_list else 0.0,
             })
+    if progress is not None:
+        progress("GPU 匹配打分", len(candidates), len(candidates))
 
     if not rows:
         return []
@@ -537,7 +660,6 @@ def _main() -> int:
     ap.add_argument("--cfg", required=True)
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--top-n", type=int, default=5)
-    ap.add_argument("--offset", type=int, default=0)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--n-refs", type=int, default=10, help="参考帧数量")
     ap.add_argument("--n-points", type=int, default=12, help="mask 主轴采样点数")
@@ -547,13 +669,18 @@ def _main() -> int:
     ap.add_argument("--out", default="", help="write JSON here instead of stdout")
     a = ap.parse_args()
 
+    def _emit(label: str, cur: int, total: int) -> None:
+        # Web 后端以子进程执行本脚本，按行解析 stderr 更新进度条
+        print(f"[anchor] {label} {cur}/{total}", file=sys.stderr, flush=True)
+
     ids = [int(x) for x in a.ids.split(",") if x.strip()]
     rows = suggest_anchor_dense(
         Path(a.frames_dir), Path(a.masks_dir), ids,
         cfg_path=Path(a.cfg), ckpt_path=Path(a.ckpt),
-        top_n=a.top_n, frame_index_offset=a.offset, device=a.device,
+        top_n=a.top_n, device=a.device,
         n_refs=a.n_refs, n_points=a.n_points, align_thr=a.align_thr,
         sample_mode=a.sample_mode, seed=a.seed,
+        progress=_emit,
     )
     payload = json.dumps({"rows": rows}, ensure_ascii=False)
     if a.out:

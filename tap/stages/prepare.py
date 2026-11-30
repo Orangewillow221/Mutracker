@@ -41,11 +41,22 @@ cfg.DATASET.NPE_NAME = "megadepth"
 '''
 
 
-def masks_for(out_root: Path, name: str) -> Path:
+def masks_for(out_root: Path, name: str, frames_dir: Path | None = None) -> Path:
+    """某视频的分割产物目录：swapfix 覆盖完整时优先用它，否则退回 masks。
+
+    swapfix 可能是上次中断留下的残缺目录（只写了几帧 mask），不能只看
+    「目录里有 png」就采用，否则 prepare/infer 会用到半截数据。
+    """
     seg = out_root / "segmentation" / name
     swap = seg / "masks_swapfix"
-    if swap.is_dir() and any(swap.glob("*.png")):
-        return swap
+    if swap.is_dir():
+        if frames_dir is not None:
+            from .segment import _is_complete   # 延迟导入，避免阶段模块互相依赖
+            use_swap = _is_complete(frames_dir, swap)
+        else:
+            use_swap = any(swap.glob("*.png"))
+        if use_swap:
+            return swap
     return seg / "masks"
 
 
@@ -101,7 +112,7 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
         start = next_material_index(material)
         cmd = [sys.executable, str(PREPARE),
                "--frames_dir", str(v.frames),
-               "--masks_dir", str(masks_for(cfg.out_root(), v.name)),
+               "--masks_dir", str(masks_for(cfg.out_root(), v.name, v.frames)),
                "--output_dir", str(material),
                "--material_style", "--square_crop",
                "--pad", str(pcfg["pad"]),
@@ -115,19 +126,28 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
     if only_names:
         return
 
-    # 1.5) 跨全部训练视频提取一张纯净背景（同一背景假设）
-    bg_dir = material / "background"
-    bg_path = bg_dir / "background.jpg"
+    # 1.5) 背景：每个视频各提一张（推理/cycle 优先读自己那张），
+    #      训练集再跨 train 视频池化一张给 material 用（测试集不得进训练背景）。
+    bg_dir = base / "background"
+    pool_bg = material / "background" / "background.jpg"
     if pcfg.get("extract_background", True):
-        cmd = [sys.executable, str(EXTRACT_BG),
-               "--output", str(bg_path),
-               "--mask_dilate", str(pcfg.get("bg_mask_dilate", 20)),
-               "--inpaint_radius", str(pcfg.get("bg_inpaint_radius", 8)),
-               "--max_frames", str(pcfg.get("bg_max_frames", 300))]
+        bg_common = ["--mask_dilate", str(pcfg.get("bg_mask_dilate", 20)),
+                     "--inpaint_radius", str(pcfg.get("bg_inpaint_radius", 8)),
+                     "--max_frames", str(pcfg.get("bg_max_frames", 300))]
+        for v in cfg.videos:
+            out = bg_dir / f"{v.name}.jpg"
+            run_cmd([sys.executable, str(EXTRACT_BG),
+                     "--source", str(v.frames),
+                     str(masks_for(cfg.out_root(), v.name, v.frames)),
+                     "--output", str(out)] + bg_common,
+                    log_path=base / f"extract_background_{v.name}.log", cwd=REPO)
+            log("prepare", f"[{v.name}] background image -> {out}")
+        cmd = [sys.executable, str(EXTRACT_BG), "--output", str(pool_bg)] + bg_common
         for v in train_videos:
-            cmd += ["--source", str(v.frames), str(masks_for(cfg.out_root(), v.name))]
+            cmd += ["--source", str(v.frames),
+                    str(masks_for(cfg.out_root(), v.name, v.frames))]
         run_cmd(cmd, log_path=base / "extract_background.log", cwd=REPO)
-        log("prepare", f"background image -> {bg_path}")
+        log("prepare", f"training background (pooled over train videos) -> {pool_bg}")
 
     # 2) flatten（holdout -> valsrc）
     valsrc.mkdir(parents=True, exist_ok=True)
