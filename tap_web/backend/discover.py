@@ -27,6 +27,48 @@ IDLE_TIMEOUT = 15 * 60
 _SWEEP_INTERVAL = 60
 
 
+def _tail_log(n: int = 12) -> str:
+    """从 worker 日志文件末尾读 n 行（用于崩溃时带上下文）。"""
+    try:
+        if not LOG.is_file():
+            return ""
+        lines = LOG.read_text(encoding="utf-8", errors="replace").splitlines()
+        return "\n".join(lines[-n:])
+    except Exception:
+        return ""
+
+
+def _preflight(python: str, gpu: str) -> Optional[str]:
+    """worker 启动前的 sanity check，失败时返回错误描述（None = 没问题）。"""
+    if not Path(WORKER).is_file():
+        return f"worker 脚本不存在: {WORKER}（仓库可能没拉全）"
+    ckpt_path = Path(CKPT)
+    if not ckpt_path.is_file():
+        return (f"SAM3 权重不存在: {ckpt_path}\n"
+                f"  下载命令: hf download facebook/sam3 sam3.pt --local-dir checkpoints\n"
+                f"  或设置环境变量 TAP_SAM3_CKPT 指向本地权重路径")
+    if not Path(python).is_file():
+        return f"解释器不存在: {python}（pipeline_python() 探测结果）"
+    # 只检查 torch 能 import（不 import sam3，sam3 依赖 CUDA 初始化太慢）
+    try:
+        env = os.environ.copy()
+        env["CUDA_VISIBLE_DEVICES"] = gpu
+        r = subprocess.run(
+            [python, "-c", "import torch, sam3; print('ok')"],
+            capture_output=True, text=True, timeout=30, env=env,
+        )
+        if r.returncode != 0:
+            last = (r.stderr or r.stdout or "").strip()
+            return (f"解释器 {python} 不能 import torch+sam3\n"
+                    f"  stderr/tail: {last[-400:]}\n"
+                    f"  请确认 eloftr_sam3 conda env 已安装: conda env create -f environments/eloftr_sam3.yml")
+    except subprocess.TimeoutExpired:
+        return f"torch+sam3 import 超时（30s），可能 CUDA 初始化卡住"
+    except Exception as e:
+        return f"解释器预检查异常: {e}"
+    return None
+
+
 class _Worker:
     def __init__(self, python: str, gpu: str):
         self.python = python
@@ -36,6 +78,11 @@ class _Worker:
         self.last_used = 0.0
 
     def _spawn(self) -> None:
+        # 启动前先做 sanity check，避免 worker 崩了只给个空泛的 "failed to start"
+        pre = _preflight(self.python, self.gpu)
+        if pre:
+            raise RuntimeError("Auto-discovery worker 启动前检查失败:\n  " + pre)
+
         LOG.parent.mkdir(parents=True, exist_ok=True)
         self._log = open(LOG, "a", encoding="utf-8")
         env = os.environ.copy()
@@ -46,12 +93,33 @@ class _Worker:
             text=True, bufsize=1, env=env,
         )
         # 等模型加载完（SAM3 会先打几行日志），避免请求排在建模型之前超时
-        while True:
+        # 给 90s 宽限期（冷启动加载 SAM3 权重较慢），期间任何 EOF 都立即报崩溃
+        lines_seen = []
+        deadline = time.time() + 180.0
+        while time.time() < deadline:
             line = self.proc.stdout.readline()
             if not line:
-                raise RuntimeError("Auto-discovery worker failed to start, see " + str(LOG))
+                rc = self.proc.poll()
+                tail = _tail_log(15)
+                self._kill()
+                hint = ""
+                if tail:
+                    hint = f"\n  worker stderr/tail:\n  ---{tail}---"
+                raise RuntimeError(
+                    f"Auto-discovery worker exited before 'SAM3 ready' "
+                    f"(rc={rc or 'None'}). Full log: {LOG}{hint}"
+                )
+            lines_seen.append(line.strip())
             if "SAM3 ready" in line:
                 break
+        else:
+            # 超期：还没看到 SAM3 ready，杀进程、报错
+            rc = self.proc.poll()
+            self._kill()
+            raise RuntimeError(
+                f"Auto-discovery worker timed out (180s) before 'SAM3 ready'. "
+                f"Seen: {lines_seen[-5:]}. Full log: {LOG}"
+            )
         self.last_used = time.time()
 
     def _alive(self) -> bool:

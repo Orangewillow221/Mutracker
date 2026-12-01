@@ -52,9 +52,10 @@ def create_app() -> FastAPI:
     )
 
     # 引入路由
-    from .routers import annotate, jobs, pipeline, projects, results, gpus, correct, tasks
+    from .routers import annotate, jobs, pipeline, projects, results, gpus, correct, tasks, discover
     app.include_router(tasks.router, prefix="/api/tasks", tags=["tasks"])
     app.include_router(projects.router, prefix="/api/projects", tags=["projects"])
+    app.include_router(discover.router, prefix="/api/discover", tags=["discover"])
     app.include_router(annotate.router, prefix="/api/annotate", tags=["annotate"])
     app.include_router(jobs.router, prefix="/api/jobs", tags=["jobs"])
     app.include_router(pipeline.router, prefix="/api/pipeline", tags=["pipeline"])

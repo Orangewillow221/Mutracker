@@ -189,7 +189,10 @@
               </select>
             </label>
             <label class="text-slate-400 text-xs flex-1 min-w-64">Video file (absolute path)
-              <input v-model="newVidFile.path" class="block w-full bg-slate-900 rounded px-2 py-1 mt-1 font-mono" placeholder="/path/to/video.mp4">
+              <div class="flex gap-1 items-center mt-1">
+                <input v-model="newVidFile.path" class="block flex-1 bg-slate-900 rounded px-2 py-1 font-mono" placeholder="/path/to/video.mp4">
+                <button @click="openBrowse('video')" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs" title="Scan available videos on the server">Browse…</button>
+              </div>
             </label>
             <label class="text-slate-400 text-xs">Short name
               <input v-model="newVidFile.name" class="block bg-slate-900 rounded px-2 py-1 mt-1" placeholder="optional">
@@ -219,8 +222,11 @@
                 <option value="test">test</option>
               </select>
             </label>
-            <label class="text-slate-400 text-xs flex-1 min-w-64">Image folder (absolute path)
-              <input v-model="newVideo.frames" class="block w-full bg-slate-900 rounded px-2 py-1 mt-1 font-mono" placeholder="/path/to/frames">
+            <label class="text-slate-400 text-xs flex-1 min-w-64">Frames folder (absolute path)
+              <div class="flex gap-1 items-center mt-1">
+                <input v-model="newVideo.frames" class="block flex-1 bg-slate-900 rounded px-2 py-1 font-mono" placeholder="/path/to/frames">
+                <button @click="openBrowse('frames')" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs" title="Scan frame directories on the server">Browse…</button>
+              </div>
             </label>
             <label class="text-slate-400 text-xs">Short name
               <input v-model="newVideo.name" class="block bg-slate-900 rounded px-2 py-1 mt-1" placeholder="optional">
@@ -231,6 +237,68 @@
         </section>
       </div>
     </div><!-- /Page 1: Load video -->
+
+    <!-- ===== Browse candidates modal (replace hand-typed paths) ===== -->
+    <div v-if="browseOpen" class="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4"
+         @click.self="cancelBrowse" @keydown.escape="cancelBrowse">
+      <div class="bg-slate-800 border border-slate-600 rounded-lg shadow-2xl w-full max-w-3xl max-h-[80vh] flex flex-col">
+        <div class="flex items-center justify-between border-b border-slate-700 px-4 py-3">
+          <div>
+            <div class="text-sm font-semibold text-slate-100">
+              Select {{ browseKind === 'frames' ? 'frame directory' : 'video file' }}
+            </div>
+            <div class="text-xs text-slate-500 mt-0.5">
+              Server scanned {{ browseRoots.length }} roots
+              <span v-if="browseSkipped.length"> · {{ browseSkipped.length }} skipped (permission etc.)</span>
+            </div>
+          </div>
+          <button @click="cancelBrowse" class="text-slate-400 hover:text-white">✕</button>
+        </div>
+
+        <div class="px-4 py-2 border-b border-slate-700 flex gap-2 items-center flex-wrap">
+          <input v-model="browseSearch" placeholder="Filter by name or path…"
+                 class="bg-slate-900 rounded px-2 py-1 text-xs min-w-48 flex-1">
+          <span class="text-xs text-slate-500">{{ browseFiltered.length }} / {{ browseCands.length }}</span>
+        </div>
+
+        <div class="flex-1 overflow-y-auto px-2 py-2">
+          <div v-if="browseLoading" class="text-center text-slate-400 text-sm py-8">Scanning…</div>
+          <div v-else-if="browseError" class="text-center text-red-400 text-sm py-8">
+            {{ browseError }}
+          </div>
+          <div v-else-if="!browseCands.length" class="text-center text-slate-500 text-sm py-8">
+            No candidates under the scanned roots. You can still paste an absolute path (e.g. /mnt/vdc1/…).
+          </div>
+          <div v-else class="space-y-0.5">
+            <button v-for="c in browseFiltered" :key="c.path" @click="pickBrowse(c)"
+                    class="w-full text-left px-3 py-2 rounded hover:bg-slate-700/70 border border-transparent hover:border-slate-600 transition-colors">
+              <div class="flex items-center justify-between gap-3 min-w-0">
+                <div class="min-w-0 flex-1">
+                  <div class="text-sm text-slate-100 truncate">{{ c.name }}</div>
+                  <div class="text-xs text-slate-500 font-mono truncate">{{ c.path }}</div>
+                </div>
+                <div class="shrink-0 text-right text-xs">
+                  <span class="text-amber-400">
+                    {{ c.kind === 'frames'
+                      ? (c.n_items < 0 ? '32+ frames' : `${c.n_items} frames`)
+                      : 'video' }}
+                  </span>
+                </div>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        <div class="border-t border-slate-700 px-4 py-2 flex items-center justify-between gap-2">
+          <div class="text-[11px] text-slate-500 truncate max-w-[70%]" :title="browseRoots.join('\n')">
+            Roots: {{ browseRoots.join(', ') }}
+          </div>
+          <button @click="cancelBrowse" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1 text-xs">
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
 
     <!-- ===== Page 2: Segmentation & data prep ===== -->
     <div v-show="tab==='segment'" class="flex-1 overflow-y-auto bg-slate-900">
@@ -2012,6 +2080,23 @@ window.__tapApp = createApp({
     const vidFileMsg = ref('');
     const vidFileOk = ref(false);
     const configSaved = ref(false);
+
+    // ===== Browse candidates (replace hand-typed paths) =====
+    const browseOpen = ref(false);
+    const browseKind = ref('frames');         // 'frames' | 'video'
+    const browseCands = ref([]);
+    const browseLoading = ref(false);
+    const browseError = ref('');
+    const browseSearch = ref('');
+    const browseRoot = ref('');
+    const browseRoots = ref([]);
+    const browseSkipped = ref([]);
+    const browseFiltered = computed(() => {
+      const k = browseSearch.value.trim().toLowerCase();
+      if (!k) return browseCands.value;
+      return browseCands.value.filter(c =>
+        c.name.toLowerCase().includes(k) || c.path.toLowerCase().includes(k));
+    });
     const configError = ref('');
     const paramValues = ref({});
     const paramFields = [
@@ -3902,6 +3987,38 @@ window.__tapApp = createApp({
       } catch (e) { notify('Delete failed: ' + e.message, 'error'); }
     }
 
+    // ── Browse candidates: scan server for frame dirs / video files ──
+    async function openBrowse(kind) {
+      browseKind.value = kind;
+      browseSearch.value = '';
+      browseRoot.value = '';
+      browseOpen.value = true;
+      await doBrowse();
+    }
+    async function doBrowse() {
+      browseLoading.value = true;
+      browseError.value = '';
+      try {
+        const params = new URLSearchParams({ kind: browseKind.value });
+        if (browseRoot.value.trim()) params.set('root', browseRoot.value.trim());
+        const r = await API(`/discover/browse?${params.toString()}`);
+        browseCands.value = r.candidates || [];
+        browseRoots.value = r.roots || [];
+        browseSkipped.value = r.skipped || [];
+      } catch (e) {
+        browseError.value = e.message || String(e);
+      } finally {
+        browseLoading.value = false;
+      }
+    }
+    function pickBrowse(c) {
+      // Fill the matching input with the selected path
+      if (browseKind.value === 'frames') newVideo.value.frames = c.path;
+      else newVidFile.value.path = c.path;
+      browseOpen.value = false;
+    }
+    function cancelBrowse() { browseOpen.value = false; }
+
     async function saveConfig() {
       configSaved.value = false; configError.value = '';
       try {
@@ -4148,6 +4265,9 @@ window.__tapApp = createApp({
       stageLabel, barWidth, barClass, pctText, progressLabel, elapsed,
       results, newVideo, newVideoError, configSaved, configError,
       newVidFile, vidFileBusy, vidFileMsg, vidFileOk, importVidFile,
+      browseOpen, browseKind, browseCands, browseFiltered, browseLoading, browseError,
+      browseSearch, browseRoot, browseRoots, browseSkipped,
+      openBrowse, doBrowse, pickBrowse, cancelBrowse,
       pv, pvPoints, pvCv, pvNatural, pvDisplay, pvVideoOptions, pvHollow, pvCycleThr,
       rv, renderVideo,
       seg, openSegPreview, closeSeg, onSegVideoChange, updateSegImg, prevSeg, nextSeg,
