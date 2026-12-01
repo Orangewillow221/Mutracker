@@ -34,7 +34,7 @@
   </div>
 
   <!-- 左侧：项目列表 -->
-  <aside class="w-72 bg-slate-800 border-r border-slate-700 flex flex-col shrink-0">
+  <aside class="w-60 2xl:w-72 bg-slate-800 border-r border-slate-700 flex flex-col shrink-0">
     <div class="p-3 border-b border-slate-700 flex items-center gap-2">
       <h1 class="text-lg font-bold tracking-tight">μTracker</h1>
       <span class="text-xs text-slate-400">Web</span>
@@ -60,7 +60,7 @@
   <!-- 主区 -->
   <main class="flex-1 flex flex-col overflow-hidden" v-if="curProject">
     <!-- Top tabs + global actions -->
-    <div class="bg-slate-900 border-b border-slate-700 px-3 flex items-center gap-1 shrink-0">
+    <div class="bg-slate-900 border-b border-slate-700 px-3 flex items-center gap-1 shrink-0 overflow-x-auto">
       <button v-for="t in tabs" :key="t.key" @click="switchTab(t.key)"
               :class="['px-4 py-2 text-sm font-medium border-b-2',
                        tab===t.key ? 'border-sky-500 text-sky-400' : 'border-transparent text-slate-400 hover:text-slate-200']">
@@ -368,12 +368,12 @@
       <button @click="clearDiscover" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1">Clear</button>
     </div>
 
-    <div class="flex h-[70vh] min-h-[480px]">
-      <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden">
-        <div class="flex-1 flex items-center justify-center p-2 relative">
+    <div class="flex h-[70vh] min-h-[360px]">
+      <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden min-w-0">
+        <div class="flex-1 flex items-center justify-center p-2 relative" data-viewer>
           <div v-if="!videoSelected" class="text-slate-600 text-sm">Choose a video above</div>
           <div v-else-if="!imgUrl" class="text-slate-500 text-sm">Waiting for video…</div>
-          <div v-else class="flex flex-col items-center gap-2 fadein relative">
+          <div v-else class="flex flex-col items-center gap-2 fadein relative max-w-full min-w-0">
             <!-- 状态覆盖层：加载中 / 错误。注意 <img> 必须常驻 DOM，
                  若用 v-if 随 frameLoading 销毁，浏览器会中止加载导致永远卡住 -->
             <div v-if="frameError" class="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 text-red-400 bg-slate-950/85 min-w-64 min-h-40">
@@ -487,7 +487,7 @@
         </div>
       </div>
 
-      <aside class="w-64 bg-slate-800 border-l border-slate-700 flex flex-col shrink-0">
+      <aside class="w-56 xl:w-64 bg-slate-800 border-l border-slate-700 flex flex-col shrink-0">
         <div class="p-3 border-b border-slate-700">
          <div class="text-xs text-slate-400 mb-2">Select an ID (click the canvas to add points for it)</div>
           <label class="flex items-start gap-1 text-[11px] text-slate-300 mb-2 cursor-pointer select-none"
@@ -653,11 +653,11 @@
         <span class="text-slate-500 ml-2">The rerun replays the original mask up to the first corrected frame, then propagates both ways</span>
       </div>
 
-      <div v-if="videoSelected" class="flex h-[60vh] min-h-[420px]">
-        <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden">
-          <div class="flex-1 flex items-center justify-center p-2 relative">
+      <div v-if="videoSelected" class="flex h-[60vh] min-h-[340px]">
+        <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden min-w-0">
+          <div class="flex-1 flex items-center justify-center p-2 relative" data-viewer>
             <div v-if="!imgUrl" class="text-slate-500 text-sm">Waiting for video…</div>
-            <div v-else class="flex flex-col items-center gap-2 fadein">
+            <div v-else class="flex flex-col items-center gap-2 fadein max-w-full min-w-0">
               <div class="text-xs text-slate-400">
                 <span>{{ curRoleLabel }}</span>
                 <span class="ml-2">{{ curVideoName }}</span>
@@ -667,7 +667,7 @@
                 <span class="ml-2 font-mono text-slate-300">{{ frameList[frameIdx] }}</span>
               </div>
               <div class="relative" :style="{ width: displayW+'px', height: displayH+'px', maxWidth:'100%', maxHeight:'calc(100% - 40px)' }">
-                <img :src="imgUrl" class="max-w-full max-h-full" style="object-fit: contain;" />
+                <img :src="imgUrl" @load="onImgLoad" @error="onImgError" class="max-w-full max-h-full" style="object-fit: contain;" />
                 <canvas ref="cvFix"
                         @click="onFixCanvasClick"
                         @mousedown="onFixCanvasDown"
@@ -931,12 +931,12 @@
       </div>
     </div>
 
-    <div class="flex h-[70vh] min-h-[480px]">
-      <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden">
-        <div class="flex-1 flex items-center justify-center p-2 relative">
+    <div class="flex h-[70vh] min-h-[360px]">
+      <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden min-w-0">
+        <div class="flex-1 flex items-center justify-center p-2 relative" data-viewer>
           <div v-if="!videoSelected" class="text-slate-600 text-sm">Choose a video above</div>
           <div v-else-if="!imgUrl" class="text-slate-500 text-sm">Waiting for video…</div>
-          <div v-else class="flex flex-col items-center gap-2 fadein relative">
+          <div v-else class="flex flex-col items-center gap-2 fadein relative max-w-full min-w-0">
             <div v-if="frameError" class="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 text-red-400 bg-slate-950/85 min-w-64 min-h-40">
               <div>{{ frameError }}</div>
               <button @click="retryFrame" class="bg-slate-700 rounded px-2 py-1 text-xs">Retry</button>
@@ -1044,7 +1044,7 @@
         </div>
       </div>
 
-      <aside class="w-64 bg-slate-800 border-l border-slate-700 flex flex-col shrink-0">
+      <aside class="w-56 xl:w-64 bg-slate-800 border-l border-slate-700 flex flex-col shrink-0">
         <div class="p-3 border-b border-slate-700">
           <div class="text-xs text-slate-400 mb-2">Select ID (click the canvas to add a point for it)</div>
           <label class="flex items-start gap-1 text-[11px] text-slate-300 mb-2 cursor-pointer select-none"
@@ -1266,11 +1266,11 @@
       </div>
 
       <div v-if="!videoSelected" class="p-6 text-slate-500 text-sm text-center">Choose a video at the top of this page first</div>
-      <div v-else class="flex h-[60vh] min-h-[420px]">
-        <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden">
-          <div class="flex-1 flex items-center justify-center p-2 relative">
+      <div v-else class="flex h-[60vh] min-h-[340px]">
+        <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden min-w-0">
+          <div class="flex-1 flex items-center justify-center p-2 relative" data-viewer>
             <div v-if="!imgUrl" class="text-slate-500 text-sm">Waiting for video…</div>
-            <div v-else class="flex flex-col items-center gap-2 fadein">
+            <div v-else class="flex flex-col items-center gap-2 fadein max-w-full min-w-0">
               <div class="text-xs text-slate-400">
                 <span>{{ curRoleLabel }}</span>
                 <span class="ml-2">{{ curVideoName }}</span>
@@ -1280,7 +1280,7 @@
                 <span class="ml-2 font-mono text-slate-300">{{ frameList[frameIdx] }}</span>
               </div>
               <div class="relative" :style="{ width: displayW+'px', height: displayH+'px', maxWidth:'100%', maxHeight:'calc(100% - 40px)' }">
-                <img :src="imgUrl" class="max-w-full max-h-full" style="object-fit: contain;" />
+                <img :src="imgUrl" @load="onImgLoad" @error="onImgError" class="max-w-full max-h-full" style="object-fit: contain;" />
                 <canvas ref="cvPred"
                         @click="onPredCanvasClick"
                         @mousedown="onPredCanvasDown"
@@ -1370,7 +1370,7 @@
 
     <!-- Global job log -->
     <aside v-show="showLog && tab!=='settings'"
-           class="w-[30%] min-w-[260px] max-w-[520px] border-l border-slate-700 flex flex-col shrink-0 bg-slate-950">
+           class="w-[26%] min-w-[220px] max-w-[460px] border-l border-slate-700 flex flex-col shrink-0 bg-slate-950">
       <div class="p-2 border-b border-slate-700 flex items-center gap-2 text-xs">
         <span class="font-semibold text-slate-300">Job log</span>
         <button @click="loadJobs" class="text-slate-500 hover:text-slate-300">↻</button>
@@ -1921,7 +1921,7 @@ window.__tapApp = createApp({
       { key: 'infer', label: '④ Inference' },
     ];
     const tab = ref('load');
-    const showLog = ref(true);
+    const showLog = ref(window.innerWidth >= 1536);
 
     // Each page only shows the stages it owns
     // 分割 / 推理的运行入口在标注工具条里，阶段卡只保留数据准备
@@ -2530,6 +2530,38 @@ window.__tapApp = createApp({
       }, FRAME_TIMEOUT_MS);
     }
 
+    // 显示尺寸跟随可用空间自动缩放：窗口缩放、日志/侧栏收放、切页都会重算，
+    // 预留 24px 横向留白和 56px 纵向留白（帧信息一行 + padding）。
+    let _viewerRO = null;
+    function _refitActiveViewer() {
+      const els = document.querySelectorAll('[data-viewer]');
+      for (const el of els) {
+        if (el.clientWidth > 0 && el.clientHeight > 0) {
+          _fitViewerTo(el);
+          _observeViewer(el);
+          return;
+        }
+      }
+    }
+    // 始终只观察当前可见的查看区：切页后窗口缩放仍能重算尺寸
+    function _observeViewer(box) {
+      if (!window.ResizeObserver) return;
+      if (_viewerRO) _viewerRO.disconnect();
+      _viewerRO = new ResizeObserver(() => {
+        if (box.clientWidth > 0 && box.clientHeight > 0) _fitViewerTo(box);
+      });
+      _viewerRO.observe(box);
+    }
+    function _fitViewerTo(box) {
+      const nw = imgNaturalW.value, nh = imgNaturalH.value;
+      if (!nw || !nh) return;
+      const availW = Math.max(160, (box ? box.clientWidth : window.innerWidth) - 24);
+      const availH = Math.max(160, (box ? box.clientHeight : window.innerHeight) - 56);
+      const ratio = Math.min(availW / nw, availH / nh, 1);
+      displayW.value = Math.round(nw * ratio);
+      displayH.value = Math.round(nh * ratio);
+    }
+
     function onImgLoad(e) {
       clearTimeout(frameTimer);
       const img = e.target;
@@ -2537,11 +2569,14 @@ window.__tapApp = createApp({
       imgNaturalH.value = img.naturalHeight;
       canvasW.value = img.naturalWidth;
       canvasH.value = img.naturalHeight;
-      // 计算显示尺寸（按容器最大 900x520 约束）
-      const maxW = 900, maxH = 520;
-      const ratio = Math.min(maxW / img.naturalWidth, maxH / img.naturalHeight, 1);
-      displayW.value = Math.round(img.naturalWidth * ratio);
-      displayH.value = Math.round(img.naturalHeight * ratio);
+      // 按当前查看区域自适应；隐藏页里的 <img> 也会加载，此时改用可见的查看区
+      const box = img.closest('[data-viewer]');
+      if (box && box.clientWidth > 0 && box.clientHeight > 0) {
+        _fitViewerTo(box);
+        _observeViewer(box);
+      } else {
+        _refitActiveViewer();
+      }
       // 重绘 canvas
       redraw();
       savedThisFrame.value = checkSaved();
@@ -3376,6 +3411,8 @@ window.__tapApp = createApp({
       else if (t === 'infer') { loadResults(); nextTick(redraw); }
       else if (t === 'segment') nextTick(redraw);
       else if (t === 'settings') { loadParams(curProjectCfg.value); configSaved.value = false; }
+      // 各页查看区域宽度不同，切页后按新容器重算画布显示尺寸
+      nextTick(_refitActiveViewer);
     }
 
     // ===== 运行 =====
