@@ -95,13 +95,16 @@ def run(cfg: ProjectConfig, gpus: str = "0", only: str | None = None) -> None:
         if not model_cfg_path.is_file():
             raise FileNotFoundError(f"model config not found: {model_cfg_path}")
 
+        # 与 infer 一致：非单模板时以标注里的 ID 为准，避免 dataset.ids 的旧默认值
+        # （单只动物只标 1 只时）导致反向匹配报缺少其它 ID 的锚点。
+        ids_cmd = cfg.ids if shared_tmpl else sorted(k for k, p in anchor_pts.items() if len(p))
         cmd = [
             sys.executable, str(CYCLE),
             "--frames_dir", str(v.frames),
             "--masks_dir", str(_cycle_masks_dir(cfg, v.name, pred_dir, v.frames)),
             "--pred_root", str(pred_dir),
             "--anchor_frame", str(anchor_frame),
-            "--ids", ",".join(str(x) for x in cfg.ids),
+            "--ids", ",".join(str(x) for x in ids_cmd),
             "--id_points", points_to_anchor_spec(anchor_pts),
             "--ckpt_path", str(ckpt),
             "--config_path", str(model_cfg_path),

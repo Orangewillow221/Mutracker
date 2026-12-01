@@ -2707,7 +2707,7 @@ window.__tapApp = createApp({
         await setFrame(f);
         discoverPreview.value = `${r.preview_url}?_=${Date.now()}`;
         discoverMsg.value = `Auto-segment done: prompt "${r.prompt}", frame ${f + 1}, `
-                          + `${r.n_ids} animals, min gap ${r.gap}px (saved)`
+                          + `${r.n_ids} animals, min gap ${r.gap == null ? '—' : r.gap + 'px'} (saved)`
                           + (r.warning ? `; ${r.warning}` : '');
         redraw();
       } catch (e) {

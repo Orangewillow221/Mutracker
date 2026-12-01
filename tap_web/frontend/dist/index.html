@@ -2705,7 +2705,7 @@ window.__tapApp = createApp({
         await setFrame(f);
         discoverPreview.value = `${r.preview_url}?_=${Date.now()}`;
         discoverMsg.value = `自动分割完成：提示词「${r.prompt}」，第 ${f + 1} 帧，`
-                          + `${r.n_ids} 只，最小间隙 ${r.gap}px（已保存）`
+                          + `${r.n_ids} 只，最小间隙 ${r.gap == null ? '—' : r.gap + 'px'}（已保存）`
                           + (r.warning ? `；${r.warning}` : '');
         redraw();
       } catch (e) {

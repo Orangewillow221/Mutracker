@@ -374,9 +374,6 @@ def main() -> None:
         ar._load_points_json(points_json)
     else:
         print(f"Using built-in default points for IDs {ar.ALL_IDS}")
-    if len(ar.ALL_IDS) < 2:
-        raise RuntimeError("Need at least 2 IDs for fused recovery tracking")
-
     seed_idx = int(ar.ann_frame_idx)
     print(f"Tracking {len(ar.ALL_IDS)} IDs: {ar.ALL_IDS}")
     print(f"Mid-seed frame index: {seed_idx}")

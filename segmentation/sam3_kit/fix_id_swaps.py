@@ -241,7 +241,11 @@ def main():
     events, med_area = detect_swaps(ids, frames, cent, area, args)
     if not events:
         print("未检测到 ID 交换，无需修复。")
-        return
+        if args.report_only:
+            return
+        # 仍需输出完整的 swapfix 目录（原样复制）：segment 阶段用它的完整性判断
+        # 是否需要重跑，直接返回会让每次流水线都重新扫描全部 mask
+        # （单只动物时必然检测不到交换）。
 
     print("\n[2/3] 修复前连续性 (max_step, median_step, n)")
     for oid, s in sorted(continuity_stats(ids, frames, cent).items()):

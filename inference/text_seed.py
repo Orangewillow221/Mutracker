@@ -312,7 +312,9 @@ def run_auto_seed(proc, req: dict) -> dict:
         "ann_frame_idx": int(idx),
         "n_ids": int(n_ids),
         "id_points": id_points,
-        "gap": round(float(gap), 1),
+        # 单只动物时两两间隙无定义（min_gap 返回 inf）；不能把 inf/NaN 放进响应，
+        # 否则 FastAPI 的严格 JSON 编码会抛 ValueError，前端只看到 500 Internal Server Error
+        "gap": round(float(gap), 1) if np.isfinite(gap) else None,
         "mean_score": round(float(mean_score), 3),
         "warning": warning,
         "scan": {"stride": stride, "frames": len(frames), "checked": len(rows),

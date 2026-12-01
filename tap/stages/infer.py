@@ -276,12 +276,16 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
     model_cfg_path = REPO / "configs" / "loftr" / f"{model_cfg}.py"
     if not model_cfg_path.exists():
         raise FileNotFoundError(f"model config not found: {model_cfg_path}")
+    # 非单模板模式：--ids 必须和标注里的 ID 一一对应（推理脚本要求每个 ID 都有锚点）。
+    # dataset.ids 可能是建项目时的默认值；单只动物、只标了 1 只时若仍传全部 ID，
+    # 会报 Missing explicit points for id=2。以标注为准，单模板仍用全部实例 ID。
+    ids_cmd = cfg.ids if shared_template else sorted(k for k, p in anchor_pts.items() if len(p))
     cmd = [
         sys.executable, str(INFER),
         "--frames_dir", str(v.frames),
         "--masks_dir", str(masks_for(cfg.out_root(), v.name, v.frames)),
         "--anchor_frame", str(anchor_frame + frame_off),
-        "--ids", ",".join(str(i) for i in cfg.ids),
+        "--ids", ",".join(str(i) for i in ids_cmd),
         "--id_points", points_to_anchor_spec(anchor_pts),
         "--ckpt_path", str(ckpt),
         "--config_path", str(model_cfg_path),

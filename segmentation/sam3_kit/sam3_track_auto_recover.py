@@ -484,7 +484,9 @@ def _load_points_json(json_path: str) -> None:
     id_points = {int(k): np.array(v, dtype=np.float32) for k, v in pts.items()}
     ALL_IDS = sorted(id_points)
     if len(ALL_IDS) < 2:
-        raise RuntimeError("Need at least 2 IDs in points.json")
+        # 单只动物：两两 collapse / 早期预警等成对逻辑本来就不会触发，
+        # 逐 ID 的 vanish / anomaly 恢复仍可用，不能因此拒绝运行。
+        print(f"Single-ID points.json ({ALL_IDS}); pairwise recovery disabled")
     if "ann_frame_idx" in data:
         ann_frame_idx = int(data["ann_frame_idx"])
     if "fps" in data:
@@ -756,8 +758,6 @@ def main() -> None:
     else:
         print(f"Using built-in default points for IDs {ALL_IDS}")
 
-    if len(ALL_IDS) < 2:
-        raise RuntimeError("Need at least 2 IDs for auto-recover tracking")
     print(f"Tracking {len(ALL_IDS)} IDs: {ALL_IDS}")
 
     frame_files = None
