@@ -28,6 +28,7 @@
          :class="['rounded px-3 py-2 text-sm shadow-lg border pointer-events-auto',
                   t.type==='error' ? 'bg-red-900/95 border-red-700 text-red-100' :
                   t.type==='ok' ? 'bg-emerald-900/95 border-emerald-700 text-emerald-100' :
+                  t.type==='warn' ? 'bg-amber-900/95 border-amber-700 text-amber-100' :
                   'bg-slate-800/95 border-slate-700 text-slate-100']">
       {{ t.msg }}
     </div>
@@ -339,6 +340,17 @@
                   class="bg-red-700 hover:bg-red-600 rounded px-3 py-1 text-sm font-medium">■ Cancel</button>
         </template>
         <template v-else>
+          <select v-if="segStage"
+                  v-model="clearVideo['segment']"
+                  class="bg-slate-900 border border-slate-600 rounded px-1 py-1 text-[11px] text-slate-300"
+                  title="Clear scope: default removes segment artifacts for ALL videos; pick a video to clear only that one">
+            <option value="">All videos</option>
+            <option v-for="v in allVideoNames" :key="v" :value="v">{{ v }}</option>
+          </select>
+          <button v-if="segStage && (segStage.done || stageHasAny(segStage))"
+                  @click="clearStage('segment', clearVideo['segment'] || '')"
+                  class="bg-slate-700 hover:bg-red-600 rounded px-2 py-1 text-xs"
+                  title="Delete segment artifacts so the stage can be re-run">Clear</button>
           <button v-if="segStage && (segStage.done || stageHasAny(segStage))" @click="openSegPreview()"
                   class="bg-violet-600 hover:bg-violet-500 rounded px-3 py-1 text-sm">🔍 Preview masks</button>
           <button @click="runStage('segment')"
@@ -370,7 +382,7 @@
 
     <div class="flex h-[70vh] min-h-[360px]">
       <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden min-w-0">
-        <div class="flex-1 flex items-center justify-center p-2 relative" data-viewer>
+        <div class="flex-1 flex items-center justify-center p-2 relative min-h-0 overflow-hidden" data-viewer>
           <div v-if="!videoSelected" class="text-slate-600 text-sm">Choose a video above</div>
           <div v-else-if="!imgUrl" class="text-slate-500 text-sm">Waiting for video…</div>
           <div v-else class="flex flex-col items-center gap-2 fadein relative max-w-full min-w-0">
@@ -409,7 +421,7 @@
           </div>
         </div>
 
-        <div v-if="videoSelected" class="bg-slate-800 border-t border-slate-700 p-3 flex items-center gap-2 frame-nav flex-wrap">
+        <div v-if="videoSelected" class="bg-slate-800 border-t border-slate-700 p-3 flex items-center gap-2 frame-nav flex-wrap shrink-0">
           <button @click="goFrame(0)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«</button>
           <button @click="goFrame(frameIdx-10)" :disabled="frameIdx<10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«10</button>
           <button @click="goFrame(frameIdx-1)" :disabled="frameIdx<=0" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">←</button>
@@ -655,7 +667,7 @@
 
       <div v-if="videoSelected" class="flex h-[60vh] min-h-[340px]">
         <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden min-w-0">
-          <div class="flex-1 flex items-center justify-center p-2 relative" data-viewer>
+          <div class="flex-1 flex items-center justify-center p-2 relative min-h-0 overflow-hidden" data-viewer>
             <div v-if="!imgUrl" class="text-slate-500 text-sm">Waiting for video…</div>
             <div v-else class="flex flex-col items-center gap-2 fadein max-w-full min-w-0">
               <div class="text-xs text-slate-400">
@@ -667,7 +679,7 @@
                 <span class="ml-2 font-mono text-slate-300">{{ frameList[frameIdx] }}</span>
               </div>
               <div class="relative" :style="{ width: displayW+'px', height: displayH+'px', maxWidth:'100%', maxHeight:'calc(100% - 40px)' }">
-                <img :src="imgUrl" @load="onImgLoad" @error="onImgError" class="max-w-full max-h-full" style="object-fit: contain;" />
+                <img :src="refineImgUrl" @load="onImgLoad" @error="onImgError" class="max-w-full max-h-full" style="object-fit: contain;" />
                 <canvas ref="cvFix"
                         @click="onFixCanvasClick"
                         @mousedown="onFixCanvasDown"
@@ -681,12 +693,12 @@
               </div>
             </div>
           </div>
-          <div class="bg-slate-800 border-t border-slate-700 p-3 flex items-center gap-2 frame-nav flex-wrap">
+          <div class="bg-slate-800 border-t border-slate-700 p-3 flex items-center gap-2 frame-nav flex-wrap shrink-0">
             <button @click="goFrame(0)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«</button>
             <button @click="goFrame(frameIdx-10)" :disabled="frameIdx<10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«10</button>
             <button @click="goFrame(frameIdx-1)" :disabled="frameIdx<=0" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">←</button>
-            <input type="range" min="0" :max="Math.max(0,frameList.length-1)" v-model.number="frameIdx"
-                   class="flex-1 accent-violet-500">
+            <input type="range" min="0" :max="Math.max(0,frameList.length-1)" :value="frameIdx"
+                   @input="goFrame(Number($event.target.value))" class="flex-1 min-w-[120px] accent-violet-500">
             <button @click="goFrame(frameIdx+1)" :disabled="frameIdx>=frameList.length-1" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">→</button>
             <button @click="goFrame(frameIdx+10)" :disabled="frameIdx>=frameList.length-10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">10»</button>
             <button @click="goFrame(frameList.length-1)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">»</button>
@@ -740,7 +752,7 @@
 
     <!-- ===== Page 3: Training ===== -->
     <div v-show="tab==='train'" class="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-900">
-      <div class="text-xs text-slate-400">Training: run prepare first, then train; curves and artifacts are below</div>
+      <div class="text-xs text-slate-400">Training: prepare runs automatically if the dataset is not ready (skipped when it is); curves and artifacts are below</div>
 
         <div v-if="!status.stages.length" class="text-slate-500 text-sm p-6 text-center">Loading…</div>
 
@@ -913,6 +925,17 @@
         Label only 1 animal (the selected ID is the template); points on other IDs are ignored after saving
       </span>
       <div class="ml-auto flex items-center gap-2">
+        <select v-if="inferStage && !inferStage.active_job"
+                v-model="clearVideo['infer']"
+                class="bg-slate-900 border border-slate-600 rounded px-1 py-1 text-[11px] text-slate-300"
+                title="Clear scope: default removes infer artifacts (incl. cycle & smooth) for ALL videos; pick a video to clear only that one">
+          <option value="">All videos</option>
+          <option v-for="v in allVideoNames" :key="v" :value="v">{{ v }}</option>
+        </select>
+        <button v-if="inferStage && !inferStage.active_job && (inferStage.done || stageHasAny(inferStage))"
+                @click="clearStage('infer', clearVideo['infer'] || '')"
+                class="bg-slate-700 hover:bg-red-600 rounded px-2 py-1 text-xs"
+                title="Delete infer artifacts (incl. cycle & smooth) so the stage can be re-run">Clear</button>
         <template v-if="inferStage && inferStage.active_job && (!activeJob || activeJob.stage === 'infer')">
           <span class="text-xs text-sky-300">Inferring (with occlusion check)…</span>
           <button @click="cancelJob(inferStage.active_job)"
@@ -920,12 +943,12 @@
         </template>
         <button v-else-if="annoKindActive==='anchor_points'" @click="runStage('infer', false)"
                 class="bg-sky-600 hover:bg-sky-500 rounded px-3 py-1 text-sm font-medium"
-                title="Multi-template inference using per-animal anchors from 'Label all animals'; runs the occlusion check right after">
+                title="Multi-template inference using per-animal anchors from 'Label all animals'; runs the occlusion check right after; prepare runs first if the dataset is not ready">
           ▶ Run multi-template inference
         </button>
         <button v-else-if="annoKindActive==='shared_template_points'" @click="runStage('infer', true)"
                 class="bg-amber-600 hover:bg-amber-500 rounded px-3 py-1 text-sm font-medium"
-                title="Single-template inference using the template points from 'Label one animal'; runs the occlusion check right after">
+                title="Single-template inference using the template points from 'Label one animal'; runs the occlusion check right after; prepare runs first if the dataset is not ready">
           ▶ Run single-template inference
         </button>
       </div>
@@ -933,7 +956,7 @@
 
     <div class="flex h-[70vh] min-h-[360px]">
       <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden min-w-0">
-        <div class="flex-1 flex items-center justify-center p-2 relative" data-viewer>
+        <div class="flex-1 flex items-center justify-center p-2 relative min-h-0 overflow-hidden" data-viewer>
           <div v-if="!videoSelected" class="text-slate-600 text-sm">Choose a video above</div>
           <div v-else-if="!imgUrl" class="text-slate-500 text-sm">Waiting for video…</div>
           <div v-else class="flex flex-col items-center gap-2 fadein relative max-w-full min-w-0">
@@ -970,7 +993,7 @@
           </div>
         </div>
 
-        <div v-if="videoSelected" class="bg-slate-800 border-t border-slate-700 p-3 flex items-center gap-2 frame-nav flex-wrap">
+        <div v-if="videoSelected" class="bg-slate-800 border-t border-slate-700 p-3 flex items-center gap-2 frame-nav flex-wrap shrink-0">
           <button @click="goFrame(0)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«</button>
           <button @click="goFrame(frameIdx-10)" :disabled="frameIdx<10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«10</button>
           <button @click="goFrame(frameIdx-1)" :disabled="frameIdx<=0" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">←</button>
@@ -991,7 +1014,7 @@
                   :title="`Clear points on frame(s) ${multiAnnFrames.map(f => f + 1).join(', ')} so only one seed frame remains`">
             Clear other frames ({{ multiAnnFrames.length }})
           </button>
-          <div class="ml-2 relative" v-if="annoKindActive==='anchor_points'">
+          <div class="ml-2 relative" v-if="annoKindActive==='anchor_points' || annoKindActive==='shared_template_points'">
             <button @click="toggleAnchorSuggest"
                     :class="['rounded px-3 py-1 text-sm font-medium',
                              anchorSuggestLoading ? 'bg-slate-600' : 'bg-amber-600 hover:bg-amber-500']">
@@ -1268,7 +1291,7 @@
       <div v-if="!videoSelected" class="p-6 text-slate-500 text-sm text-center">Choose a video at the top of this page first</div>
       <div v-else class="flex h-[60vh] min-h-[340px]">
         <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden min-w-0">
-          <div class="flex-1 flex items-center justify-center p-2 relative" data-viewer>
+          <div class="flex-1 flex items-center justify-center p-2 relative min-h-0 overflow-hidden" data-viewer>
             <div v-if="!imgUrl" class="text-slate-500 text-sm">Waiting for video…</div>
             <div v-else class="flex flex-col items-center gap-2 fadein max-w-full min-w-0">
               <div class="text-xs text-slate-400">
@@ -1294,7 +1317,7 @@
               </div>
             </div>
           </div>
-          <div class="bg-slate-800 border-t border-slate-700 p-3 flex items-center gap-2 frame-nav flex-wrap">
+          <div class="bg-slate-800 border-t border-slate-700 p-3 flex items-center gap-2 frame-nav flex-wrap shrink-0">
             <button @click="goPredFrame(0)" :disabled="!frameList.length" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«</button>
             <button @click="goPredFrame(frameIdx-10)" :disabled="frameIdx<10" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">«10</button>
             <button @click="goPredFrame(frameIdx-1)" :disabled="frameIdx<=0" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">←</button>
@@ -1873,11 +1896,14 @@ window.__tapApp = createApp({
 
     // ===== 全局 toast =====
     const toasts = ref([]);
+    const _runSubmitting = ref(false);
     let _toastSeq = 0;
     function notify(msg, type = 'info') {
       const item = { id: ++_toastSeq, msg: String(msg), type };
       toasts.value.push(item);
-      setTimeout(() => { toasts.value = toasts.value.filter(t => t.id !== item.id); }, 4200);
+      // error / warning 延长到 8s 不被忽略，info 保持 4.2s
+      const ttl = (type === 'error' || type === 'warning') ? 8000 : 4200;
+      setTimeout(() => { toasts.value = toasts.value.filter(t => t.id !== item.id); }, ttl);
     }
 
     // ===== 当前帧标注 undo/redo 栈（切帧/切模式/切视频即清空）=====
@@ -2046,6 +2072,7 @@ window.__tapApp = createApp({
     const jobLog = computed(() => jobLogLines.value.join('\n'));
     const logBox = ref(null);
     let evtSource = null;
+    const shownJobNotices = new Set();  // `${job}:${notice key}`; suppress SSE and infer/cycle duplicates
 
     // ===== 结果 =====
     const results = ref({ artifacts: null, metrics: null, trajectories: null });
@@ -2251,6 +2278,15 @@ window.__tapApp = createApp({
     });
     const curRole = computed(() => role.value || "video");
     const curVideoName = computed(() => curVideo.value);
+    // Refine segmentation panel: use seg_overlay with mask when segment has artifacts, else raw frame
+    const refineImgUrl = computed(() => {
+      if (!frameFallbackRaw.value) return '';
+      const segDone = segStage.value && (segStage.value.done || stageHasAny(segStage.value));
+      if (!segDone) return frameFallbackRaw.value;
+      const fn = frameList.value[frameIdx.value];
+      if (!fn) return frameFallbackRaw.value;
+      return `/api/results/${curProject.value}/seg_overlay/${encodeURIComponent(curVideoName.value)}/${encodeURIComponent(fn)}?role=${curRole.value}&alpha=0.5`;
+    });
     const curRoleLabel = computed(() => role.value);
     const videoSelected = computed(() => !!curVideoName.value);
 
@@ -2409,7 +2445,7 @@ window.__tapApp = createApp({
         }
       } catch (e) {
         notify('Batch save failed: ' + (e.message || e), 'error');
-        return 0;
+        return null;   // distinct from a successful save with zero point-bearing frames
       }
       unsavedFrames.value[k] = [];
       dirty.value[k] = false;
@@ -2436,7 +2472,11 @@ window.__tapApp = createApp({
       const v = video || curVideoName.value;
       if (!v) return;
       // 先把手上有改动但没保存的帧落盘，避免「加了点忘记保存」导致重跑用的是旧修正
-      if (unsavedCorrCount.value) await saveAllCorrections(true);
+      if (unsavedCorrCount.value) {
+        const saved = await saveAllCorrections(true);
+        if (saved === null) { notify('Auto-save of segmentation corrections failed; run cancelled', 'error'); return; }
+        notify('Segmentation corrections auto-saved', 'ok');
+      }
       if (!corrFrames.value.length) { notify('No corrections yet — add positive/negative points on the canvas and save first', 'error'); return; }
       if (!confirm(`Rerun segmentation for "${v}" using ${corrFrames.value.length} corrected frames?\n(Replays the original masks up to each corrected frame to rebuild the track, applies the positive/negative corrections there, then propagates both ways: frames before are rewritten backward to the start, frames after forward to the end)`)) return;
       let j;
@@ -2555,8 +2595,13 @@ window.__tapApp = createApp({
     function _fitViewerTo(box) {
       const nw = imgNaturalW.value, nh = imgNaturalH.value;
       if (!nw || !nh) return;
-      const availW = Math.max(160, (box ? box.clientWidth : window.innerWidth) - 24);
-      const availH = Math.max(160, (box ? box.clientHeight : window.innerHeight) - 56);
+      const visible = Array.from(document.querySelectorAll('[data-viewer]'))
+        .filter(el => el.clientWidth > 0 && el.clientHeight > 0);
+      // 同页画布共享显示尺寸，按最小可用区域缩放，避免后加载的图片撑大其它面板。
+      const width = visible.length ? Math.min(...visible.map(el => el.clientWidth)) : (box ? box.clientWidth : window.innerWidth);
+      const height = visible.length ? Math.min(...visible.map(el => el.clientHeight)) : (box ? box.clientHeight : window.innerHeight);
+      const availW = Math.max(160, width - 24);
+      const availH = Math.max(160, height - 56);
       const ratio = Math.min(availW / nw, availH / nh, 1);
       displayW.value = Math.round(nw * ratio);
       displayH.value = Math.round(nh * ratio);
@@ -2860,17 +2905,18 @@ window.__tapApp = createApp({
     }
 
     async function useAnchorSuggest(frameIdx0Based) {
+      const targetKind = tab.value === 'infer' && annoKindActive.value === 'shared_template_points'
+        ? 'shared_template_points' : 'anchor_points';
       goFrame(frameIdx0Based);
       anchorSuggestShow.value = false;
       // Anchor annotation lives on the Inference page; switch there if needed
       await switchTab('infer');
       if (tab.value !== 'infer') return;
-      kind.value = 'anchor_points';  // 跳到锚帧标注模式
+      kind.value = targetKind;
       // 自动保存空帧，让后端创建 anchor 文件（可选；也可以让用户手动保存）
       setTimeout(() => {
-        if (!savedFrame.value[vkey()] || savedFrame.value[vkey()].anchor_points !== frameIdx0Based) {
-          savePoints();
-        }
+        const saved = savedFrame.value[vkey()];
+        if (!saved || saved[targetKind] !== frameIdx0Based) savePoints();
       }, 300);
     }
 
@@ -3148,12 +3194,12 @@ window.__tapApp = createApp({
       if (choice === 'save') {
         try {
           if (kind.value === 'correct_points') {
-            await saveAllCorrections(true);
+            if (await saveAllCorrections(true) === null) return false;
           } else {
-            await savePoints();
+            if (!(await savePoints())) return false;
             // The first-pass page may also hold unsaved refine corrections
             if ((unsavedFrames.value[`${vkey()}|correct_points`] || []).length) {
-              await saveAllCorrections(true);
+              if (await saveAllCorrections(true) === null) return false;
             }
           }
         } catch (e) {
@@ -3299,21 +3345,23 @@ window.__tapApp = createApp({
       }
     }
 
-    async function savePoints() {
-      if (!videoSelected.value) return;
+    async function savePoints(saveKind = null) {
+      if (!videoSelected.value) return false;
+      // Vue's @click="savePoints" passes a MouseEvent; only a string selects an annotation kind.
+      const targetKind = typeof saveKind === 'string' ? saveKind : kind.value;
+      const vk = vkey(), f = frameIdx.value, targetKey = `${vk}|${targetKind}`;
 
       // 结果修正：把当前帧的点写回 frameB_*_pred.txt（行数不变，nan 保持 nan）
-      if (kind.value === 'result_points') {
-        if (!predLoaded.value) { notify('No predictions loaded for this frame', 'error'); return; }
-        const vk = vkey(), f = frameIdx.value;
+      if (targetKind === 'result_points') {
+        if (!predLoaded.value) { notify('No predictions loaded for this frame', 'error'); return false; }
         const bag = (store.value[vk]?.result_points || {})[f] || {};
-        const ids = {};
+        const idsToSave = {};
         Object.entries(bag).forEach(([id, rows]) => {
-          ids[id] = (rows || []).map(p => (Number.isFinite(p.x) && Number.isFinite(p.y)) ? [p.x, p.y] : null);
+          idsToSave[id] = (rows || []).map(p => (Number.isFinite(p.x) && Number.isFinite(p.y)) ? [p.x, p.y] : null);
         });
         try {
           const r = await API(`/annotate/pred/save/${curProject.value}/${curRole.value}/${curVideoName.value}`,
-                              { method: 'POST', body: JSON.stringify({ frame: f, ids }) });
+                              { method: 'POST', body: JSON.stringify({ frame: f, ids: idsToSave }) });
           if ((r.written || []).length) predEdited.value = true;
           predDirty.value = false;
           savedThisFrame.value = true;
@@ -3321,45 +3369,45 @@ window.__tapApp = createApp({
           notify((r.written || []).length
                  ? `Saved corrections: frame ${f}, ID ${r.written.join(', ')}`
                  : 'No changes to save', 'success');
+          return true;
         } catch (e) {
           notify('Save failed: ' + (e.message || String(e)), 'error');
+          return false;
         }
-        return;
       }
 
-      const bag = curFrameAnn(false);
+      const bag = store.value[vk]?.[targetKind]?.[f] || {};
 
       // 修正模式：按 label 拆成正/负点，提交到 /correct 端点
-      if (kind.value === 'correct_points') {
-        await _saveCorrectionFrame(vkey(), frameIdx.value);
-        const k = akey();
-        unsavedFrames.value[k] = (unsavedFrames.value[k] || []).filter(x => x !== frameIdx.value);
-        dirty.value[k] = false;
-        savedThisFrame.value = checkSaved();
-        return;
+      if (targetKind === 'correct_points') {
+        await _saveCorrectionFrame(vk, f);
+        unsavedFrames.value[targetKey] = (unsavedFrames.value[targetKey] || []).filter(x => x !== f);
+        dirty.value[targetKey] = unsavedFrames.value[targetKey].length > 0;
+        if (kind.value === targetKind) savedThisFrame.value = checkSaved();
+        return true;
       }
 
       // 单帧约束：同一文件只能存一帧，多帧会互相覆盖 → 直接拒绝并提示清空
-      if (_SINGLE_FRAME_KINDS.includes(kind.value)) {
-        const others = _otherAnnFrames(kind.value);
+      if (_SINGLE_FRAME_KINDS.includes(targetKind)) {
+        const others = _otherAnnFrames(targetKind);
         if (others.length) {
           notify(`Only one frame can be annotated: points also exist on frame `
                  + `${others.map(f => f + 1).join(', ')}. Clear them first (button next to Save).`, 'error');
-          return;
+          return false;
         }
-        if (!Object.values(curFrameAnn(false)).some(arr => (arr || []).length)) {
+        if (!Object.values(bag).some(arr => (arr || []).length)) {
           notify('No points on this frame to save', 'error');
-          return;
+          return false;
         }
       }
 
-      const payload = kind.value === 'prompt_points'
-        ? { ann_frame_idx: frameIdx.value, id_points: {} }
-        : { frame: frameIdx.value, id_points: {} };
-      if (kind.value === 'shared_template_points') {
+      const payload = targetKind === 'prompt_points'
+        ? { ann_frame_idx: f, id_points: {} }
+        : { frame: f, id_points: {} };
+      if (targetKind === 'shared_template_points') {
         // 只提交有点的那一只，后端也强制要求恰好 1 个 ID
         const owner = ids.value.find(id => (bag[id] || []).length);
-        if (!owner) { notify('Shared template annotation needs points on at least one ID', 'error'); return; }
+        if (!owner) { notify('Shared template annotation needs points on at least one ID', 'error'); return false; }
         payload.id_points[String(owner)] = bag[owner].map(p => [p.x, p.y]);
       } else {
         ids.value.forEach(id => {
@@ -3367,13 +3415,15 @@ window.__tapApp = createApp({
           payload.id_points[String(id)] = pts.map(p => [p.x, p.y]);
         });
       }
-      await API(`/annotate/${curProject.value}/${curRole.value}/${curVideoName.value}/${kind.value}`,
+      await API(`/annotate/${curProject.value}/${curRole.value}/${curVideoName.value}/${targetKind}`,
                  { method: 'POST', body: JSON.stringify(payload) });
-      if (!savedFrame.value[vkey()]) savedFrame.value[vkey()] = { prompt_points: null, anchor_points: null };
-      savedFrame.value[vkey()][kind.value] = frameIdx.value;
-      dirty.value[akey()] = false;
-      savedThisFrame.value = true;
+      if (!savedFrame.value[vk]) savedFrame.value[vk] = { prompt_points: null, anchor_points: null };
+      savedFrame.value[vk][targetKind] = f;
+      dirty.value[targetKey] = false;
+      unsavedFrames.value[targetKey] = (unsavedFrames.value[targetKey] || []).filter(x => x !== f);
+      if (kind.value === targetKind) savedThisFrame.value = true;
       console.log('  ✓ saved');
+      return true;
     }
 
     async function doCreate() {
@@ -3448,6 +3498,34 @@ window.__tapApp = createApp({
       if (evtSource) { evtSource.close(); evtSource = null; }
     }
 
+    function _jobNoticeText(n) {
+      const prefix = n.video ? `Video ${n.video}: ` : '';
+      if (n.code === 'id_auto_align') {
+        const mode = n.mode === 'single' ? ' (single template)' : '';
+        return `${prefix}annotation IDs did not match mask IDs; matched automatically${mode}: ${n.mapping}`;
+      }
+      if (n.code === 'annotation_ids') {
+        return `${prefix}configured IDs differ from annotated IDs; inference will automatically use annotated IDs [${(n.annotation_ids || []).join(', ')}]`;
+      }
+      if (n.code === 'auto_infer_mode') {
+        return `${prefix}automatically selected ${n.mode === 'single' ? 'single-template' : 'multi-template'} inference from the available annotations`;
+      }
+      if (n.code === 'auto_prepare') return 'The dataset is not ready; this job will automatically run prepare first';
+      if (n.code === 'background_fallback') {
+        return `${prefix}clean background is missing or unreadable; automatically falling back to the mean background outside masks`;
+      }
+      return n.message || `${prefix}an automatic adjustment was applied; see the job log`;
+    }
+    function _showJobNotices(d) {
+      (d.notices || []).forEach(n => {
+        const key = `${d.id}:${d.created_at || ''}:${n.key || _jobNoticeText(n)}`;
+        if (shownJobNotices.has(key)) return;
+        shownJobNotices.add(key);
+        const informational = n.code === 'auto_prepare' || n.code === 'auto_infer_mode';
+        notify(_jobNoticeText(n), informational ? 'info' : 'warn');
+      });
+    }
+
     function connectJob(id) {
       if (evtSource) { evtSource.close(); evtSource = null; }
       jobLogLines.value = [];
@@ -3476,11 +3554,13 @@ window.__tapApp = createApp({
         const d = JSON.parse(e.data);
         if (d.project && d.project !== curProject.value) return;  // 只认当前项目的任务
         activeJob.value = d;
+        _showJobNotices(d);
       });
       evtSource.addEventListener('done', e => {
         const finished = JSON.parse(e.data);
         if (finished.project && finished.project !== curProject.value) return;
         activeJob.value = finished;
+        _showJobNotices(finished);
         if (evtSource) { evtSource.close(); evtSource = null; }
         const st = (finished.status || '').toLowerCase();
         const lbl = stageLabel(finished.stage);
@@ -3494,8 +3574,47 @@ window.__tapApp = createApp({
       evtSource.onerror = () => { console.warn('SSE connection lost; the browser will reconnect automatically'); };
     }
 
-    async function runStage(stage, sharedTemplate = null) {
+    async function _autoSaveBeforeRun(stage, sharedTemplate = null) {
+      if (!videoSelected.value) return true;
+      const selectedInferKind = kindInf.value === 'result_points' ? lastAnnoKind.value : kindInf.value;
+      const inferKind = sharedTemplate === true ? 'shared_template_points'
+        : sharedTemplate === false ? 'anchor_points' : selectedInferKind;
+      const related = stage === 'segment' ? ['prompt_points', 'correct_points']
+        : stage === 'infer' ? [inferKind]
+        : stage === 'all' ? ['prompt_points', 'correct_points', inferKind] : [];
+      const vk = vkey();
+      const pending = [...new Set(related)].filter(k =>
+        dirty.value[`${vk}|${k}`] || (unsavedFrames.value[`${vk}|${k}`] || []).length);
+      if (!pending.length) return true;
+
+      const labels = {
+        prompt_points: 'segmentation prompts', correct_points: 'segmentation corrections',
+        anchor_points: 'per-ID inference keypoints', shared_template_points: 'single-template keypoints',
+      };
+      const action = stage === 'segment' ? 'segmentation' : stage === 'infer' ? 'inference' : 'the full pipeline';
       try {
+        for (const k of pending) {
+          const ok = k === 'correct_points'
+            ? await saveAllCorrections(true) !== null
+            : await savePoints(k);
+          if (!ok) {
+            notify(`Auto-save of ${labels[k]} failed; run cancelled. Check the annotations and retry.`, 'error');
+            return false;
+          }
+        }
+        notify(`Auto-saved ${pending.map(k => labels[k]).join(' and ')}; continuing ${action}`, 'ok');
+        return true;
+      } catch (e) {
+        notify(`Auto-save failed; run cancelled: ${e.message || String(e)}`, 'error');
+        return false;
+      }
+    }
+
+    async function runStage(stage, sharedTemplate = null) {
+      if (_runSubmitting.value) { notify('正在提交任务，请稍候…', 'info'); return; }
+      try {
+        _runSubmitting.value = true;
+        if (!(await _autoSaveBeforeRun(stage, sharedTemplate))) return;
         // 每阶段独立 GPU，未选则 fallback 全局 gpuInput
         const gpus = _gpuStr(stage);
         const j = await API('/jobs', {
@@ -3511,10 +3630,13 @@ window.__tapApp = createApp({
         await refreshStatus();
       } catch (e) {
         notify('Submit failed: ' + e.message, 'error');
+      } finally {
+        _runSubmitting.value = false;
       }
     }
 
     async function cancelJob(id) {
+      if (!confirm('Cancel this job?\n\nThis will kill the GPU process immediately and in-progress work will be lost.')) return;
       try { await API(`/jobs/${id}/cancel`, { method: 'POST' }); }
       catch (e) { notify('Cancel failed: ' + (e.message || String(e)), 'error'); }
       await refreshStatus();
@@ -4315,7 +4437,7 @@ window.__tapApp = createApp({
       clearVideo, stageHasAny,
       loadResults, loadPredVideos, loadPredFrames, onPvImgLoad, drawPv, downloadZip,
       addVideo, removeVideo, saveConfig, addNewId, renameId, removeId,
-      frameList, frameIdx, frameLoading, frameError, imgUrl,
+      frameList, frameIdx, frameLoading, frameError, imgUrl, refineImgUrl,
       imgNaturalW, imgNaturalH, cv, cvSeg, cvFix, cvInf, cvPred, lastAnnoKind, annoKindActive, annoBag, canvasW, canvasH, displayW, displayH,
       bagForKind, ensureKind, onSegCanvasClick, onFixCanvasClick, onFixCanvasDown, corrCountFix,
       ensurePredKind, onInfCanvasClick, onInfCanvasDown, onPredCanvasClick, onPredCanvasDown,

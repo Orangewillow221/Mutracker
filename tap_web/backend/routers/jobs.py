@@ -1,14 +1,46 @@
 """任务管理路由：提交、查询、取消、SSE 日志流。"""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
+from .. import configs as _cfg
 from ..jobs import STAGES, get_job_manager, job_sse_stream
 
 router = APIRouter()
+
+
+def _parse_only(only: Optional[str]) -> Optional[set[str]]:
+    if not only:
+        return None
+    parts = {p.strip() for p in only.split(",") if p.strip()}
+    return parts or None
+
+
+def _validate_before_submit(project: str, stage: str, only: Optional[str]) -> None:
+    """前置输入校验：在 spawn GPU 子进程之前把能在 Web 同步完成的校验做完。
+
+    CLI 入口 run_pipeline.py:81 已经会调 ProjectConfig.validate_inputs，
+    但 Web 端原来直接绕过了——导致用户看到"任务已提交"后空转 5-10 秒
+    （子进程启动 + torch import + CUDA init）才报错。这里把校验前置，
+    有问题直接 HTTP 400 返回，不 spawn。
+    """
+    cfg_path = _cfg.DEFAULT_WORKSPACE / project / "project.yaml"
+    if not cfg_path.is_file():
+        raise HTTPException(404, f"Project not found: {project}")
+    try:
+        from tap.config import ProjectConfig
+        pc = ProjectConfig.load(cfg_path)
+    except Exception as e:
+        raise HTTPException(400, f"Failed to parse project.yaml: {e}")
+    stages = None if stage == "all" else [stage]
+    problems = pc.validate_inputs(stages=stages, only=_parse_only(only))
+    if problems:
+        # 多个问题拼成可读的多行消息，每行一条 [视频] 缺什么
+        raise HTTPException(400, "Input validation failed:\n" + "\n".join(problems))
 
 
 @router.get("")
@@ -60,6 +92,11 @@ async def submit_job(body: dict):
     jm = get_job_manager()
     if jm.active_for(project) is not None:
         raise HTTPException(409, f"{project} already has a queued/running job; cancel it or wait for it to finish")
+
+    # 前置输入校验：缺 prompt_points / frames 目录不存在 / SAM3 ckpt 缺失 →
+    # HTTP 400 立即返回，不 spawn GPU 子进程（避免用户空等 5-10 秒才报错）
+    _validate_before_submit(project, stage, only)
+
     job = await jm.submit(project_name=project, stage=stage, gpus=gpus, only=only,
                           shared_template=shared_template)
     return job.to_dict()

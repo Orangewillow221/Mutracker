@@ -319,9 +319,12 @@ class ProjectConfig:
                 problems.append(f"[{v.name}] frames directory not found: {v.frames}")
             for label in need_labels:
                 pp = getattr(v, label)
-                if label == "shared_template_points" and single and pp is None:
-                    problems.append(f"[{v.name}] shared-template inference is enabled but no shared-template annotation found")
-                elif pp is not None and not pp.exists():
+                if pp is None:
+                    if label == "shared_template_points" and single:
+                        problems.append(f"[{v.name}] shared-template inference is enabled but no shared-template annotation found")
+                    else:
+                        problems.append(f"[{v.name}] missing {label} (required for this stage)")
+                elif not pp.exists():
                     problems.append(f"[{v.name}] {label} not found: {pp}")
             if infer_like and mode == "auto":
                 shared = v.shared_template_points
