@@ -564,73 +564,6 @@
     </section><!-- /首次分割 -->
 
 
-    <!-- 数据准备 阶段（分割在标注工具条里运行） -->
-    <div class="space-y-2">
-        <div class="flex items-center gap-2 text-xs text-slate-400">
-          <span class="font-semibold text-slate-300">数据准备</span>
-          <span class="text-slate-500">分割在上方标注工具条运行；完成后在这里跑 prepare</span>
-        </div>
-        <div v-if="!status.stages.length" class="text-slate-500 text-sm p-4 text-center">加载中…</div>
-
-        <div v-for="s in segStages" :key="s.key"
-             class="bg-slate-800 border border-slate-700 rounded p-3">
-          <div class="flex items-center gap-2 flex-wrap">
-            <span class="font-semibold text-sm">{{ s.label }}</span>
-            <span v-if="s.done" class="badge bg-emerald-900/60 text-emerald-300">已完成</span>
-            <span v-if="s.active_job" class="badge bg-sky-900/60 text-sky-300">运行中</span>
-            <span v-if="!s.ready && !s.active_job" class="badge bg-amber-900/60 text-amber-300">未就绪</span>
-            <span v-if="s.ready && !s.done && !s.active_job" class="badge bg-slate-700 text-slate-300">可运行</span>
-            <div class="ml-auto flex gap-2 items-center">
-              <span v-if="s.key === 'segment'" class="text-[10px] text-slate-500">仅用第一张卡</span>
-              <gpu-select v-model="stageGpus[s.key]" :gpus="gpuList" :loading="gpuLoading" :error="gpuError"
-                          label="GPU" compact></gpu-select>
-              <button v-if="s.done && s.key === 'segment'" @click="openSegPreview()"
-                      class="bg-violet-600 hover:bg-violet-500 rounded px-3 py-1 text-xs font-medium">
-                🔍 查看分割预览
-              </button>
-              <select v-if="!s.active_job && s.key === 'segment'"
-                      v-model="clearVideo[s.key]"
-                      class="bg-slate-900 border border-slate-600 rounded px-1 py-1 text-[11px] text-slate-300"
-                      title="清空范围：默认删除该阶段全部视频的产物；选某个视频则只删这个视频的产物">
-                <option value="">全部视频</option>
-                <option v-for="v in allVideoNames" :key="v" :value="v">{{ v }}</option>
-              </select>
-              <button v-if="(s.done || stageHasAny(s)) && !s.active_job" @click="clearStage(s.key, clearVideo[s.key] || '')"
-                      class="bg-slate-700 hover:bg-red-600 rounded px-2 py-1 text-xs"
-                      title="删除该阶段产物，以便重新运行">清空</button>
-              <button v-if="!s.active_job" @click="runStage(s.key)"
-                      :class="s.ready ? 'bg-sky-600 hover:bg-sky-500' : 'bg-amber-700 hover:bg-amber-600'"
-                      class="rounded px-3 py-1 text-xs font-medium"
-                      :title="s.ready ? '' : '未就绪，点击仍会提交任务，错误会在日志中显示'">
-                ▶ 运行
-              </button>
-              <button v-else @click="cancelJob(s.active_job)"
-                      class="bg-red-700 hover:bg-red-600 rounded px-3 py-1 text-xs font-medium">■ 取消</button>
-            </div>
-          </div>
-          <div class="mt-2 text-xs text-slate-400">{{ s.hint }}</div>
-          <div class="mt-1 text-xs font-mono text-slate-500 break-all">{{ detailText(s.detail) }}</div>
-          <div v-if="s.active_job && activeJob && activeJob.id === s.active_job" class="mt-2">
-            <div class="h-1.5 bg-slate-900 rounded overflow-hidden">
-              <div class="h-full transition-all duration-500" :class="barClass(activeJob.progress)"
-                   :style="{width: barWidth(activeJob.progress)}"></div>
-            </div>
-            <div class="mt-1 text-[11px] text-slate-400 flex gap-2">
-              <span>{{ progressLabel(activeJob.progress) }}</span>
-              <span class="ml-auto font-mono">{{ pctText(activeJob.progress) }}</span>
-            </div>
-          </div>
-          <ul v-if="s.blockers.length" class="mt-2 text-xs text-amber-400 space-y-0.5 list-disc list-inside">
-            <li v-for="(b, i) in s.blockers" :key="i">{{ b }}</li>
-          </ul>
-          <div v-if="s.blockers.some(b => b.includes('annotation'))" class="mt-2">
-            <button @click="switchTab(annoPageFor(s.key))"
-                    class="text-xs bg-amber-900/40 hover:bg-amber-800/50 text-amber-300 rounded px-2 py-0.5">
-              → 去「标注」页补齐
-            </button>
-          </div>
-        </div>
-      </div>
     </div>
     <!-- ===== Refine 分割（可选，页面最后一步） ===== -->
     <section class="bg-slate-800 border border-slate-700 rounded overflow-hidden">
@@ -1950,10 +1883,9 @@ window.__tapApp = createApp({
     const showLog = ref(window.innerWidth >= 1536);
 
     // 每个页面只展示自己负责的阶段
-    // 分割 / 推理的运行入口在标注工具条里，阶段卡只保留数据准备
+    // 分割 / 推理的运行入口在标注工具条里；prepare 由 train/infer 自动执行
     const segStage = computed(() => (status.value.stages || []).find(s => s.key === 'segment') || null);
     const inferStage = computed(() => (status.value.stages || []).find(s => s.key === 'infer') || null);
-    const segStages = computed(() => (status.value.stages || []).filter(s => s.key === 'prepare'));
     const trainStages = computed(() => (status.value.stages || []).filter(s => s.key === 'train'));
     function annoPageFor(k) { return (k === 'segment' || k === 'prepare') ? 'segment' : 'infer'; }
 
@@ -3655,11 +3587,13 @@ window.__tapApp = createApp({
       const s = status.value.stages.find(x => x.key === stage) || {};
       const v = (video || '').trim();
       const warn = v
-        ? `只删除视频 ${v} 的该阶段产物，其他视频不受影响；该视频的完成标记会在无残留时清除。`
+        ? stage === 'segment'
+          ? `只删除视频 ${v} 的 mask；prepare 数据集按训练集整体生成，会一并删除（训练 checkpoint 与推理结果保留）。`
+          : `只删除视频 ${v} 的该阶段产物，其他视频不受影响；该视频的完成标记会在无残留时清除。`
         : stage === 'train'
           ? '训练日志与所有 checkpoint 都会被删除。'
           : stage === 'segment'
-            ? '所有视频的 mask 产物都会被删除；prepare/train 的完成标记也会清除（下游产物本身保留）。'
+            ? '所有视频的 mask 产物和 prepare 数据集产物（含生成的配置）都会被删除；prepare/train 的完成标记也会清除（训练 checkpoint 与推理结果保留）。'
             : '该阶段产物会被删除；下游完成标记也会清除。';
       const scope = v ? `视频 ${v}（其他视频不动）` : '全部视频';
       if (!confirm(`删除${scope}的【${s.label || stage}】产物并允许重跑？\n\n${warn}\n此操作不可撤销。`)) return;
@@ -4414,7 +4348,7 @@ window.__tapApp = createApp({
       repoPath, projects, curProject, curProjectCfg, showCreate, newProj,
       curVideo, role, kind, annFrame, fixLabel, corrFrames, corrCountThisFrame,
       loadCorrections, delCorrection, runCorrect, fixFromSeg,
-      tabs, tab, showLog, segStages, trainStages, annoPageFor,
+      tabs, tab, showLog, trainStages, annoPageFor,
       status, gpuInput, stageGpus, gpuList, gpuLoading, gpuError, loadGpus, batchSuggestion,
       segStage, inferStage, runStage, cancelJob,
       runVideos, runVideoSummary, trainVideoNames, toggleRunVideo, selectAllRunVideos,

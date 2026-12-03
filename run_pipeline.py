@@ -20,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from tap.config import ProjectConfig  # noqa: E402
-from tap.util import log, parse_only  # noqa: E402
+from tap.util import gui_notice, log, parse_only  # noqa: E402
 from tap.stages import eval as st_eval, infer as st_infer, prepare as st_prepare
 from tap.stages import correct as st_correct, cycle as st_cycle, segment as st_segment, train as st_train
 from tap.stages import smooth as st_smooth
@@ -28,6 +28,26 @@ from tap.stages import smooth as st_smooth
 # all 阶段按这个顺序跑；cycle / smooth 已并入 infer（推理后自动遮挡检测 + 轨迹平滑）
 STAGES = ["segment", "prepare", "train", "infer", "eval"]
 OPTIONAL_STAGES = ["correct", "cycle", "smooth"]
+
+
+def prepare_ready(cfg: ProjectConfig) -> bool:
+    """prepare 是否已覆盖当前全部训练视频（与 Web 状态页口径一致）。
+
+    新增/换了训练视频时返回 False，auto-prepare 只补导这些视频（prepare 阶段
+    自带导出清单，不会把已有视频重复追加）。老项目没有清单时按 prepare_<video>.log
+    判断，连日志都没有就保守认为已导出，避免重复 material。
+    """
+    from tap.stages.prepare import plan_prepare
+
+    out = cfg.out_root()
+    base = out / "preparation"
+    gen_cfg = Path(__file__).resolve().parent / "configs" / "data" / f"generated_{cfg.name}.py"
+    plan = plan_prepare(
+        base / "material", base,
+        [{"name": v.name, "frames": str(v.frames)} for v in cfg.train_videos],
+        gen_cfg.is_file(),
+    )
+    return bool(plan["ready"])
 
 
 def main() -> int:
@@ -42,13 +62,23 @@ def main() -> int:
     ap.add_argument("--shared-template", dest="shared_template", default="auto",
                     choices=["auto", "on", "off"],
                     help="inference mode: auto = per-video by annotation, on = single-template, off = multi-template")
+    ap.add_argument("--auto-prepare", action="store_true",
+                    help="train/infer: run the prepare stage first only if the dataset has not been prepared yet")
     args = ap.parse_args()
 
     cfg = ProjectConfig.load(args.config)
     # 推理模式：GUI 会按标注方式显式传 on/off；未指定时按每个视频的标注自动判断
     cfg.raw.setdefault("inference", {})["shared_template_mode"] = args.shared_template
-    problems = cfg.validate_inputs(None if args.stage == "all" else [args.stage],
-                                   only=parse_only(args.only))
+    # train/infer 依赖 prepare 产物：没准备过就先补跑 prepare；已准备则完全跳过
+    auto_prepare = bool(args.auto_prepare and args.stage in ("train", "infer"))
+    if auto_prepare and prepare_ready(cfg):
+        log("pipeline", "prepare artifacts found; skipping auto-prepare (use --stage prepare to rebuild)")
+        auto_prepare = False
+    if auto_prepare:
+        gui_notice("auto_prepare", "auto_prepare")
+    check_stages = None if args.stage == "all" else (
+        ["prepare", args.stage] if auto_prepare else [args.stage])
+    problems = cfg.validate_inputs(check_stages, only=parse_only(args.only))
     if problems:
         for p in problems:
             print(f"[INPUT] {p}")
@@ -56,6 +86,8 @@ def main() -> int:
 
     log("pipeline", f"project={cfg.name} stage={args.stage} gpus={args.gpus}")
     todo = STAGES if args.stage == "all" else [args.stage]
+    if auto_prepare:
+        todo = ["prepare", *todo]
 
     for stage in todo:
         log("pipeline", f"===== stage: {stage} =====")

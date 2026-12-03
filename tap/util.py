@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import json
 import shlex
 import subprocess
 import sys
@@ -15,6 +16,12 @@ if TYPE_CHECKING:          # 仅用于类型注解，避免 config → util 的�
 def log(stage: str, msg: str) -> None:
     ts = _dt.datetime.now().strftime("%H:%M:%S")
     print(f"[{ts}] [{stage}] {msg}", flush=True)
+
+
+def gui_notice(code: str, key: str, **params) -> None:
+    """给 Web Job 发一条可去重的自动处理通知；原日志仍保留在任务日志文件中。"""
+    payload = {"code": code, "key": key, **params}
+    print(f"[gui-notice] {json.dumps(payload, ensure_ascii=False, sort_keys=True)}", flush=True)
 
 
 def parse_only(only) -> set[str] | None:

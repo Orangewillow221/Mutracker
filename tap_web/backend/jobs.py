@@ -164,6 +164,8 @@ class Job:
     total_lines: int = 0            # 历史累计行数（单调递增，供 SSE 定位）
     error: Optional[str] = None
     progress: Optional[dict] = None
+    notices: List[dict] = field(default_factory=list)  # 自动处理提示，经 SSE 给前端弹 toast
+    _notice_keys: set = field(default_factory=set, repr=False)
     _progress_at: float = 0.0
 
     def to_dict(self) -> dict:
@@ -184,6 +186,7 @@ class Job:
             "last_line": self.lines[-1] if self.lines else None,
             "error": self.error,
             "progress": self.progress,
+            "notices": self.notices,
         }
 
 
@@ -422,6 +425,16 @@ class JobManager:
         line = _clean_line(line)
         if not line.strip():
             return
+        if "[gui-notice]" in line:
+            try:
+                data = json.loads(line.split("[gui-notice]", 1)[1].strip())
+                if isinstance(data, dict) and data.get("code"):
+                    key = str(data.get("key") or json.dumps(data, sort_keys=True, ensure_ascii=False))
+                    if key not in job._notice_keys:
+                        job._notice_keys.add(key)
+                        job.notices.append({**data, "key": key})
+            except (TypeError, ValueError, json.JSONDecodeError):
+                pass
         pr = _split_progress(line)
         if pr is not None:
             cur, total, rest = pr
@@ -553,6 +566,10 @@ class JobManager:
                 # 推理模式由标注界面决定：单模板标注传 on，多模板标注传 off
                 if job.shared_template in ("on", "off") and job.stage in ("infer", "cycle"):
                     cmd += ["--shared-template", job.shared_template]
+                # train/infer 的前置数据没准备过时自动先跑 prepare（已准备则整段跳过），
+                # 用户不必再单独点一次「准备数据集」。
+                if job.stage in ("train", "infer"):
+                    cmd += ["--auto-prepare"]
 
                 env = os.environ.copy()
                 env["CUDA_VISIBLE_DEVICES"] = job.gpus

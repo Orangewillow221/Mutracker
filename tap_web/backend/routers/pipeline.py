@@ -113,6 +113,18 @@ def _video_names(ref) -> List[str]:
     return [str(v.get("name")) for v in videos if v.get("name")]
 
 
+def _prepare_targets(ref) -> List[Path]:
+    """prepare 的全部产物：素材/验证集/背景/清单 + 自动生成的数据集配置。
+
+    prepare 是按整个训练集生成的，任一视频的 mask 变化都会影响它，
+    因此清空 segment 时需要整目录删除，不能只删某个视频。
+    """
+    return [
+        ref.out / "preparation",
+        ref.repo / "configs" / "data" / f"generated_{ref.name}.py",
+    ]
+
+
 def _has_stage_artifacts(ref, stage: str) -> bool:
     """该阶段是否还剩任何视频的产物（按视频清空后据此决定要不要清完成标记）。"""
     if stage == "segment":
@@ -142,6 +154,8 @@ def _clear_one_video(ref, stage: str, vname: str) -> Dict[str, Any]:
     targets: List[Path] = []
     if stage == "segment":
         targets.append(ref.out / "segmentation" / vname)
+        # mask 变了，整个 prepare 数据集都失效（按训练集整体生成，无法只删单视频）
+        targets.extend(_prepare_targets(ref))
     elif stage == "infer":
         targets.append(ref.match_dir / vname)
         # 原始预测删了，基于它生成的平滑产物也一并失效（<vname>_smooth 若本身是
@@ -165,7 +179,8 @@ def _clear_one_video(ref, stage: str, vname: str) -> Dict[str, Any]:
                     409, f"{vname} 的平滑目录名 {out} 与另一个视频重名，拒绝删除；请先重命名视频")
             targets.append(ref.match_dir / out)
 
-    allowed = [ref.out.resolve(), ref.match_dir.resolve()]
+    allowed = [ref.out.resolve(), ref.match_dir.resolve(),
+               (ref.repo / "configs" / "data").resolve()]
     deleted: List[str] = []
     freed = 0
     for p in targets:
@@ -181,10 +196,12 @@ def _clear_one_video(ref, stage: str, vname: str) -> Dict[str, Any]:
             rp.unlink()
         deleted.append(str(rp))
 
-    # 只有该阶段所有视频都没产物了才清标记，否则其他视频的完成状态会丢
+    # 只有该阶段所有视频都没产物了才清标记，否则其他视频的完成状态会丢。
+    # segment 例外：单视频清理后该视频必须重分割，且 prepare 产物已整目录删除，
+    # 所以 segment/prepare/train 的完成标记都要失效。
     cleared_markers: List[str] = []
     markers = ref.out / ".markers"
-    if markers.is_dir() and not _has_stage_artifacts(ref, stage):
+    if markers.is_dir() and (stage == "segment" or not _has_stage_artifacts(ref, stage)):
         for st in _CLEAR_MARKERS[stage]:
             for f in sorted(markers.glob(f"{st}*.done")):
                 try:
@@ -225,9 +242,10 @@ def clear_stage(project: str, stage: str, video: Optional[str] = None):
     targets: List[Path] = []
     if stage == "segment":
         targets.append(ref.out / "segmentation")
+        # 分割产物没了，prepare 数据集必须一起重建
+        targets.extend(_prepare_targets(ref))
     elif stage == "prepare":
-        targets.append(ref.out / "preparation")
-        targets.append(ref.repo / "configs" / "data" / f"generated_{ref.name}.py")
+        targets.extend(_prepare_targets(ref))
     elif stage == "train":
         targets.append(ref.log_dir)
     elif stage == "infer":
@@ -380,6 +398,20 @@ def stage_status(project: str, videos: Optional[str] = None):
     material = out_root / "preparation" / "material"
     n_pairs = _count(material, "*_mask.png")
     gen_cfg = ref.repo / "configs" / "data" / f"generated_{ref.name}.py"
+    # 已导出清单：新增训练视频后 prepare 需要补导（train/infer 会自动先跑 prepare）
+    frames_of = {str(v.get("name", "?")): str(v.get("frames", "")) for v in videos}
+    pending_videos: List[str] = []
+    try:
+        from tap.stages.prepare import plan_prepare
+        prep_plan = plan_prepare(
+            material, out_root / "preparation",
+            [{"name": n, "frames": frames_of.get(n, "")} for n in train_names],
+            gen_cfg.is_file(),
+        )
+        prepare_done = bool(prep_plan["ready"])
+        pending_videos = [str(n) for n in prep_plan["pending"]]
+    except ImportError:          # 极端情况下 tap 不在 sys.path，退回旧的弱判断
+        prepare_done = n_pairs > 0 and gen_cfg.is_file()
     # prepare 只吃训练视频：role=test 的视频不进 material/训练集
     train_seg_missing = [n for n in train_names
                          if seg_counts.get(n, {}).get("masks", 0) <= 0]
@@ -388,13 +420,16 @@ def stage_status(project: str, videos: Optional[str] = None):
     stages.append({
         "key": "prepare", "label": "Prepare dataset",
         "ready": train_seg_done,
-        "done": n_pairs > 0 and gen_cfg.is_file(),
+        "done": prepare_done,
         "blockers": blockers,
         "detail": {"material_pairs": n_pairs, "dataset_config": str(gen_cfg),
                    "dataset_config_exists": gen_cfg.is_file(),
                    "train_videos": train_names,
-                   "infer_only_videos": infer_only_names},
-        "hint": "Crop materials, extract backgrounds, synthesize validation pairs, and generate the dataset config; training videos only"
+                   "infer_only_videos": infer_only_names,
+                   "pending_videos": pending_videos},
+        "hint": "Crop materials, extract backgrounds, synthesize validation pairs, and generate the dataset config; training videos only. "
+                "Videos already exported are skipped, so adding a training video only exports the new one"
+                + (f" (pending: {', '.join(pending_videos)})" if pending_videos else "")
                 + (f" (infer-only: {', '.join(infer_only_names)})" if infer_only_names else ""),
     })
 

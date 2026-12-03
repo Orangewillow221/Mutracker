@@ -10,8 +10,8 @@ from pathlib import Path
 
 from ..config import ProjectConfig
 from ..formats import (frame_size, points_to_anchor_spec, validate_point_json)
-from ..util import config_fingerprint, log, run_cmd, parse_only
-from .prepare import masks_for
+from ..util import config_fingerprint, gui_notice, log, run_cmd, parse_only
+from .prepare import ensure_video_background, masks_for
 from .train import resolve_ckpt
 
 REPO = Path(__file__).resolve().parents[2]
@@ -209,6 +209,12 @@ def _blackout_args(cfg: ProjectConfig, ic: dict, video: str | None = None) -> li
     fill = str(ic.get("other_id_fill", "bg_image"))
     args = ["--blackout_other_ids"]
     if fill == "bg_image":
+        # 新导入的视频可能没跑过 prepare（test 视频不进数据集，或 auto-prepare
+        # 带 --only 提前返回）：推理/遮挡检测前按需补一张自己的背景。
+        if video:
+            v = next((x for x in cfg.videos if x.name == video), None)
+            if v is not None:
+                ensure_video_background(cfg, v.name, v.frames, log_stage="infer")
         bg = background_path(cfg, video)
         if bg is not None:
             args += ["--background_path", str(bg)]
@@ -249,6 +255,9 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
 
     # 单模板模式：所有形态相同的动物只标一只，用它的点跟每帧每个实例分别匹配
     shared_template = _use_shared_template(ic, v)
+    if str(ic.get("shared_template_mode") or "").strip().lower() == "auto":
+        mode = "single" if shared_template else "multi"
+        gui_notice("auto_infer_mode", f"{v.name}:{mode}", video=v.name, mode=mode)
     if shared_template:
         pts_path = v.shared_template_points
         if not pts_path:
@@ -280,6 +289,9 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
     # dataset.ids 可能是建项目时的默认值；单只动物、只标了 1 只时若仍传全部 ID，
     # 会报 Missing explicit points for id=2。以标注为准，单模板仍用全部实例 ID。
     ids_cmd = cfg.ids if shared_template else sorted(k for k, p in anchor_pts.items() if len(p))
+    if not shared_template and [str(x) for x in ids_cmd] != [str(x) for x in cfg.ids]:
+        gui_notice("annotation_ids", f"{v.name}:annotation_ids:{','.join(map(str, ids_cmd))}",
+                   video=v.name, configured_ids=list(cfg.ids), annotation_ids=list(ids_cmd))
     cmd = [
         sys.executable, str(INFER),
         "--frames_dir", str(v.frames),
