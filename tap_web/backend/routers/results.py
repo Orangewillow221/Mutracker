@@ -39,6 +39,43 @@ def _parse_render_progress(line: str):
     return int(m.group(1)), int(m.group(2)), "渲染视频帧"
 
 
+_FRAME_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
+# 帧文件名缓存：分割预览逐帧请求，每次重新 iterdir + 排序 1.5 万个名字很浪费。
+# 目录 mtime 变化（增删帧）时自动失效。
+_FRAME_NAMES_CACHE: Dict[tuple, List[str]] = {}
+_FRAME_NAMES_LOCK = threading.Lock()
+# 叠加渲染同时最多 4 路：每路要解码原帧 + 多个 mask（数十 MB），
+# 多标签页/快速拖拽时不做限制会短时间堆起大量内存。
+_RENDER_SEM = threading.BoundedSemaphore(4)
+
+
+def _frame_sort_key(name: str):
+    m = re.fullmatch(r"0*(\d+)", Path(name).stem)
+    return (0, int(m.group(1)), name) if m else (1, 0, name)
+
+
+def _sorted_frame_names(frames_dir: Path) -> List[str]:
+    try:
+        mtime = frames_dir.stat().st_mtime_ns
+    except OSError:
+        mtime = 0
+    key = (str(frames_dir), mtime)
+    with _FRAME_NAMES_LOCK:
+        hit = _FRAME_NAMES_CACHE.get(key)
+    if hit is not None:
+        return hit
+    names = sorted(
+        (p.name for p in frames_dir.iterdir()
+         if p.is_file() and p.suffix.lower() in _FRAME_EXTS),
+        key=_frame_sort_key,
+    )
+    with _FRAME_NAMES_LOCK:
+        if len(_FRAME_NAMES_CACHE) >= 8:
+            _FRAME_NAMES_CACHE.clear()
+        _FRAME_NAMES_CACHE[key] = names
+    return names
+
+
 def masks_version(d: Path) -> str:
     """分割产物目录的内容版本（ETag 用）。
 
@@ -400,6 +437,7 @@ def render_trajectory_video(project: str, body: Dict[str, Any]):
     except (TypeError, ValueError):
         cycle_thr = 8.0
     hollow = bool(body.get("hollow_occluded", True))
+    hide_occluded = bool(body.get("hide_occluded", False))
 
     # 渲染逻辑在 backend/render_video.py（子进程）：线程池预读 + ffmpeg 直灌编码。
     # 帧数多（mouse 15000 帧 @2048x1536）时单线程 imread 就要 7 分钟，
@@ -418,7 +456,9 @@ def render_trajectory_video(project: str, body: Dict[str, Any]):
         "--trail", str(trail),
         "--cycle-thr", str(cycle_thr),
     ]
-    if not hollow:
+    if hide_occluded:
+        cmd.append("--hide-occluded")
+    elif not hollow:
         cmd.append("--no-occlusion-hollow")
     # 每 ~1% 打一行进度，前端轮询显示进度条（15000 帧时约 100 行）
     cmd += ["--progress-every", str(max(1, len(frame_files) // 100))]
@@ -540,30 +580,26 @@ def _overlay(project: str, video: str, filename: str, request: Request,
     # 同样这也顺手拒绝 filename 带 "../" 之类的越界写法（不在排序表里）。
     import re as _re
     _mask_re = _re.compile(r"^frame_(\d+)_id_(\d+)\.png$")
-    exts = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
-
-    def _num_key(p):
-        m = _re.fullmatch(r"0*(\d+)", p.stem)
-        return (0, int(m.group(1)), p.name) if m else (1, 0, p.name)
-
-    sorted_names = [p.name for p in sorted(
-        (p for p in frames_dir.iterdir() if p.is_file() and p.suffix.lower() in exts),
-        key=_num_key)]
+    # 帧名列表按目录 mtime 缓存：预览播放时每帧都会请求一次，
+    # 不能每次都 iterdir + 排序 1.5 万个文件名（会产生大量临时对象）。
+    sorted_names = _sorted_frame_names(frames_dir)
     try:
         frame_idx = sorted_names.index(Path(filename).name)
     except ValueError:
         raise HTTPException(400, f"Frame is not in the frames directory: {filename}")
 
-    # 预扫一遍 mask 文件名，拿所有存在的 mask frame_idx（也顺手找 mask 文件）
-    mask_by_idx: Dict[int, list] = {}
-    for f in masks_dir.iterdir():
-        mm = _mask_re.match(f.name)
-        if mm:
-            mask_by_idx.setdefault(int(mm.group(1)), []).append((int(mm.group(2)), f))
-    for k in mask_by_idx:
-        mask_by_idx[k].sort(key=lambda x: x[0])
-    all_masks = mask_by_idx.get(frame_idx)
-    if all_masks is None:
+    # 只查该帧对应的 mask 文件，不再每个请求都把整个 masks 目录
+    # （万帧级视频是 7 万+ 文件）扫一遍并缓存到字典里。
+    all_masks = []
+    for pat in (f"frame_{frame_idx:06d}_id_*.png", f"frame_{frame_idx}_id_*.png"):
+        for f in masks_dir.glob(pat):
+            mm = _mask_re.match(f.name)
+            if mm:
+                all_masks.append((int(mm.group(2)), f))
+        if all_masks:
+            break
+    all_masks.sort(key=lambda x: x[0])
+    if not all_masks:
         raise HTTPException(404, f"No mask found for frame {filename} in {video} (mask idx {frame_idx})")
 
     # 进程内渲染：cv2 装在 eloftr_web 环境里，省掉每次请求起子进程 + import cv2
@@ -575,13 +611,15 @@ def _overlay(project: str, video: str, filename: str, request: Request,
             500, f"Preview rendering requires cv2; start the service in the eloftr_web environment ({e})")
 
     try:
-        png = render_overlay(
-            str(frame_path),
-            [str(p) for _, p in all_masks],
-            [str(i) for i, _ in all_masks],
-            float(max(0.0, min(1.0, alpha))),
-            max_width, video, filename,
-        )
+        # 限流：渲染过程中解码的原帧/掩码都是数十 MB 级，并发过高会把内存顶上去
+        with _RENDER_SEM:
+            png = render_overlay(
+                str(frame_path),
+                [str(p) for _, p in all_masks],
+                [str(i) for i, _ in all_masks],
+                float(max(0.0, min(1.0, alpha))),
+                max_width, video, filename,
+            )
     except RuntimeError as e:
         raise HTTPException(500, f"Rendering failed: {e}")
 

@@ -144,7 +144,8 @@ FastAPI (uvicorn, 单进程, sync 路由跑在线程池)
      <py> <repo>/run_pipeline.py --config <workspace>/<proj>/project.yaml \
           --stage <stage> --gpus <gpus> [--only ...] [--shared-template on|off]
      ```
-     `--only` 只对 `segment/infer/correct/cycle/smooth` 生效（prepare/train 总是全量训练集）；`--shared-template` 只对 `infer/cycle` 生效。
+     `--only` 只对 `segment/infer/correct/cycle/smooth` 生效（prepare/train 总是全量训练集）；`--shared-template` 只对 `infer/cycle` 生效；
+     `--auto-prepare` 只对 `train/infer` 生效：提交时若 prepare 还没覆盖当前全部训练视频（没有 `preparation/material`、没有 `configs/data/generated_<name>.py`，或新增了训练视频），`run_pipeline` 会先把 `prepare` 插到 `--stage` 前面跑；已覆盖则直接跳过。prepare 自带导出清单，只补导新增/换了帧目录的视频，不会把已有 material 重复追加。
    - 再包一层 `job_runner.py`：`<py> job_runner.py <上面的命令>`；`TAP_JOB_RC_FILE` 指向 `<workspace>/<proj>/logs/.job_<id>.rc`，退出时写退出码。
    - `stdout/stderr` 直接重定向到 `logs/job_<id>_<stage>.log`（**不经过管道**，服务挂了任务照跑）；`start_new_session=True` 脱离服务进程组。
    - 写 running marker（pid + 日志偏移）；后台 `_tail_log` 增量读日志，喂给 `job.lines` 和 SSE。
@@ -152,6 +153,7 @@ FastAPI (uvicorn, 单进程, sync 路由跑在线程池)
 4. 取消：先 `SIGTERM` 进程组，超时再 kill；状态置 cancelled。
 5. 服务重启：`recover_running()` 读 marker，pid 还活着就重新纳管；否则按 rc sidecar 判 `done/failed`；**rc 缺失视为 failed** 并写明原因。
 6. 日志行会做清洗（去掉 tqdm 的 `\r` 进度条、ANSI、过长行），最多保留 `JOB_LOG_MAX` 行。
+7. 自动处理通知：流水线用 `tap.util.gui_notice()` 输出 `[gui-notice] {...}`；`_append_line()` 解析到 `Job.notices` 并按 `key` 去重，原始日志仍保留。`status` / `done` SSE 都携带 `notices`，前端以 `job id + created_at + key` 再次去重后弹 toast。infer 后自动 cycle 对同一 ID 映射必须复用相同 key，避免重复提示。
 
 ### 3.4 进度系统（三层）
 
@@ -163,7 +165,7 @@ FastAPI (uvicorn, 单进程, sync 路由跑在线程池)
    - `cycle`：`*_cycle.txt` 覆盖帧数 / 预测帧数
    - `smooth`：`<video>_smooth` 预测帧数 / 原始预测帧数
    - `eval`：日志里 `RMSE(all)=` 出现次数 / 带 `gt` 的测试视频数
-   - `stage=all` 时用日志里最后一个 `===== stage: X =====` 判断当前子阶段。
+   - 当前子阶段一律取日志里最后一个 `===== stage: X =====`（单阶段任务也会打标记）；因此 `train/infer` 自动补跑 `prepare` 时，进度条会自动切到 prepare 口径。
 2. **内存任务进度**：`tasks.py` 的内存表（key 形如 `"<project>:anchor"`、`"<project>:render"`、`"<project>:tb"`）：
    - `start(key, label, total, **extra)` / `update(key, cur, total, label)` / `finish(key, ok, error, **extra)`；
    - 选锚把最终推荐列表放在 `finish(..., result=rows)` 里，随快照一起返回（顶层字段 `result`）；
@@ -267,7 +269,7 @@ web:
 | 阶段 | 路径 | 关键文件 |
 |---|---|---|
 | segment | `segmentation/<video>/masks/` | `frame_%06d_id_%02d.png` |
-| prepare | `preparation/material/`、`preparation/background/<video>.jpg` | `*_mask.png` 对；训练池化背景 `material/background/background.jpg` |
+| prepare | `preparation/material/`、`preparation/background/<video>.jpg` | `*_mask.png` 对；训练池化背景 `material/background/background.jpg`；导出清单 `material/export_manifest.json` |
 | prepare | `configs/data/generated_<name>.py`（在仓库内） | 训练数据配置 |
 | train | `logs/<variant>/version_*/checkpoints/epoch=*.ckpt` | 即 `ProjectPaths.log_dir` |
 | infer | `matches/<video>/id_XX/` | `frameB_%06d_id_%02d_pred.txt`、`*_cycle.txt` |
@@ -432,11 +434,13 @@ diff <(sed 's/[^ -~]//g' index.html) <(sed 's/[^ -~]//g' index_en.html) | head
 - 点选命中用显示坐标做阈值判断，再换算。
 - `kind` 决定点集与保存接口；`result_points` 只读，`correct_points` 走 `/pred/*`。
 - 切帧/切视频前若有未保存修改会拦截（`dirty` / `_maybeSaveBeforeLeave` 一类逻辑）。
+- 运行 `segment` / `infer` / `all` 前，`runStage()` 先调用 `_autoSaveBeforeRun()`：只保存当前视频中与本次流程相关、且由 `dirty` / `unsavedFrames` 标记为未保存的标注；成功后弹出自动保存 toast。segment 保存 prompt/correction，infer 按逐 ID/单模板模式保存对应关键点，all 两类都保存。任一保存校验或 API 失败必须中止，不得继续 `POST /api/jobs` 使用旧标注运行。
 - 掩码叠加、预测叠加的**配对规则**见 4.5 第 1 条。
 
 ### 6.5 Job 与日志
 
 - 提交 stage 后把 job id 存入本地状态，`EventSource` 连 `/api/jobs/{id}/stream`，增量追加到 `jobLog` 数组。
+- `status` / `done` 事件除状态和进度外还携带 `notices`；`_showJobNotices()` 将 ID 自动匹配、按标注 ID 推理、自动选择推理模式、自动 prepare、背景回退等自动处理弹为 warning/info toast，不能只写日志。
 - 日志面板有自动滚底、暂停滚动、清空、取消按钮。
 - 断线重连/刷新后通过 `GET /api/jobs` 找回当前 job。
 
@@ -635,6 +639,16 @@ for f in ["index.html", "index_en.html"]:
   - `POST /suggest_anchor` 立即返回 202，后台 daemon 线程计算，前端轮询 `tasks` 拿 `result`；
   - geom 结果按「帧目录 / mask 目录 mtime + ID」缓存到 `outputs/<dataset>/.cache/anchor_geom_<video>.json`，重复点击直接命中；`refresh: true` 可强制重算；
   - 同项目同时只跑一个选锚任务，相同参数重复请求复用，不同参数返回 409。
+- train / infer 自动补 prepare：
+  - `run_pipeline.py` 新增 `--auto-prepare`，`jobs.py` 对 `train/infer` 任务自动追加；
+  - "已准备"判定 = `preparation/material` 有帧对 + `configs/data/generated_<name>.py` 存在 + **当前全部训练视频都已导出**（`tap/stages/prepare.py::plan_prepare`，状态页与 `run_pipeline.prepare_ready` 共用同一口径）；
+  - prepare 维护导出清单 `preparation/material/export_manifest.json`（每个训练视频记录 frames 路径 + 实际导出的 material 编号）。重跑时已导出的视频直接跳过，只补导新增视频；帧目录变了的视频会先删掉清单里记录的那批文件再重导，所以新增/替换训练视频都不会产生重复帧；
+  - 老项目没有清单时用 `preparation/prepare_<video>.log` 判断该视频是否导出过；连日志都没有则保守认为全部已导出（宁可漏掉新视频，也不能重复追加老数据）。首次带清单运行时会自动补一份 legacy 基线（编号记 `null`，无法安全重导时会报错提示清空 prepare）；
+  - 未准备时输入校验会把 `prepare` 纳入（train 现在会提前检查 frames 目录是否存在）；
+  - 背景提取遇到还没分割的视频（没有 mask）只跳过它自己的 `background/<video>.jpg`，推理会退回池化背景；不会让 auto-prepare 失败；
+  - 重新生成 val 对时 genval 带 `--overwrite`，增量 prepare 重跑不会因 `val_pairs` 非空而失败。
+- 运行前自动保存与自动处理可见化（2026-12-02）：分割/推理/全流程提交前自动保存当前视频相关未保存标注并提示，失败则取消提交；ID 自动匹配等自动处理通过 Job notices + SSE 弹出中英双版 toast，并对 infer/cycle 重复通知去重。
+- 多视频导入（`POST /api/projects/{name}/videos`、`/videos/import_file`）已实测：重名 409、非法 role/目录 400，抽帧落到 `data/<video>/frames/%05d.png`；多 train 视频 prepare 的 material 编号按视频连续分配、background 逐视频 + 训练集池化、val 集按全量 material 重建。
 - 结果页性能：
   - `artifacts` 改 `scandir` 单遍统计并按目录 mtime 签名缓存（mouse 级 90 万文件：2.7s → 0.06s）；
   - `pred_list` 从"每文件一条对象"改成按 ID 分组回帧号（mouse 5×15000 帧：约 7MB → 470KB），文件名由前端拼。

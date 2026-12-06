@@ -20,6 +20,7 @@ import json
 import re
 import sys
 import threading
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -296,12 +297,32 @@ def compute_geom_rows(
             progress("扫描帧几何特征", done, total)
         return None if union is None else (idx, union, gray)
 
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        col = list(ex.map(collect, logical, chunksize=32))
-    col = [c for c in col if c is not None]
+    # 有界预读：线程池里最多同时解码 prefetch 帧（约 workers*4 张图），
+    # 主循环拿到一帧就立刻算特征并释放数组。
+    # 旧写法 list(ex.map(...)) 会把全部帧的 gray + union mask 同时留在内存里，
+    # 1.5 万帧时约 90 GB+（每帧 ~6 MB），足以把整台服务器的内存打爆。
+    def _iter_results():
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            q = deque()
+            it = iter(logical)
+            prefetch = max(1, int(workers)) * 4
+            for _ in range(prefetch):
+                idx = next(it, None)
+                if idx is None:
+                    break
+                q.append(ex.submit(collect, idx))
+            while q:
+                fut = q.popleft()
+                nxt = next(it, None)
+                if nxt is not None:
+                    q.append(ex.submit(collect, nxt))
+                yield fut.result()
 
     rows: List[Dict[str, Any]] = []
-    for idx, union, gray in col:
+    for item in _iter_results():
+        if item is None:
+            continue
+        idx, union, gray = item
         feats = mask_feats(union)
         if feats is None:
             continue

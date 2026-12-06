@@ -27,7 +27,11 @@ _MASK_RE = re.compile(r"frame_(\d+)_id_\d+\.png$")
 _PRED_RE = re.compile(r"frameB_(\d+)_id_\d+_pred\.txt$")
 _CYCLE_RE = re.compile(r"frameB_(\d+)_id_\d+_cycle\.txt$")
 _STAGE_RE = re.compile(r"=====\s*stage:\s*(\w+)\s*=====")
-_EPOCH_RE = re.compile(r"[Ee]poch\s+(\d+)")
+# 只匹配独立的 "Epoch N"（tqdm 进度条 / epoch 结束提示）。
+# 必须排除 "<xxx>_epoch 1" 这类参数名：训练日志开头会回显整条命令，
+# 其中 --check_val_every_n_epoch 1 会被误当成已完成 1 个 epoch，
+# 导致进度条一上来就显示 epoch 2。
+_EPOCH_RE = re.compile(r"(?<![A-Za-z0-9_])[Ee]poch\s+(\d+)")
 _STAGES = ["segment", "prepare", "train", "infer", "cycle", "smooth", "eval", "correct"]
 
 
@@ -106,14 +110,18 @@ def _cycle_frames(d: Path) -> int:
 
 
 def _current_stage(stage: str, lines: List[str]) -> str:
-    if stage != "all":
-        return stage
+    """日志里最后一个 stage 标记优先。
+
+    单阶段任务也会打标记（run_pipeline 每个阶段都打 "===== stage: X ====="）；
+    train/infer 自动补跑 prepare 时，job.stage 仍是 train，但日志里会先出现
+    prepare，必须跟着切到 prepare 的进度口径，否则进度条会显示上一次训练的 epoch。
+    """
     cur = None
     for ln in lines:
         m = _STAGE_RE.search(ln)
         if m:
             cur = m.group(1)
-    return cur or "segment"
+    return cur or ("segment" if stage == "all" else stage)
 
 
 def _max_epoch(lines: List[str], log_dir: Path) -> int:
@@ -189,8 +197,11 @@ def compute_progress(project: str, stage: str, only: Optional[str],
     elif cur_stage == "train":
         epochs = int((raw.get("training") or {}).get("epochs") or 0)
         ep = _max_epoch(lines, ref.log_dir)
-        cur, total = max(ep + 1, 0), epochs
-        label = f"epoch {max(ep + 1, 0)}/{epochs}"
+        # Lightning 的 epoch 是 0 起编号，显示改 1 起；train 阶段至少算第 1 轮，
+        # 避免第一个进度条出现前显示 "epoch 0"。
+        done = max(ep + 1, 1)
+        cur, total = done, epochs
+        label = f"epoch {done}/{epochs}"
     elif cur_stage == "infer":
         cur = sum(_pred_frames(ref.match_dir / (v.get("name") or "")) for v in videos)
         total = n_frames

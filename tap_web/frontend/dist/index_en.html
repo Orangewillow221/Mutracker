@@ -48,7 +48,12 @@
       <div v-for="p in projects" :key="p.name"
            @click="openProject(p.name)"
            :class="['px-3 py-2 border-b border-slate-700/50 cursor-pointer hover:bg-slate-700', curProject===p.name?'bg-slate-700':'']">
-        <div class="font-medium text-sm">{{ p.name }}</div>
+        <div class="flex items-center justify-between gap-2">
+          <div class="font-medium text-sm">{{ p.name }}</div>
+          <button @click.stop="deleteProject(p.name)"
+                  class="text-slate-500 hover:text-red-400 text-xs px-1 leading-none"
+                  title="Delete the whole project (including repo-side artifacts)">✕</button>
+        </div>
         <div class="text-xs text-slate-400 mt-0.5">videos {{ p.videos }} · ids {{ p.ids.length }}</div>
       </div>
     </div>
@@ -88,31 +93,9 @@
     <!-- Global run options (shared by the three pages) -->
     <div class="bg-slate-800 border-b border-slate-700 px-3 py-1.5 flex items-center gap-3 flex-wrap text-sm shrink-0">
       <button @click="refreshStatus" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1 text-xs">↻ Refresh</button>
-      <gpu-select v-model="gpuInput" :gpus="gpuList" :loading="gpuLoading" :error="gpuError"
-                  label="GPU"></gpu-select>
-      <details class="relative">
-        <summary class="cursor-pointer select-none bg-slate-900 rounded px-2 py-1 text-slate-300 text-xs flex items-center gap-1">
-          Video scope: <span class="text-sky-400">{{ runVideoSummary }}</span>
-        </summary>
-        <div class="absolute z-40 mt-1 w-72 bg-slate-900 border border-slate-600 rounded p-2 shadow-xl">
-          <div class="flex items-center gap-2 mb-1">
-            <button @click="selectAllRunVideos" class="text-[11px] px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600">All</button>
-            <button @click="runVideos = []" class="text-[11px] px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600">Clear (= all)</button>
-          </div>
-          <label v-for="v in allVideoNames" :key="v" class="flex items-center gap-2 py-0.5 text-xs cursor-pointer">
-            <input type="checkbox" :checked="runVideos.includes(v)" @change="toggleRunVideo(v)" class="accent-sky-500">
-            <span class="font-mono">{{ v }}</span>
-            <span class="ml-auto text-[10px]"
-                  :class="trainVideoNames.includes(v) ? 'text-emerald-400' : 'text-amber-400'">
-              {{ trainVideoNames.includes(v) ? 'train + infer' : 'infer only' }}
-            </span>
-          </label>
-          <div class="text-[10px] text-slate-500 pt-1 mt-1 border-t border-slate-700 leading-relaxed">
-            Applies to segment / infer / correct; prepare and train always follow the
-            train / test roles in the project config.
-          </div>
-        </div>
-      </details>
+      <span class="text-[11px] text-slate-400">
+        Run scope follows the video selected on the Annotate page: <span class="font-mono text-sky-300">{{ curVideo || '—' }}</span>
+      </span>
       <span class="text-xs text-slate-500 ml-auto font-mono truncate" :title="status.repo_root">repo: {{ shortPath(status.repo_root) }} · py: {{ status.python }}</span>
     </div>
 
@@ -232,9 +215,64 @@
             <label class="text-slate-400 text-xs">Short name
               <input v-model="newVideo.name" class="block bg-slate-900 rounded px-2 py-1 mt-1" placeholder="optional">
             </label>
-            <button @click="addVideo" class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1">Add</button>
+            <button @click="addVideo" :disabled="newVideoBusy"
+                    class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 disabled:opacity-40">
+              {{ newVideoBusy ? 'Importing…' : 'Add' }}
+            </button>
           </div>
           <div v-if="newVideoError" class="text-xs text-red-400 mt-2">{{ newVideoError }}</div>
+          <div v-if="newVideoBusy" class="mt-2">
+            <div class="flex justify-between text-[11px] text-slate-400 mb-0.5">
+              <span>{{ newVideoProg.label || 'Preparing…' }}</span>
+              <span class="font-mono">{{ newVideoProg.pct }}%</span>
+            </div>
+            <div class="h-1.5 bg-slate-900 rounded overflow-hidden">
+              <div class="h-full bg-sky-500 transition-all duration-300"
+                   :style="{width: newVideoProg.pct + '%'}"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="bg-slate-800 border border-slate-700 rounded p-3">
+          <h3 class="text-sm font-semibold mb-2">Import an existing ckpt (skip training)</h3>
+          <div class="flex items-end gap-2 flex-wrap text-sm">
+            <label class="text-slate-400 text-xs flex-1 min-w-64">ckpt file (absolute path)
+              <div class="flex gap-1 items-center mt-1">
+                <input v-model="newCkpt.path" class="block flex-1 bg-slate-900 rounded px-2 py-1 font-mono"
+                       placeholder="/path/to/epoch=xxx-val_loss=x.xxx.ckpt">
+                <button @click="scanCkpts" :disabled="ckptScanning"
+                        class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">
+                  {{ ckptScanning ? 'Scanning…' : 'Scan…' }}
+                </button>
+              </div>
+            </label>
+            <label class="text-slate-400 text-xs">Matching mode
+              <select v-model="newCkpt.modelConfig" class="block bg-slate-900 rounded px-2 py-1 mt-1">
+                <option value="auto">Auto-detect (from training dir name)</option>
+                <option value="eloftr_full">Original eloftr_full</option>
+                <option value="eloftr_full_sparse">Accelerated eloftr_full_sparse</option>
+                <option value="inherit">Inherit training config</option>
+              </select>
+            </label>
+            <button @click="importCkpt" :disabled="ckptBusy"
+                    class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 disabled:opacity-40">
+              {{ ckptBusy ? 'Importing…' : 'Import ckpt' }}
+            </button>
+          </div>
+          <div v-if="ckptCands.length" class="mt-2">
+            <select v-model="newCkpt.pick" @change="pickCkptCandidate"
+                    class="w-full bg-slate-900 rounded px-2 py-1 text-xs font-mono">
+              <option value="">Pick a scanned ckpt ({{ ckptCands.length }})</option>
+              <option v-for="c in ckptCands" :key="c.path" :value="c.path">
+                {{ c.exp }} / {{ c.version }} / {{ c.name }} ({{ c.size_mb }} MB)
+              </option>
+            </select>
+          </div>
+          <div class="text-xs text-slate-500 mt-1">
+            Importing writes inference.ckpt in project.yaml; inference will use this weight directly, so training can be skipped.
+            Current inference ckpt: {{ ckptCurrent || '(click Scan… to check)' }}
+          </div>
+          <div v-if="ckptMsg" class="text-xs mt-2" :class="ckptOk ? 'text-emerald-400' : 'text-red-400'">{{ ckptMsg }}</div>
         </section>
       </div>
     </div><!-- /Page 1: Load video -->
@@ -340,19 +378,14 @@
                   class="bg-red-700 hover:bg-red-600 rounded px-3 py-1 text-sm font-medium">■ Cancel</button>
         </template>
         <template v-else>
-          <select v-if="segStage"
-                  v-model="clearVideo['segment']"
-                  class="bg-slate-900 border border-slate-600 rounded px-1 py-1 text-[11px] text-slate-300"
-                  title="Clear scope: default removes segment artifacts for ALL videos; pick a video to clear only that one">
-            <option value="">All videos</option>
-            <option v-for="v in allVideoNames" :key="v" :value="v">{{ v }}</option>
-          </select>
           <button v-if="segStage && (segStage.done || stageHasAny(segStage))"
-                  @click="clearStage('segment', clearVideo['segment'] || '')"
+                  @click="clearStage('segment', curVideo || '')"
                   class="bg-slate-700 hover:bg-red-600 rounded px-2 py-1 text-xs"
-                  title="Delete segment artifacts so the stage can be re-run">Clear</button>
+                  :title="curVideo ? `Delete segment artifacts of ${curVideo}` : 'Delete segment artifacts of all videos'">Clear</button>
           <button v-if="segStage && (segStage.done || stageHasAny(segStage))" @click="openSegPreview()"
                   class="bg-violet-600 hover:bg-violet-500 rounded px-3 py-1 text-sm">🔍 Preview masks</button>
+          <gpu-select v-model="stageGpus['segment']" :gpus="gpuList" :loading="gpuLoading" :error="gpuError"
+                      label="GPU" compact></gpu-select>
           <button @click="runStage('segment')"
                   :class="segStage && segStage.ready ? 'bg-sky-600 hover:bg-sky-500' : 'bg-amber-700 hover:bg-amber-600'"
                   class="rounded px-3 py-1 text-sm font-medium"
@@ -501,20 +534,23 @@
 
       <aside class="w-56 xl:w-64 bg-slate-800 border-l border-slate-700 flex flex-col shrink-0">
         <div class="p-3 border-b border-slate-700">
-         <div class="text-xs text-slate-400 mb-2">Select an ID (click the canvas to add points for it)</div>
+         <div class="text-xs text-slate-400 mb-2">
+           {{ isSingleTemplate ? 'Template points (no ID needed; matched per instance at inference)' : 'Select an ID (click the canvas to add points for it)' }}
+         </div>
           <label class="flex items-start gap-1 text-[11px] text-slate-300 mb-2 cursor-pointer select-none"
                  title="When on, clicking an existing point only selects it; when off, clicks always add a point so different IDs can share the same location">
             <input type="checkbox" v-model="selectMode" class="accent-sky-500 mt-0.5">
             <span>Select mode<span class="text-slate-500"> (pick, never add)</span></span>
           </label>
-          <div class="grid grid-cols-4 gap-2" v-if="ids.length">
+          <div class="grid grid-cols-4 gap-2" v-if="ids.length && !isSingleTemplate">
             <button v-for="id in ids" :key="id"
                     @click="curId=id; redraw()"
                     :class="['rounded py-1 text-sm font-medium border-2', curId===id?'selected-id':'opacity-80 hover:opacity-100']"
                     :style="{backgroundColor: idColor(id)}">{{ id }}</button>
           </div>
-          <div v-else class="text-xs text-slate-500 mb-2">No IDs yet</div>
-          <div class="mt-2 flex gap-1 flex-wrap">
+          <div v-else-if="!isSingleTemplate" class="text-xs text-slate-500 mb-2">No IDs yet</div>
+          <div v-else class="text-[11px] text-amber-300 mb-1">Points are stored as the template automatically; no per-animal ID selection needed.</div>
+          <div class="mt-2 flex gap-1 flex-wrap" v-if="!isSingleTemplate">
             <button @click="addNewId()"
                     class="bg-emerald-700 hover:bg-emerald-600 rounded px-2 py-1 text-xs font-medium">➕ Add ID</button>
             <button @click="renameId()" :disabled="!curId"
@@ -524,7 +560,7 @@
           </div>
         </div>
         <div class="p-3 border-b border-slate-700 text-xs overflow-y-auto">
-          <div class="text-slate-400 mb-2">Current points</div>
+          <div class="text-slate-400 mb-2">{{ isSingleTemplate ? 'Template points' : 'Current points' }}</div>
           <div v-if="curId && (allPoints[curId]||[]).length">
             <div v-for="(pt, i) in allPoints[curId]" :key="i"
                  @click="selectPoint(curId, i)"
@@ -551,7 +587,7 @@
           <div>Left click  Add point · click an existing point = select</div>
           <div>Delete  Remove selected point</div>
           <div>Right click  Remove last</div>
-          <div>1-9  Switch ID</div>
+          <div v-if="!isSingleTemplate">1-9  Switch ID</div>
           <div>Ctrl+S  Save</div>
           <div>Ctrl+Z  Undo · Ctrl+Y  Redo</div>
           <div v-if="kind==='correct_points'" class="mt-2 text-violet-300">
@@ -695,10 +731,34 @@
             <span class="font-semibold text-sm">{{ s.label }}</span>
             <span v-if="s.done" class="badge bg-emerald-900/60 text-emerald-300">Done</span>
             <span v-if="s.active_job" class="badge bg-sky-900/60 text-sky-300">Running</span>
-            <span v-if="!s.ready && !s.active_job" class="badge bg-amber-900/60 text-amber-300">Not ready</span>
-            <span v-if="s.ready && !s.done && !s.active_job" class="badge bg-slate-700 text-slate-300">Ready</span>
+            <span v-if="s.key === 'cycle' && s.enabled === false" class="badge bg-slate-700 text-slate-400">Off</span>
+            <span v-if="!s.ready && !s.active_job && !(s.key === 'cycle' && s.enabled === false)" class="badge bg-amber-900/60 text-amber-300">Not ready</span>
+            <span v-if="s.ready && !s.done && !s.active_job && !(s.key === 'cycle' && s.enabled === false)" class="badge bg-slate-700 text-slate-300">Ready</span>
             <div class="ml-auto flex gap-2 items-center">
               <span v-if="s.key === 'segment'" class="text-[10px] text-slate-500">First GPU only</span>
+              <label v-if="s.key === 'train'" class="text-[11px] text-slate-300 flex items-center gap-1"
+                     title="Resume from an existing checkpoint (last.ckpt preferred, else best), restoring optimizer state and epoch; epochs must exceed the epochs already trained">
+                <input type="checkbox" v-model="resumeTrain" class="accent-sky-600">Resume
+              </label>
+              <template v-if="s.key === 'train'">
+                <label class="text-[11px] text-slate-300 flex items-center gap-1"
+                       title="Initialize from this project's best ckpt and run only the given epochs: weights-only, warmup off, LR x0.1; optimizer/epoch are not restored">
+                  Fine-tune
+                  <input type="number" min="1" max="200" v-model.number="finetuneEpochs"
+                         class="w-12 bg-slate-900 border border-slate-600 rounded px-1 py-0.5 text-[11px] text-slate-200">
+                  ep
+                </label>
+                <button v-if="!s.active_job" @click="runFinetune()"
+                        class="bg-emerald-700 hover:bg-emerald-600 rounded px-2 py-1 text-xs font-medium"
+                        title="Short fine-tune from this project's best ckpt (default 20 epochs), creating a new version directory">
+                  ⚡ Fine-tune
+                </button>
+              </template>
+              <span v-if="['segment','infer','cycle'].includes(s.key)"
+                    class="text-[10px] text-slate-400 font-mono"
+                    :title="'Run scope follows the video selected on the Annotate page'">
+                Video {{ curVideo || '—' }}
+              </span>
               <gpu-select v-model="stageGpus[s.key]" :gpus="gpuList" :loading="gpuLoading" :error="gpuError"
                           label="GPU" compact></gpu-select>
               <button v-if="s.done && s.key === 'segment'" @click="openSegPreview()"
@@ -715,7 +775,21 @@
               <button v-if="(s.done || stageHasAny(s)) && !s.active_job" @click="clearStage(s.key, clearVideo[s.key] || '')"
                       class="bg-slate-700 hover:bg-red-600 rounded px-2 py-1 text-xs"
                       title="Delete this stage's outputs so it can be rerun">Clear</button>
-              <button v-if="!s.active_job" @click="runStage(s.key)"
+              <template v-if="s.key === 'infer' && !s.active_job">
+                <button @click="runStage('infer', false)"
+                        class="rounded px-3 py-1 text-xs font-medium"
+                        :class="(s.detail.mode_ready && s.detail.mode_ready.multi) ? 'bg-sky-600 hover:bg-sky-500' : 'bg-amber-700 hover:bg-amber-600'"
+                        :title="(s.detail.mode_ready && s.detail.mode_ready.multi) ? 'Multi-template inference using per-animal anchors from Label all animals' : 'Multi-template needs per-animal anchor points; save them under Label all animals first'">
+                  ▶ Multi-template
+                </button>
+                <button @click="runStage('infer', true)"
+                        class="rounded px-3 py-1 text-xs font-medium"
+                        :class="(s.detail.mode_ready && s.detail.mode_ready.single) ? 'bg-amber-600 hover:bg-amber-500' : 'bg-amber-700 hover:bg-amber-600'"
+                        :title="(s.detail.mode_ready && s.detail.mode_ready.single) ? 'Single-template inference using the template points from Label one animal' : 'Single-template needs a template annotation; save it under Label one animal first'">
+                  ▶ Single-template
+                </button>
+              </template>
+              <button v-else-if="!s.active_job && !(s.key === 'cycle' && s.enabled === false)" @click="runStage(s.key)"
                       :class="s.ready
                         ? 'bg-sky-600 hover:bg-sky-500'
                         : 'bg-amber-700 hover:bg-amber-600'"
@@ -855,20 +929,15 @@
       <span v-if="annoKindActive==='shared_template_points' && videoSelected"
             class="ml-2 text-xs text-amber-300 bg-slate-900 rounded px-2 py-1"
             title="Animals with the same shape share this single point set; at inference it is matched per instance each frame">
-        Label only 1 animal (the selected ID is the template); points on other IDs are ignored after saving
+        No ID selection needed: points are stored as the template and matched per instance at inference; points on other IDs are ignored on save
       </span>
       <div class="ml-auto flex items-center gap-2">
-        <select v-if="inferStage && !inferStage.active_job"
-                v-model="clearVideo['infer']"
-                class="bg-slate-900 border border-slate-600 rounded px-1 py-1 text-[11px] text-slate-300"
-                title="Clear scope: default removes infer artifacts (incl. cycle & smooth) for ALL videos; pick a video to clear only that one">
-          <option value="">All videos</option>
-          <option v-for="v in allVideoNames" :key="v" :value="v">{{ v }}</option>
-        </select>
         <button v-if="inferStage && !inferStage.active_job && (inferStage.done || stageHasAny(inferStage))"
-                @click="clearStage('infer', clearVideo['infer'] || '')"
+                @click="clearStage('infer', curVideo || '')"
                 class="bg-slate-700 hover:bg-red-600 rounded px-2 py-1 text-xs"
-                title="Delete infer artifacts (incl. cycle & smooth) so the stage can be re-run">Clear</button>
+                :title="curVideo ? `Delete infer artifacts of ${curVideo} (incl. cycle & smooth)` : 'Delete infer artifacts of all videos (incl. cycle & smooth)'">Clear</button>
+        <gpu-select v-model="stageGpus['infer']" :gpus="gpuList" :loading="gpuLoading" :error="gpuError"
+                    label="GPU" compact></gpu-select>
         <template v-if="inferStage && inferStage.active_job && (!activeJob || activeJob.stage === 'infer')">
           <span class="text-xs text-sky-300">Inferring (with occlusion check)…</span>
           <button @click="cancelJob(inferStage.active_job)"
@@ -876,12 +945,12 @@
         </template>
         <button v-else-if="annoKindActive==='anchor_points'" @click="runStage('infer', false)"
                 class="bg-sky-600 hover:bg-sky-500 rounded px-3 py-1 text-sm font-medium"
-                title="Multi-template inference using per-animal anchors from 'Label all animals'; runs the occlusion check right after; prepare runs first if the dataset is not ready">
+                title="Multi-template inference using per-animal anchors from 'Label all animals'; runs the occlusion check right after (can be disabled in Settings); prepare runs first if the dataset is not ready">
           ▶ Run multi-template inference
         </button>
         <button v-else-if="annoKindActive==='shared_template_points'" @click="runStage('infer', true)"
                 class="bg-amber-600 hover:bg-amber-500 rounded px-3 py-1 text-sm font-medium"
-                title="Single-template inference using the template points from 'Label one animal'; runs the occlusion check right after; prepare runs first if the dataset is not ready">
+                title="Single-template inference using the template points from 'Label one animal'; runs the occlusion check right after (can be disabled in Settings); prepare runs first if the dataset is not ready">
           ▶ Run single-template inference
         </button>
       </div>
@@ -1002,20 +1071,23 @@
 
       <aside class="w-56 xl:w-64 bg-slate-800 border-l border-slate-700 flex flex-col shrink-0">
         <div class="p-3 border-b border-slate-700">
-          <div class="text-xs text-slate-400 mb-2">Select ID (click the canvas to add a point for it)</div>
+          <div class="text-xs text-slate-400 mb-2">
+            {{ isSingleTemplate ? 'Template points (no ID needed; matched per instance at inference)' : 'Select ID (click the canvas to add a point for it)' }}
+          </div>
           <label class="flex items-start gap-1 text-[11px] text-slate-300 mb-2 cursor-pointer select-none"
                  title="When on, clicking an existing point only selects/deletes it and never adds a new one; turn off to add points, so different IDs can each have a point at the same spot">
             <input type="checkbox" v-model="selectMode" class="accent-sky-500 mt-0.5">
             <span>Select mode<span class="text-slate-500"> (select only, never add)</span></span>
           </label>
-          <div class="grid grid-cols-4 gap-2" v-if="ids.length">
+          <div class="grid grid-cols-4 gap-2" v-if="ids.length && !isSingleTemplate">
             <button v-for="id in ids" :key="id"
                     @click="curId=id; redraw()"
                     :class="['rounded py-1 text-sm font-medium border-2', curId===id?'selected-id':'opacity-80 hover:opacity-100']"
                     :style="{backgroundColor: idColor(id)}">{{ id }}</button>
           </div>
-          <div v-else class="text-xs text-slate-500 mb-2">No IDs yet</div>
-          <div class="mt-2 flex gap-1 flex-wrap">
+          <div v-else-if="!isSingleTemplate" class="text-xs text-slate-500 mb-2">No IDs yet</div>
+          <div v-else class="text-[11px] text-amber-300 mb-1">Points are stored as the template automatically; no per-animal ID selection needed.</div>
+          <div class="mt-2 flex gap-1 flex-wrap" v-if="!isSingleTemplate">
             <button @click="addNewId()"
                     class="bg-emerald-700 hover:bg-emerald-600 rounded px-2 py-1 text-xs font-medium">➕ Add ID</button>
             <button @click="renameId()" :disabled="!curId"
@@ -1025,7 +1097,7 @@
           </div>
         </div>
         <div class="p-3 border-b border-slate-700 text-xs overflow-y-auto">
-          <div class="text-slate-400 mb-2">Current points</div>
+          <div class="text-slate-400 mb-2">{{ isSingleTemplate ? 'Template points' : 'Current points' }}</div>
           <div v-if="curId && (annoBag[curId]||[]).length">
             <div v-for="(pt, i) in annoBag[curId]" :key="i"
                  @click="annoSelect(curId, i)"
@@ -1051,14 +1123,14 @@
           <div>Left click adds a point · clicking an existing point selects it</div>
           <div>Delete removes the selected point</div>
           <div>Right click removes the last point</div>
-          <div>1-9 switch ID</div>
+          <div v-if="!isSingleTemplate">1-9 switch ID</div>
           <div>Ctrl+S save</div>
           <div>Ctrl+Z undo · Ctrl+Y redo</div>
           <div v-if="kind==='result_points'" class="mt-2 text-rose-300">
             Prediction correction: click a predicted point to select it, then click or drag to the correct spot; saving writes the prediction file.
           </div>
           <div v-if="kind==='shared_template_points'" class="mt-2 text-amber-300">
-            Single template: label one animal only on the current ID; points on other IDs are ignored on save.
+            Single template: points are stored as the template and matched per instance at inference; no ID selection needed, and points on other IDs are ignored on save.
           </div>
         </div>
       </aside>
@@ -1128,6 +1200,10 @@
             <input type="checkbox" v-model="pvHollow" @change="loadPredFrames" class="accent-sky-500">
             Occluded hollow
           </label>
+          <label class="text-slate-400 flex items-center gap-1" title="Do not draw points marked occluded (takes precedence over hollow)">
+            <input type="checkbox" v-model="pvHideOccluded" @change="loadPredFrames" class="accent-sky-500">
+            Hide occluded
+          </label>
           <label class="text-slate-400" title="Cycle distance threshold (832 px space)">Threshold
             <input type="number" step="0.5" min="0" v-model.number="pvCycleThr" @change="loadPredFrames"
                    class="bg-slate-900 rounded px-2 py-1 w-16">
@@ -1180,6 +1256,10 @@
               <option :value="20">20</option>
               <option :value="30">30</option>
             </select>
+          </label>
+          <label class="text-slate-400 flex items-center gap-1" title="Do not draw occluded points instead of drawing hollow ones">
+            <input type="checkbox" v-model="rv.hideOccluded" class="accent-sky-500">
+            Hide occluded
           </label>
           <button @click="renderVideo" :disabled="rv.busy"
                   class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 rounded px-3 py-1 text-sm font-medium">
@@ -1417,7 +1497,7 @@
       <div class="flex-1 overflow-auto flex items-center justify-center bg-black p-3 min-h-[400px]">
         <div v-if="seg.loading" class="text-slate-500">Loading…</div>
         <div v-else-if="seg.error" class="text-red-400 text-sm">{{ seg.error }}</div>
-        <img v-else-if="seg.imgUrl" :src="seg.imgUrl" @load="onSegImgLoad" class="max-w-full max-h-[80vh] rounded shadow-2xl" alt="seg overlay">
+        <img v-else-if="seg.imgUrl" :src="seg.imgUrl" @load="onSegImgLoad" @error="onSegImgError" class="max-w-full max-h-[80vh] rounded shadow-2xl" alt="seg overlay">
         <div v-else class="text-slate-600">Select a video and a frame</div>
       </div>
       <div class="px-4 py-1 border-t border-slate-700 text-[11px] text-slate-500 font-mono">
@@ -1468,6 +1548,13 @@ const GpuSelect = {
   },
   emits: ['update:modelValue'],
   created() { this.uid = ++_gpuUidSeq; },
+  data() { return { panelStyle: null }; },
+  watch: {
+    open(v) {
+      if (v) { this.$nextTick(() => this.reposition()); }
+      else { this.panelStyle = null; }
+    },
+  },
   computed: {
     open: {
       get() { return _gpuOpen.value === this.uid; },
@@ -1499,9 +1586,43 @@ const GpuSelect = {
     },
     clearSel() { this.$emit('update:modelValue', []); },
     onDocClick(e) { if (this.$el && !this.$el.contains(e.target)) this.open = false; },
+    // 下拉用 position:fixed 定位，按触发器矩形计算并夹在视口内，
+    // 避免按钮贴边时面板跑出屏幕（左侧按钮向左溢出、底部按钮向下溢出）。
+    reposition() {
+      if (!this.open) return;
+      const btn = this.$el && this.$el.querySelector('button');
+      const panel = this.$refs.panel;
+      if (!btn || !panel) return;
+      const r = btn.getBoundingClientRect();
+      const vw = window.innerWidth, vh = window.innerHeight;
+      const W = Math.min(288, vw - 16);
+      const contentH = panel.scrollHeight || 280;
+      const maxH = Math.min(contentH, vh - 24);
+      let left;
+      if (r.right - W >= 8) left = r.right - W;          // 向左展开
+      else if (r.left + W <= vw - 8) left = r.left;      // 向右展开
+      else left = Math.max(8, vw - W - 8);                // 夹到视口
+      const spaceBelow = vh - r.bottom - 8;
+      const spaceAbove = r.top - 8;
+      let top;
+      if (spaceBelow >= maxH || spaceBelow >= spaceAbove) {
+        top = r.bottom + 4;
+      } else {
+        top = Math.max(8, r.top - 4 - Math.min(maxH, spaceAbove));
+      }
+      this.panelStyle = { left: left + 'px', top: top + 'px', width: W + 'px', maxHeight: maxH + 'px' };
+    },
   },
-  mounted() { document.addEventListener('click', this.onDocClick); },
-  unmounted() { document.removeEventListener('click', this.onDocClick); },
+  mounted() {
+    document.addEventListener('click', this.onDocClick);
+    window.addEventListener('resize', this.reposition);
+    window.addEventListener('scroll', this.reposition, true);
+  },
+  unmounted() {
+    document.removeEventListener('click', this.onDocClick);
+    window.removeEventListener('resize', this.reposition);
+    window.removeEventListener('scroll', this.reposition, true);
+  },
   template: `
     <div class="relative inline-block">
       <button type="button" @click.stop="open = !open"
@@ -1511,8 +1632,8 @@ const GpuSelect = {
         <span :class="sel.length ? 'text-emerald-300' : 'text-slate-500'">{{ text }}</span>
         <span class="text-slate-500 text-[10px]">▾</span>
       </button>
-      <div v-if="open" @click.stop
-           class="absolute right-0 z-40 mt-1 w-72 bg-slate-900 border border-slate-600 rounded-lg shadow-xl p-2">
+      <div v-if="open" ref="panel" @click.stop :style="panelStyle"
+           class="fixed z-40 overflow-y-auto bg-slate-900 border border-slate-600 rounded-lg shadow-xl p-2">
         <div class="flex items-center justify-between px-1 pb-1 mb-1 border-b border-slate-700">
           <span class="text-[11px] text-slate-400">Select GPUs (multi-select)</span>
           <button @click="open = false" class="text-[11px] text-slate-500 hover:text-slate-300">✕</button>
@@ -1560,7 +1681,7 @@ window.__tapApp = createApp({
     const INFER_KINDS = ['anchor_points', 'shared_template_points', 'result_points'];
     let _lastAnnoPage = 'segment';
     const kindSeg = ref('prompt_points');
-    const kindInf = ref('anchor_points');
+    const kindInf = ref('shared_template_points');
     const kind = computed({
       get() {
         if (tab.value === 'segment') return kindSeg.value;
@@ -1641,9 +1762,23 @@ window.__tapApp = createApp({
     const cvInf = ref(null);
     const cvPred = ref(null);
     // Last annotation kind used by the page ④ top canvas, restored after visiting prediction refine
-    const lastAnnoKind = ref('anchor_points');
+    const lastAnnoKind = ref('shared_template_points');
     // What the page ④ top toolbar shows as active while in prediction-refine mode
     const annoKindActive = computed(() => kind.value === 'result_points' ? lastAnnoKind.value : kind.value);
+    const isSingleTemplate = computed(() => kind.value === 'shared_template_points');
+
+    // Single-template mode has no meaningful ID choice: reuse the ID that owns existing
+    // template points, otherwise store under the first ID.
+    function _ensureTemplateId() {
+      if (!isSingleTemplate.value) return;
+      const bag = store.value[vkey()]?.['shared_template_points'] || {};
+      for (const f of Object.keys(bag)) {
+        for (const [id, pts] of Object.entries(bag[f] || {})) {
+          if (Array.isArray(pts) && pts.length) { curId.value = Number(id); return; }
+        }
+      }
+      if (ids.value.length && !ids.value.includes(curId.value)) curId.value = ids.value[0];
+    }
     // Top sidebar always reflects the top canvas (falls back to the last annotation kind)
     const annoBag = computed(() => bagForKind(annoKindActive.value));
     async function ensureAnnoKind() {
@@ -1925,9 +2060,7 @@ window.__tapApp = createApp({
     const gpuList = ref([]);
     const gpuLoading = ref(false);
     const gpuError = ref('');
-    // 全局 GPU（"运行全部"按钮 + 各阶段卡片未选择时的 fallback）；数组 = 支持多卡
-    const gpuInput = ref(['0']);
-    // 每阶段独立 GPU：空数组 = 用全局 gpuInput
+    // 每阶段独立 GPU：未选时回退 "0"（"运行全部"取各阶段选择的并集）
     const STAGE_KEYS = ['segment','prepare','train','infer','cycle'];
     const stageGpus = ref(Object.fromEntries(STAGE_KEYS.map(k => [k, []])));
 
@@ -1945,44 +2078,29 @@ window.__tapApp = createApp({
       }
     }
 
-    // 阶段 GPU → "0,1"：阶段自己的选择优先，空则全局，全局也空则兜底 "0"
+    // 阶段 GPU → "0,1"：阶段自己的选择优先；"运行全部"用各阶段选择的并集
     function _gpuStr(stage) {
       const sel = stageGpus.value[stage] || [];
       if (sel.length) return sel.join(',');
-      return (gpuInput.value || []).join(',') || '0';
+      if (stage === 'all') {
+        const merged = [...new Set(Object.values(stageGpus.value).flat())];
+        if (merged.length) return merged.join(',');
+      }
+      return '0';
     }
-    const runVideos = ref([]);          // videos selected for this run; empty = all
+    const resumeTrain = ref(false);     // train card: resume from an existing ckpt (auto = last, else best)
+    const finetuneEpochs = ref(20);     // train card: fine-tune epochs (weights-only + warmup off + LR x0.1)
     const clearVideo = ref({});         // clear scope per stage: '' = all videos, else one video
-    const runVideoSummary = computed(() => {
-      const total = allVideoNames.value.length;
-      const n = runVideos.value.length;
-      if (!total || !n || n === total) return `All (${total})`;
-      if (n === 1) return runVideos.value[0];
-      return `${n}/${total} selected`;
-    });
-    function toggleRunVideo(name) {
-      const s = new Set(runVideos.value);
-      s.has(name) ? s.delete(name) : s.add(name);
-      runVideos.value = [...s];
-      refreshStatus();
-    }
-    function selectAllRunVideos() {
-      runVideos.value = allVideoNames.value.slice();
-      refreshStatus();
-    }
-    // 只有「部分选择」才传 --only；全选/清空都表示处理全部视频
+    // 运行范围跟随「标注」页当前视频；未选视频时表示全部
     function onlyPayload() {
-      const total = allVideoNames.value.length;
-      const sel = runVideos.value;
-      if (!sel.length || sel.length >= total) return null;
-      return sel.slice();
+      return curVideo.value ? [curVideo.value] : null;
     }
     // 依据训练卡选中的 GPU 可用显存给出经验 batch_size 建议
     // 系数：eloftr_full 实测 batch=4 在 48GB 卡跑通（约 12GB/batch）；稀疏/加速版可更大
     const ELOFTR_GB_PER_BATCH = 12;
     const batchSuggestion = computed(() => {
       const sel = (stageGpus.value['train'] && stageGpus.value['train'].length)
-        ? stageGpus.value['train'] : gpuInput.value;
+        ? stageGpus.value['train'] : ['0'];
       const ids = (sel || []).map(String);
       const cards = gpuList.value.filter(g => ids.includes(String(g.index)));
       if (!cards.length) return null;
@@ -2010,7 +2128,8 @@ window.__tapApp = createApp({
     const results = ref({ artifacts: null, metrics: null, trajectories: null });
     const pv = ref({ video: '', id: '', ids: [], allIds: true, frames: [], predGroups: [],
                      idx: 0, imgUrl: '', error: '', pointsById: [] });
-    const rv = ref({ video: '', trail: 15, fps: 10, busy: false, ok: false, msg: '',
+    const rv = ref({ video: '', trail: 15, fps: 10, hideOccluded: false,
+                     busy: false, ok: false, msg: '',
                      prog: { pct: 0, label: '', elapsed: 0 } });
     // 分割预览
     const seg = ref({
@@ -2027,6 +2146,7 @@ window.__tapApp = createApp({
     const pvFrameNames = ref([]);
     // 循环一致性遮挡：cycle > 阈值 → 空心点
     const pvHollow = ref(true);
+    const pvHideOccluded = ref(false);
     const pvCycleThr = ref(8);
     const pvVideoOptions = computed(() =>
       (results.value.trajectories?.videos || []).filter(v => v.exists));
@@ -2034,10 +2154,20 @@ window.__tapApp = createApp({
     // ===== 设置 =====
     const newVideo = ref({ role: 'train', frames: '', name: '' });
     const newVideoError = ref('');
+    const newVideoBusy = ref(false);
+    const newVideoProg = ref({ pct: 0, label: '' });
     const newVidFile = ref({ role: 'train', path: '', name: '', fps: '', workers: '' });
     const vidFileBusy = ref(false);
     const vidFileMsg = ref('');
     const vidFileOk = ref(false);
+    // Import an existing ckpt (skip training and infer directly)
+    const newCkpt = ref({ path: '', pick: '', modelConfig: 'auto' });
+    const ckptBusy = ref(false);
+    const ckptScanning = ref(false);
+    const ckptMsg = ref('');
+    const ckptOk = ref(false);
+    const ckptCands = ref([]);
+    const ckptCurrent = ref('');
     const configSaved = ref(false);
 
     // ===== Browse candidates (replace hand-typed paths) =====
@@ -2071,6 +2201,12 @@ window.__tapApp = createApp({
         hint: 'Off by default: after correcting, stale masks_swapfix is deleted and prepare uses the corrected masks. When on, fix_id_swaps reruns after every correction' },
       { key: 'epochs', label: 'Train: epochs', path: 'training.epochs', type: 'number',
         hint: 'Total EloFTR training epochs (default 400)' },
+      { key: 'ckpt_save', label: 'Train: checkpoint save policy', path: 'training.ckpt_save', type: 'select', options: [
+          { value: 'best_last', label: 'best + last (recommended, ~0.37 GB/run)' },
+          { value: 'best', label: 'best only (smallest, ~0.18 GB/run)' },
+          { value: 'topk', label: 'top-10 + last (legacy, ~2 GB/run)' },
+        ],
+        hint: 'Keep only the best-val_loss weights; best_last also keeps last.ckpt for crash-safe resume. Affects future train runs only; existing ckpts are untouched' },
       { key: 'batch_size', label: 'Train: batch_size', path: 'training.batch_size', type: 'number',
         hint: 'Samples per GPU per step; lower it if memory is tight (e.g. 1-2 on a 24 GB card)' },
       { key: 'prep_workers', label: 'Prepare: worker processes (0 or unset = auto)', path: 'preparation.workers', type: 'number',
@@ -2104,6 +2240,17 @@ window.__tapApp = createApp({
         hint: 'Limits the search radius for adjacent-frame matching to reduce jumps and mismatches; auto uses adjacent-frame displacement p99.9×2' },
       { key: 'ckpt', label: 'Inference: ckpt', path: 'inference.ckpt', type: 'text',
         hint: 'Inference weights: best = auto-select snapshot-best, or a specific .ckpt path' },
+      { key: 'spatial_smooth', label: 'Smoothing: chain spatial (Laplacian)', path: 'postprocess.spatial_smooth', type: 'checkbox',
+        hint: 'Off by default: despike + adaptive Gaussian only (body σ=5, tail σ=2.5). When on, adds Laplacian smoothing along the point-order chain, which may over-straighten a bent body' },
+      { key: 'cycle_check', label: 'Inference: occlusion check (cycle consistency)', path: 'inference.cycle_check', type: 'checkbox',
+        default: true,
+        hint: 'On by default: after inference, run one reverse-matching pass to mark occluded points. Costs about one extra inference pass; when off, inference only writes predictions (you can still run the cycle stage manually)' },
+      { key: 'mask_filter', label: 'Inference: keep only points on the mask', path: 'inference.mask_filter', type: 'checkbox',
+        default: false,
+        hint: 'When on, points outside the current ID mask (dilated by 6 px, inference.maskB_dilate) are written as nan in pred.txt; when off, every keypoint is returned as-is' },
+      { key: 'match_mask', label: 'Inference: match only inside the mask (conf-matrix)', path: 'inference.match_mask', type: 'checkbox',
+        default: false,
+        hint: 'Restricts candidates in the coarse/fine confidence matrices: candidates outside the current ID mask (dilated by 6 px, inference.maskB_dilate) are excluded from argmax/softmax; input images are not modified. Can be combined with "keep only points on the mask"' },
     ];
 
     const trainVideoNames = computed(() => {
@@ -2195,7 +2342,7 @@ window.__tapApp = createApp({
             v = optValues.includes(s) ? s : optValues[0];
           }
         }
-        else if (v === null || v === undefined) v = '';
+        else if (v === null || v === undefined) v = f.type === 'checkbox' ? !!f.default : '';
         o[f.key] = v;
       });
       paramValues.value = o;
@@ -2232,6 +2379,30 @@ window.__tapApp = createApp({
       projects.value = r.projects;
     }
 
+    async function deleteProject(name) {
+      const ok = confirm(
+        `Delete project "${name}"?\n\nThis removes:\n`
+        + `· workspace/${name}/ (config, annotations, imported frames, job records)\n`
+        + `· repo outputs/${name}/, logs/tb_logs/${name}*/, generated_${name}.py\n\n`
+        + `Externally referenced source frames and external ckpts are kept. This cannot be undone.`);
+      if (!ok) return;
+      try {
+        const r = await API('/projects/' + encodeURIComponent(name), { method: 'DELETE' });
+        if (curProject.value === name) {
+          closeJobStream();
+          curProject.value = '';
+          curProjectCfg.value = null;
+          activeJob.value = null;
+          jobs.value = [];
+          jobLogLines.value = [];
+        }
+        await loadProjects();
+        notify(`Deleted project ${name} (freed ${r.freed_mb ?? 0} MB)`, 'success');
+      } catch (e) {
+        notify('Delete failed: ' + e.message, 'error');
+      }
+    }
+
     // ===== 主入口：点击左侧项目 =====
     async function openProject(name) {
       console.log('▶ openProject', name);
@@ -2256,7 +2427,6 @@ window.__tapApp = createApp({
       const idsArr = curProjectCfg.value.dataset?.ids || [];
       if (idsArr.length) curId.value = idsArr[0];
       loadParams(curProjectCfg.value);
-      runVideos.value = videos.value.map(v => v.name);
       curVideo.value = videos.value[0]?.name || '';
       await loadAll();
       refreshStatus();
@@ -2301,6 +2471,7 @@ window.__tapApp = createApp({
       }
       loadedAnn.value[key] = true;
       dirty.value[key] = false;
+      _ensureTemplateId();
     }
 
     // ===== 修正点（额外 prompt）=====
@@ -3151,6 +3322,7 @@ window.__tapApp = createApp({
       if (kind.value === k) return;
       if (!(await _maybeSaveBeforeLeave())) return;
       kind.value = k;
+      _ensureTemplateId();
       if (k === 'anchor_points' || k === 'shared_template_points') lastAnnoKind.value = k;
       // 结果修正的数据来自推理产物而不是标注文件，走独立加载路径
       if (k === 'result_points') {
@@ -3547,7 +3719,7 @@ window.__tapApp = createApp({
       try {
         _runSubmitting.value = true;
         if (!(await _autoSaveBeforeRun(stage, sharedTemplate))) return;
-        // 每阶段独立 GPU，未选则 fallback 全局 gpuInput
+        // 每阶段独立 GPU，未选则回退 "0"
         const gpus = _gpuStr(stage);
         const j = await API('/jobs', {
           method: 'POST',
@@ -3555,6 +3727,33 @@ window.__tapApp = createApp({
             project: curProject.value, stage,
             gpus, only: onlyPayload(),
             shared_template: sharedTemplate,
+            resume: stage === 'train' ? (resumeTrain.value ? 'auto' : 'off') : undefined,
+          }),
+        });
+        activeJob.value = j;
+        connectJob(j.id);
+        await refreshStatus();
+      } catch (e) {
+        notify('Submit failed: ' + e.message, 'error');
+      } finally {
+        _runSubmitting.value = false;
+      }
+    }
+
+    async function runFinetune() {
+      if (_runSubmitting.value) { notify('Submitting a job, please wait…', 'info'); return; }
+      const n = Math.max(1, Math.min(200, Number(finetuneEpochs.value) || 20));
+      finetuneEpochs.value = n;
+      if (!confirm(`Fine-tune from this project's best ckpt for ${n} epochs?\n\nWeights-only load, warmup disabled, LR x0.1; a new version directory will be created.`)) return;
+      try {
+        _runSubmitting.value = true;
+        if (!(await _autoSaveBeforeRun('train', null))) return;
+        const j = await API('/jobs', {
+          method: 'POST',
+          body: JSON.stringify({
+            project: curProject.value, stage: 'train',
+            gpus: _gpuStr('train'), only: onlyPayload(),
+            resume: 'off', finetune_epochs: n,
           }),
         });
         activeJob.value = j;
@@ -3642,6 +3841,7 @@ window.__tapApp = createApp({
             video: rv.value.video,
             trail: rv.value.trail,
             fps: rv.value.fps,
+            hide_occluded: rv.value.hideOccluded,
           }),
         });
         rv.value.ok = true;
@@ -3695,6 +3895,11 @@ window.__tapApp = createApp({
     // 等当前帧叠加图渲染完成后再排下一帧，避免慢渲染时请求堆积
     function onSegImgLoad() {
       if (seg.value.playing) scheduleSegNext();
+    }
+    // 加载失败也要结束本轮等待，否则播放会卡死且看不到原因
+    function onSegImgError() {
+      stopSegPlay();
+      seg.value.error = 'Failed to load this frame overlay. Retry or check the server logs.';
     }
     async function loadSegFrames() {
       if (!seg.value.video || !curProject.value) return;
@@ -3750,8 +3955,18 @@ window.__tapApp = createApp({
       else if (e.key === ' ' && !e.shiftKey) { e.preventDefault(); nextSeg(); }
       else if (e.key === ' ' && e.shiftKey) { e.preventDefault(); prevSeg(); }
     }
-    onMounted(() => document.addEventListener('keydown', _segKey));
-    onUnmounted(() => document.removeEventListener('keydown', _segKey));
+    // 页面切到后台时停止播放，避免无人在看时持续请求/渲染
+    function _segVisibility() {
+      if (document.hidden && seg.value.playing) stopSegPlay();
+    }
+    onMounted(() => {
+      document.addEventListener('keydown', _segKey);
+      document.addEventListener('visibilitychange', _segVisibility);
+    });
+    onUnmounted(() => {
+      document.removeEventListener('keydown', _segKey);
+      document.removeEventListener('visibilitychange', _segVisibility);
+    });
 
     // ===== 训练曲线 =====
     const CURVE_COLORS = ['#38bdf8', '#f472b6', '#fbbf24', '#34d399', '#a78bfa', '#f87171', '#22d3ee', '#fb923c'];
@@ -3946,7 +4161,7 @@ window.__tapApp = createApp({
             const [x, y] = line.trim().split(/\s+/).map(Number);
             if (!Number.isFinite(x) || !Number.isFinite(y)) return;
             const c = cyc.length > k ? cyc[k] : NaN;
-            points.push({ x, y, occl: pvHollow.value && Number.isFinite(c) && c > thr });
+            points.push({ x, y, occl: (pvHollow.value || pvHideOccluded.value) && Number.isFinite(c) && c > thr });
           });
           return { id: String(en.id), points };
         }));
@@ -3974,7 +4189,8 @@ window.__tapApp = createApp({
         (pv.value.pointsById || []).forEach(g => {
           const ci = (parseInt(g.id, 10) || 1) - 1;
           const color = colors[((ci % colors.length) + colors.length) % colors.length];
-          g.points.forEach(p => {
+          const vis = g.points.filter(p => !(p.occl && pvHideOccluded.value));
+          vis.forEach(p => {
             ctx.beginPath();
             ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
             ctx.lineWidth = p.occl ? 2 : 1.5;
@@ -3982,8 +4198,8 @@ window.__tapApp = createApp({
             if (!p.occl) { ctx.fillStyle = color; ctx.fill(); }
             ctx.stroke();
           });
-          if (g.points.length) {
-            const p0 = g.points[0];
+          if (vis.length) {
+            const p0 = vis[0];
             ctx.font = 'bold 12px monospace';
             ctx.lineWidth = 3;
             ctx.strokeStyle = 'rgba(0,0,0,0.85)';
@@ -3995,6 +4211,7 @@ window.__tapApp = createApp({
         return;
       }
       pvPoints.value.forEach((p, i) => {
+        if (p.occl && pvHideOccluded.value) return;
         ctx.beginPath();
         ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
         if (p.occl) {
@@ -4030,6 +4247,12 @@ window.__tapApp = createApp({
       newVideoError.value = '';
       const frames = newVideo.value.frames.trim();
       if (!frames) { newVideoError.value = 'Enter a frame directory'; return; }
+      newVideoBusy.value = true;
+      newVideoProg.value = { pct: 0, label: 'Preparing…' };
+      const key = `import:${curProject.value}:${Date.now()}`;
+      const stop = pollTask(key, p => {
+        newVideoProg.value = { pct: p.pct || 0, label: p.label || 'Importing…' };
+      });
       try {
         await API(`/projects/${curProject.value}/videos`, {
           method: 'POST',
@@ -4037,12 +4260,15 @@ window.__tapApp = createApp({
             source_frames: frames,
             role: newVideo.value.role,
             video_name: newVideo.value.name.trim() || null,
+            progress_key: key,
           }),
         });
+        newVideoProg.value = { pct: 100, label: 'Imported' };
         newVideo.value = { role: newVideo.value.role, frames: '', name: '' };
         await reloadProjectConfig();
         await refreshStatus();
       } catch (e) { newVideoError.value = e.message; }
+      finally { stop(); newVideoBusy.value = false; }
     }
 
     async function importVidFile() {
@@ -4068,6 +4294,53 @@ window.__tapApp = createApp({
         await refreshStatus();
       } catch (e) { vidFileMsg.value = e.message; }
       finally { vidFileBusy.value = false; }
+    }
+
+    async function scanCkpts() {
+      ckptMsg.value = ''; ckptOk.value = false;
+      ckptScanning.value = true;
+      try {
+        const r = await API(`/projects/${curProject.value}/ckpt/candidates`);
+        ckptCands.value = r.candidates || [];
+        ckptCurrent.value = r.ckpt_path
+          ? `${r.ckpt_path}${r.exists ? '' : ' (file not found)'}`
+          : 'best (auto-select training artifact)';
+        if (r.ckpt_path && r.exists && !newCkpt.value.path.trim()) {
+          newCkpt.value.path = r.ckpt_path;
+        }
+        if (!ckptCands.value.length) {
+          ckptMsg.value = 'No .ckpt files found; enter an absolute path and import';
+        }
+      } catch (e) { ckptMsg.value = e.message; }
+      finally { ckptScanning.value = false; }
+    }
+
+    function pickCkptCandidate() {
+      if (newCkpt.value.pick) newCkpt.value.path = newCkpt.value.pick;
+    }
+
+    async function importCkpt() {
+      ckptMsg.value = ''; ckptOk.value = false;
+      const p = newCkpt.value.path.trim();
+      if (!p) { ckptMsg.value = 'Please enter a ckpt path'; return; }
+      ckptBusy.value = true;
+      try {
+        const r = await API(`/projects/${curProject.value}/ckpt/import`, {
+          method: 'POST',
+          body: JSON.stringify({
+            ckpt_path: p,
+            model_config: newCkpt.value.modelConfig,
+          }),
+        });
+        ckptOk.value = true;
+        ckptMsg.value = `Imported ${r.ckpt} (${r.size_mb} MB`
+          + `${r.model_config ? ', matching mode ' + r.model_config : ''}); inference can run now, no training needed`;
+        newCkpt.value.path = r.ckpt;
+        ckptCurrent.value = r.ckpt;
+        await reloadProjectConfig();
+        await refreshStatus();
+      } catch (e) { ckptMsg.value = e.message; }
+      finally { ckptBusy.value = false; }
     }
 
     async function removeVideo(role, name) {
@@ -4325,7 +4598,7 @@ window.__tapApp = createApp({
       if (k === 'ArrowLeft') { goFrame(frameIdx.value - 1); e.preventDefault(); }
       else if (k === 'ArrowRight') { goFrame(frameIdx.value + 1); e.preventDefault(); }
       else if (k === 'Delete' || k === 'Backspace') { if (selPt.value) { deleteSelectedPoint(); e.preventDefault(); } }
-      else if (/^[1-9]$/.test(k)) { const n = parseInt(k); if (ids.value.includes(n)) curId.value = n; selPt.value = null; redraw(); }
+      else if (/^[1-9]$/.test(k) && !isSingleTemplate.value) { const n = parseInt(k); if (ids.value.includes(n)) curId.value = n; selPt.value = null; redraw(); }
       else if ((e.ctrlKey||e.metaKey) && k.toLowerCase() === 's') { savePoints(); e.preventDefault(); }
       else if ((e.ctrlKey||e.metaKey) && k.toLowerCase() === 'z') { if (e.shiftKey) redoPoints(); else undoPoints(); e.preventDefault(); }
       else if ((e.ctrlKey||e.metaKey) && k.toLowerCase() === 'y') { redoPoints(); e.preventDefault(); }
@@ -4351,20 +4624,22 @@ window.__tapApp = createApp({
       curVideo, role, kind, annFrame, fixLabel, corrFrames, corrCountThisFrame,
       loadCorrections, delCorrection, runCorrect, fixFromSeg,
       tabs, tab, showLog, trainStages, annoPageFor,
-      status, gpuInput, stageGpus, gpuList, gpuLoading, gpuError, loadGpus, batchSuggestion,
+      status, stageGpus, gpuList, gpuLoading, gpuError, loadGpus, batchSuggestion,
       segStage, inferStage, runStage, cancelJob,
-      runVideos, runVideoSummary, trainVideoNames, toggleRunVideo, selectAllRunVideos,
+      resumeTrain, finetuneEpochs, runFinetune, trainVideoNames,
       activeJob, jobs, jobLog, logBox,
       stageLabel, barWidth, barClass, pctText, progressLabel, elapsed,
-      results, newVideo, newVideoError, configSaved, configError,
+      results, newVideo, newVideoError, newVideoBusy, newVideoProg, configSaved, configError,
       newVidFile, vidFileBusy, vidFileMsg, vidFileOk, importVidFile,
+      newCkpt, ckptBusy, ckptScanning, ckptMsg, ckptOk, ckptCands, ckptCurrent,
+      scanCkpts, pickCkptCandidate, importCkpt,
       browseOpen, browseKind, browseCands, browseFiltered, browseLoading, browseError,
       browseSearch, browseRoot, browseRoots, browseSkipped,
       openBrowse, doBrowse, pickBrowse, cancelBrowse,
-      pv, pvPoints, pvCv, pvNatural, pvDisplay, pvVideoOptions, pvHollow, pvCycleThr,
+      pv, pvPoints, pvCv, pvNatural, pvDisplay, pvVideoOptions, pvHollow, pvHideOccluded, pvCycleThr,
       rv, renderVideo,
       seg, openSegPreview, closeSeg, onSegVideoChange, updateSegImg, prevSeg, nextSeg,
-      toggleSegPlay, onSegImgLoad, segSeek,
+      toggleSegPlay, onSegImgLoad, onSegImgError, segSeek,
       paramValues, paramFields, videoGroups, allVideoNames,
       short, shortPath, pretty, detailText,
       switchTab, refreshStatus, loadJobs, runAll, clearStage, connectJob,
@@ -4372,7 +4647,7 @@ window.__tapApp = createApp({
       loadResults, loadPredVideos, loadPredFrames, onPvImgLoad, drawPv, downloadZip,
       addVideo, removeVideo, saveConfig, addNewId, renameId, removeId,
       frameList, frameIdx, frameLoading, frameError, imgUrl, refineImgUrl,
-      imgNaturalW, imgNaturalH, cv, cvSeg, cvFix, cvInf, cvPred, lastAnnoKind, annoKindActive, annoBag, canvasW, canvasH, displayW, displayH,
+      imgNaturalW, imgNaturalH, cv, cvSeg, cvFix, cvInf, cvPred, lastAnnoKind, annoKindActive, isSingleTemplate, annoBag, canvasW, canvasH, displayW, displayH,
       bagForKind, ensureKind, onSegCanvasClick, onFixCanvasClick, onFixCanvasDown, corrCountFix,
       ensurePredKind, onInfCanvasClick, onInfCanvasDown, onPredCanvasClick, onPredCanvasDown,
       pickPredId, pickPredPoint, goPredFrame,
@@ -4380,7 +4655,7 @@ window.__tapApp = createApp({
       allPoints, curId, savedThisFrame, selectMode,
       ids, videos,
       curRole, curVideoName, curRoleLabel, videoSelected,
-      idColor, openProject, onVideoChange, onCanvasClick, onCanvasRightClick,
+      idColor, openProject, deleteProject, onVideoChange, onCanvasClick, onCanvasRightClick,
       onCanvasDown, onCanvasMove, onCanvasUp,
       predLoaded, predEdited, predStatus, restorePredFrame,
       removeLastOf, removePointAt, clearId, switchKind, savePoints, applyPromptToAnchor,

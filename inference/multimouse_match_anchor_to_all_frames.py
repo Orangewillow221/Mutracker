@@ -42,6 +42,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tap.util import gui_notice
 from src.config.default import get_cfg_defaults
 from src.datasets.background import draw_object_outline_gray
 from src.lightning.lightning_loftr_rmse import PL_LoFTR
@@ -402,6 +403,16 @@ def parse_args() -> argparse.Namespace:
         ),
     )
 
+    p.add_argument(
+        "--match_mask",
+        action="store_true",
+        help=(
+            "Restrict matching at the confidence-matrix level to the current ID's mask "
+            "(dilated by --maskB_dilate, 832 space): coarse candidates outside the mask are excluded "
+            "before argmax, and fine candidates outside the mask are set to -inf before softmax. "
+            "Input images are NOT modified. Implemented for the sparse-query matcher."
+        ),
+    )
     p.add_argument("--masked_only", action="store_true")
     p.add_argument(
         "--shared_template",
@@ -626,48 +637,66 @@ def output_frame_tag(frame_num: int, scale: int, offset: int = 0) -> int:
     return int(frame_num) // int(scale) - int(offset)
 
 
+def mask_ids_in_frame(masks_dir: Path, mask_idx: int) -> List[int]:
+    """锚点帧里实际存在的 mask ID（按文件名枚举，不依赖 dataset.ids）。"""
+    out: List[int] = []
+    for p in Path(masks_dir).glob(f"frame_{mask_idx:06d}_id_*.png"):
+        m = re.fullmatch(r"frame_\d+_id_(\d+)\.png", p.name)
+        if m:
+            out.append(int(m.group(1)))
+    return sorted(out)
+
+
 def align_ids_to_mask_ids(
     kpts_by_id: Dict[int, np.ndarray],
-    ids: List[int],
     masks_dir: Path,
     mask_idx: int,
 ) -> tuple[Dict[int, np.ndarray], Dict[int, int]]:
     """把 anchor 点的 ID 对齐到 anchor 帧 mask 的 ID。
 
-    分割 mask 与推理 anchor 点是两次独立标注，ID 编号可能对不上（例如 2 和 4 画反了）。
-    以 mask 为准：某 ID 的点落在哪个 mask 里最多，就认为它属于该 mask 的 ID，
-    再做一对一（贪心）匹配。判定不可靠时原样返回，不做任何改动。
+    分割 mask 与推理 anchor 点是两次独立标注，ID 编号可能对不上（例如 2 和 4 画反了，
+    或只有一只动物时标注 ID 与 mask ID 不同）。以 mask 为准：某个 ID 的点落在哪个
+    mask 里最多，就认为它属于该 mask 的 ID，再做一对一（贪心）匹配。判定不可靠时原样返回。
+
+    注意：候选 mask 必须按锚点帧实际存在的文件枚举，不能只看调用方传进来的 ID，
+    否则「标注 ID 不在 mask 集合里」（单 ID 项目最容易遇到）会直接放弃对齐并在后续
+    读 mask 时失败。
+
+    返回 (remap 后的 kpts, remap)。remap 的键是标注 ID、值是锚点帧 mask ID；空表示未调整。
+    调用方必须用 remap 把后续处理的 ID 列表（anchor 图 / mask / 输出目录）一起换掉。
     """
-    masks: Dict[int, np.ndarray] = {}
-    for oid in ids:
-        p = masks_dir / f"frame_{mask_idx:06d}_id_{oid}.png"
-        if not p.is_file():
-            print(f"[id-align] missing anchor frame mask: {p.name}; skipping auto-align")
-            return kpts_by_id, {}
-        masks[oid] = read_mask_bin(p) > 0
+    src_ids = [u for u in kpts_by_id if len(kpts_by_id[u])]   # 有坐标的标注 ID
+    tgt_ids = mask_ids_in_frame(masks_dir, mask_idx)           # 锚点帧真实存在的 mask
+    if not src_ids or not tgt_ids:
+        print("[id-align] no annotated points or no masks in the anchor frame; skipping auto-align")
+        return kpts_by_id, {}
+
+    masks: Dict[int, np.ndarray] = {
+        oid: read_mask_bin(masks_dir / f"frame_{mask_idx:06d}_id_{oid}.png") > 0
+        for oid in tgt_ids
+    }
 
     hits: Dict[int, Dict[int, int]] = {}
-    for uid in ids:
-        pts = kpts_by_id.get(uid)
-        row = {oid: 0 for oid in ids}
-        if pts is not None:
-            for oid, m in masks.items():
-                h, w = m.shape[:2]
-                n = 0
-                for x, y in pts:
-                    xi, yi = int(round(float(x))), int(round(float(y)))
-                    if 0 <= yi < h and 0 <= xi < w and m[yi, xi]:
-                        n += 1
-                row[oid] = n
+    for uid in src_ids:
+        pts = kpts_by_id[uid]
+        row = {oid: 0 for oid in tgt_ids}
+        for oid, m in masks.items():
+            h, w = m.shape[:2]
+            n = 0
+            for x, y in pts:
+                xi, yi = int(round(float(x))), int(round(float(y)))
+                if 0 <= yi < h and 0 <= xi < w and m[yi, xi]:
+                    n += 1
+            row[oid] = n
         hits[uid] = row
 
     print("[id-align] anchor point hits per mask (rows = anchor ID, columns = mask ID):")
-    print("           " + "  ".join(f"m{o}" for o in ids))
-    for uid in ids:
-        print(f"    id{uid}:   " + "   ".join(f"{hits[uid][o]:2d}" for o in ids))
+    print("           " + "  ".join(f"m{o}" for o in tgt_ids))
+    for uid in src_ids:
+        print(f"    id{uid}:   " + "   ".join(f"{hits[uid][o]:2d}" for o in tgt_ids))
 
     pairs = sorted(
-        ((hits[u][o], u, o) for u in ids for o in ids),
+        ((hits[u][o], u, o) for u in src_ids for o in tgt_ids),
         key=lambda t: (-t[0], t[1], t[2]),
     )
     mapping: Dict[int, int] = {}
@@ -683,7 +712,7 @@ def align_ids_to_mask_ids(
     # 一一映射才算可靠，否则保持原样
     remap: Dict[int, int] = {}
     taken: set = set()
-    for u in ids:
+    for u in src_ids:
         t = mapping.get(u, u)
         if t in taken:
             print(f"[id-align] cannot find a unique mask for id{u}; abandoning auto-align")
@@ -717,7 +746,8 @@ def align_shared_template_id(
     uid = next(iter(kpts_by_id))
     pts = kpts_by_id[uid]
     best, best_n, n_pts = None, 0, len(pts)
-    for oid in ids:
+    # 候选按锚点帧实际 mask 枚举：单只动物时标注 ID 可能不在 --ids 里
+    for oid in sorted(set(ids) | set(mask_ids_in_frame(masks_dir, mask_idx))):
         p = masks_dir / f"frame_{mask_idx:06d}_id_{oid}.png"
         if not p.is_file():
             continue
@@ -769,9 +799,28 @@ def main() -> None:
         )
         if args.shared_template:
             # 单模板只有一份点，按「点落在哪个 mask 最多」定模板 ID
+            _template_src_id = next(iter(kpts_by_id)) if len(kpts_by_id) == 1 else None
             kpts_by_id = align_shared_template_id(kpts_by_id, ids, masks_dir, _anchor_mask_idx)
+            _tpl_id = next(iter(kpts_by_id))
+            if _template_src_id is not None and _tpl_id != _template_src_id:
+                mapping = f"{_template_src_id} -> {_tpl_id}"
+                gui_notice("id_auto_align", f"{out_root.name}:single:{mapping}",
+                           video=out_root.name, mode="single", mapping=mapping)
+            if _tpl_id not in ids:
+                # 模板点落在的 mask ID 不在 --ids 里（单 ID 时标注 ID 与 mask ID 不一致）。
+                # 不补进来的话，逐帧循环会跳过它，n_done 一直是 0、输出为空。
+                ids = sorted(set(ids) | {_tpl_id})
         else:
-            kpts_by_id, _id_map = align_ids_to_mask_ids(kpts_by_id, ids, masks_dir, _anchor_mask_idx)
+            kpts_by_id, _id_map = align_ids_to_mask_ids(kpts_by_id, masks_dir, _anchor_mask_idx)
+            if _id_map:
+                # 标注 ID 可能被对齐到别的 mask ID：后续 anchor/mask/输出目录必须用对齐后的 ID，
+                # 否则会读到别的实例的 mask（单 ID 项目里表现为直接失败或跟错动物）
+                ids = [_id_map.get(i, i) for i in ids]
+                changed = {u: t for u, t in _id_map.items() if u != t}
+                if changed:
+                    mapping = ", ".join(f"{u} -> {t}" for u, t in sorted(changed.items()))
+                    gui_notice("id_auto_align", f"{out_root.name}:multi:{mapping}",
+                               video=out_root.name, mode="multi", mapping=mapping)
 
     # Config + model
     config = get_cfg_defaults()
@@ -786,9 +835,15 @@ def main() -> None:
     model = PL_LoFTR.load_from_checkpoint(args.ckpt_path, config=config, strict=False)
     model.eval().to(device)
 
-    # 空间约束：无参数模块，推理时替换 coarse/fine matching，权重与训练路径不受影响
+    # 匹配矩阵约束：距离窗和/或 mask；无参数模块，推理时替换 coarse/fine matching，
+    # 权重与训练路径不受影响。mask 约束在 conf 矩阵的候选维度上处理，不改输入图像。
     use_constraint = args.search_radius_px is not None and float(args.search_radius_px) > 0
-    if use_constraint:
+    use_mask_constraint = bool(args.match_mask)
+    if use_mask_constraint and not getattr(model.matcher, 'sparse_query', False):
+        raise SystemExit(
+            "[match_mask] this constraint is implemented for the sparse-query matcher only; "
+            "use a sparse config (e.g. configs/loftr/eloftr_full_sparse.py) or disable --match_mask")
+    if use_constraint or use_mask_constraint:
         from src.loftr.utils.fine_matching_constrained import FineMatchingWithConstraint
         if getattr(model.matcher, 'sparse_query', False):
             # 加速版：使用与稀疏 coarse 配套的 constrained 实现
@@ -806,6 +861,7 @@ def main() -> None:
             model.matcher.config
         ).eval()
         print(f"[constraint] coarse+fine matching swapped: search_radius_px={args.search_radius_px} "
+              f"match_mask={use_mask_constraint} "
               f"(sparse_query={getattr(model.matcher, 'sparse_query', False)})")
 
     # Determine frame range
@@ -863,6 +919,8 @@ def main() -> None:
             if bg_anchor is None:
                 print(f"[blackout] clean background unavailable ({args.background_path}); "
                       "fallback to bg_mean for anchor")
+                gui_notice("background_fallback", f"{out_root.name}:background_fallback",
+                           video=out_root.name)
 
     # ---- Centroid-dot bookkeeping (per frame mask set at orig resolution) ----
     cdot_enabled = bool(args.draw_centroid_dot)
@@ -896,6 +954,12 @@ def main() -> None:
     anchor_vis_unmasked: Dict[int, np.ndarray] = {}
     for obj_id in anchor_ids:
         mp = masks_dir / f"frame_{anchor_mask_idx:06d}_id_{obj_id}.png"
+        if not mp.is_file():
+            raise SystemExit(
+                f"[infer] anchor frame {anchor_mask_idx} has no mask for id={obj_id}; "
+                f"available mask IDs: {mask_ids_in_frame(masks_dir, anchor_mask_idx)}. "
+                f"Check that the anchor annotation ID matches a segmented mask ID "
+                f"(auto-align re-checks this, but it needs a mask to align to).")
         maskA = read_mask_bin(mp)
         if maskA.shape[:2] != imgA_orig.shape[:2]:
             raise RuntimeError(f"Anchor mask size mismatch for id={obj_id}")
@@ -1166,6 +1230,11 @@ def main() -> None:
                 batch["constraint_keypoints0"] = [
                     torch.from_numpy(prev_kpts_832[obj_id]).float().to(device)
                 ]
+            if use_mask_constraint:
+                # 当前实例 mask（832 空间，按 maskB_dilate 膨胀）交给匹配器，
+                # 在 coarse/fine conf 矩阵的候选维度上限制匹配范围。
+                _mk = dilate_mask(maskB_r, int(args.maskB_dilate))
+                batch["match_mask1"] = torch.from_numpy(_mk.astype(np.uint8)).to(device)
 
             with torch.no_grad():
                 with torch.autocast(enabled=bool(config.LOFTR.MP), device_type="cuda"):

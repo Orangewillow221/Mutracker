@@ -435,6 +435,12 @@ def stage_status(project: str, videos: Optional[str] = None):
 
     # ── 3. train ──
     ckpts = sorted(log_dir.glob("version_*/checkpoints/epoch=*.ckpt")) if log_dir.is_dir() else []
+    # 已导入的外部推理 ckpt（inference.ckpt 填具体路径）：可跳过训练直接推理
+    ic = ref.raw.get("inference", {}) or {}
+    ic_ckpt = str(ic.get("ckpt") or "best").strip()
+    external_ckpt = ref.resolve(ic_ckpt) if ic_ckpt and ic_ckpt != "best" else None
+    if external_ckpt is not None and not external_ckpt.is_file():
+        external_ckpt = None
     blockers = []
     if not (n_pairs > 0 and gen_cfg.is_file()):
         blockers.append("prepare stage is not complete yet")
@@ -446,12 +452,14 @@ def stage_status(project: str, videos: Optional[str] = None):
         "done": bool(ckpts),
         "blockers": blockers,
         "detail": {"n_ckpts": len(ckpts), "latest": str(ckpts[-1]) if ckpts else None,
-                   "log_dir": str(log_dir)},
-        "hint": "Training takes a while; if epoch checkpoints already exist, retraining can be skipped",
+                   "log_dir": str(log_dir),
+                   "imported_ckpt": str(external_ckpt) if external_ckpt else None},
+        "hint": "Training takes a while; if epoch checkpoints already exist, retraining can be skipped"
+                + (f" | Imported ckpt is set ({external_ckpt.name}); infer can run directly without training"
+                   if external_ckpt else ""),
     })
 
     # ── 4. infer ──
-    ic = ref.raw.get("inference", {}) or {}
     legacy_shared = _as_bool(ic.get("shared_template"))
     mode = str(ic.get("shared_template_mode") or "").strip().lower()
 
@@ -464,7 +472,9 @@ def stage_status(project: str, videos: Optional[str] = None):
         p = v.get("shared_template_points")
         return "shared_template_points" if (p and ref.resolve(str(p)).is_file()) else "anchor_points"
 
-    blockers = [] if ckpts else ["train stage is not complete yet (no checkpoint)"]
+    # 有训练产物，或已导入可用的外部 ckpt，都算推理权重就绪（后者可跳过训练）
+    ckpt_available = bool(ckpts) or external_ckpt is not None
+    blockers = [] if ckpt_available else ["train stage is not complete yet (no checkpoint)"]
     inf_counts = {}
     for v in videos:
         vname = v.get("name", "?")
@@ -482,6 +492,16 @@ def stage_status(project: str, videos: Optional[str] = None):
         if _count(out_root / "segmentation" / vname / "masks", "frame_*_id_*.png") == 0:
             blockers.append(f"{vname}: missing segmentation masks")
     single_note = any(_pts_key(v) == "shared_template_points" for v in eval_videos)
+
+    def _ann_ok(key: str) -> bool:
+        return bool(eval_videos) and all(
+            bool(v.get(key)) and ref.resolve(str(v.get(key))).is_file()
+            for v in eval_videos)
+
+    # 推理阶段有两个独立按钮：多模板用逐 ID anchor，单模板用单只动物模板。
+    # 分开报告各自的标注就绪情况，避免按钮颜色/提示按自动模式误判。
+    mode_ready = {"multi": _ann_ok("anchor_points"),
+                  "single": _ann_ok("shared_template_points")}
     stages.append({
         "key": "infer", "label": "Infer (keypoint propagation)",
         "ready": not blockers,
@@ -490,10 +510,13 @@ def stage_status(project: str, videos: Optional[str] = None):
         "blockers": blockers,
         "detail": {"pred_files": inf_counts, "match_dir": str(match_dir),
                    "shared_template": single_note,
-                   "shared_template_mode": mode or ("on" if legacy_shared else "off")},
-        "hint": ("Single-template mode: use one animal's anchors and match them against every instance in each frame"
-                 if single_note else
-                 "Propagate chained from the anchor frame across the whole video; videos that already have predictions are skipped automatically"),
+                   "mode_ready": mode_ready,
+                   "shared_template_mode": mode or ("on" if legacy_shared else "off"),
+                   "ckpt": str(external_ckpt) if external_ckpt else (str(ckpts[-1]) if ckpts else None),
+                   "ckpt_source": "imported" if external_ckpt else ("trained" if ckpts else None)},
+        "hint": (f"Uses the imported ckpt {external_ckpt.name}; training can be skipped. " if external_ckpt else "")
+                + "Pick the button matching your annotation: multi-template uses per-animal anchors "
+                  "(Label all animals), single-template uses one animal's template (Label one animal)",
     })
 
     # ── 5. cycle（可选后处理）──
@@ -509,15 +532,19 @@ def stage_status(project: str, videos: Optional[str] = None):
             n_cyc = sum(1 for _ in vdir.rglob("*_cycle.txt"))
             n_pred = sum(1 for _ in vdir.rglob("*_pred.txt"))
         cyc_counts[vname] = {"cycle_files": n_cyc, "pred_files": n_pred}
+    cyc_on = _as_bool(ic.get("cycle_check", True))
     stages.append({
         "key": "cycle", "label": "Occlusion check (cycle consistency)",
+        "enabled": cyc_on,
         "ready": infer_done,
         "done": infer_done and all(cyc_counts.get(v.get("name", "?"), {}).get("cycle_files", -1)
                                    >= cyc_counts.get(v.get("name", "?"), {}).get("pred_files", 0) > 0
                                    for v in eval_videos),
         "blockers": [] if infer_done else ["infer stage is not complete yet"],
         "detail": cyc_counts,
-        "hint": "Occlusion check runs automatically after inference (infer job includes it); points with a large back-projection distance are marked occluded and drawn hollow in visualizations",
+        "hint": ("Disabled in Settings (inference.cycle_check=false); inference will skip the occlusion check"
+                 if not cyc_on else
+                 "Occlusion check runs automatically at the end of the infer job (after smoothing); points with a large back-projection distance are marked occluded and drawn hollow in visualizations"),
     })
 
     # ── 6. smooth（推理后自动执行，另写 <video>_smooth）──
@@ -536,7 +563,8 @@ def stage_status(project: str, videos: Optional[str] = None):
         "blockers": [] if infer_done else ["infer stage is not complete yet"],
         "detail": sm_counts,
         "hint": "Runs automatically after inference (infer job includes it); writes match/<video>_smooth "
-                "with spatial chain smoothing + Hampel/adaptive Gaussian, leaving raw predictions untouched",
+                "with despike/adaptive Gaussian time smoothing (chain spatial smoothing is off by default "
+                "and can be enabled via postprocess.spatial_smooth), leaving raw predictions untouched",
     })
 
     # ── 运行中的任务 ──

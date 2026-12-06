@@ -59,6 +59,9 @@ def parse_args():
         help='Save exactly one numbered checkpoint per epoch (plus last.ckpt); disables val_loss top-k files. '
         'Uses interval 1; do not combine with --ckpt_every_n_epochs.')
     parser.add_argument(
+        '--no_save_last', action='store_true',
+        help='do not write last.ckpt (saves one checkpoint per run; keep off if you want crash-safe resume)')
+    parser.add_argument(
         '--profiler_name', type=str, default=None,
         help='options: [inference, pytorch], or leave it unset')
     parser.add_argument(
@@ -75,6 +78,12 @@ def parse_args():
     parser.add_argument(
         '--seed', type=int, default=None,
         help='override TRAINER.SEED (random seed) for reproducibility')
+    parser.add_argument(
+        '--no_warmup', action='store_true',
+        help='disable LR warmup (used by the 20-epoch fine-tune preset)')
+    parser.add_argument(
+        '--lr_scale', type=float, default=None,
+        help='multiply the computed TRUE_LR (e.g. 0.1 for fine-tuning)')
 
     parser = pl.Trainer.add_argparse_args(parser)
     return parser.parse_args()
@@ -115,6 +124,16 @@ def main():
     config.TRAINER.SCALING = _scaling
     config.TRAINER.TRUE_LR = config.TRAINER.CANONICAL_LR * _scaling
     config.TRAINER.WARMUP_STEP = math.floor(config.TRAINER.WARMUP_STEP / _scaling)
+    # 微调：比例缩放学习率、可选关闭 warmup（weights-only 加载时 global_step=0，
+    # 否则会从 0.1×LR 重新升温，20 轮根本升不满）
+    if args.lr_scale is not None:
+        if args.lr_scale <= 0:
+            raise ValueError(f'--lr_scale must be > 0, got {args.lr_scale}')
+        config.TRAINER.TRUE_LR = config.TRAINER.TRUE_LR * float(args.lr_scale)
+        loguru_logger.info(f'LR scaled by {args.lr_scale}: TRUE_LR={config.TRAINER.TRUE_LR:.3e}')
+    if args.no_warmup:
+        config.TRAINER.WARMUP_STEP = 0
+        loguru_logger.info('LR warmup disabled (--no_warmup)')
 
     if args.thr is not None:
         config.LOFTR.MATCH_COARSE.THR = args.thr
@@ -152,7 +171,7 @@ def main():
     # Callbacks
     # TODO: update ModelCheckpoint to monitor multiple metrics
     ckpt_callback = ModelCheckpoint(monitor='val_loss', verbose=True, save_top_k=args.ckpt_save_top_k, mode='min',
-                                    save_last=True,
+                                    save_last=not args.no_save_last,
                                     dirpath=str(ckpt_dir),
                                     filename='{epoch}-{val_loss:.3f}')
     # ckpt_callback = ModelCheckpoint(monitor='auc@10', verbose=True, save_top_k=5, mode='max',

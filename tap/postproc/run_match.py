@@ -1,8 +1,8 @@
 """把 topology_smooth_export/run.py 的流程套到我们的预测目录上。
 
-顺序与 run.py 完全一致：
-  1. 空间图平滑（默认按标注顺序连成链，只移动度为 2 的中间点）
-  2. 自适应时间平滑（Hampel 去跳点 + responsive/stable 两版高斯按速度加权）
+顺序与 run.py 一致：
+  1. 空间图平滑（按标注顺序连成链，只移动度为 2 的中间点）——默认关闭
+  2. 自适应时间平滑（despike 去尖峰 + 慢/快两档高斯按绝对速度混合）
 
 算法全部 import 自同目录的 ``smooth.py`` / ``spatial_smooth.py``（原封不动），
 这里只替换 I/O：读 ``id_XX/frameB_*_pred.txt``，写 ``<video>_smooth``。
@@ -15,7 +15,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .smooth import GAUSS_SIGMA, PRED_RE, _read_xy, _write_xy, smooth_predictions
+from .smooth import (BODY_SLOW, DESPIKE_HALF, DESPIKE_MAX_DEV, PRED_RE, TAIL_FROM,
+                     TAIL_SLOW, V0, V1, _read_xy, _write_xy, smooth_predictions)
 from .spatial_smooth import smooth_pose_graph
 
 
@@ -27,13 +28,16 @@ def _chain_edges(k: int) -> list[tuple[int, int]]:
 def smooth_match_dir(
     match_dir: Path,
     out_dir: Path,
-    gauss_sigma: float = GAUSS_SIGMA,
     edges: list[tuple[int, int]] | None = None,
     weights: dict[int, float] | None = None,
+    *,
+    enable_spatial: bool = False,
 ) -> dict:
-    """读 ``id_XX/frameB_*_pred.txt``，空间 + 时间平滑后写入 out_dir。
+    """读 ``id_XX/frameB_*_pred.txt``，平滑后写入 out_dir。
 
-    edges 为 None 时按每只动物的点数连成链（与 run.py 的缺省一致）。
+    默认只做自适应时间平滑；链式空间（Laplacian）平滑对身体弯曲过强，
+    需要时显式传 ``enable_spatial=True``。edges 为 None 时按每只动物的
+    点数连成链（与 run.py 的缺省一致）。
     返回统计 meta（同时写 out_dir/smooth_meta.json）。
     """
     match_dir = Path(match_dir)
@@ -71,14 +75,15 @@ def smooth_match_dir(
             arr[fi - origin, :n] = pts[:n]
             present.append((fi, n))
 
-        # 1. 空间平滑（run.py: spatial_smooth.smooth_pose_graph）
-        spatial = smooth_pose_graph(arr, edges if edges is not None else _chain_edges(k), weights)
-        # 2. 时间平滑（run.py: preds = {frame: {"1": [...]}} → smooth_predictions(adaptive=True)）
+        # 1. 空间平滑（run.py: spatial_smooth.smooth_pose_graph）；默认关闭
+        spatial = (smooth_pose_graph(arr, edges if edges is not None else _chain_edges(k), weights)
+                   if enable_spatial else arr)
+        # 2. 时间平滑（despike + 自适应高斯，合作者脚本原样）
         preds = {
             f: {"1": [tuple(p) if np.isfinite(p).all() else None for p in row]}
             for f, row in enumerate(spatial)
         }
-        smoothed, n_fix = smooth_predictions(preds, ["1"], span, gauss_sigma, adaptive=True)
+        smoothed, n_fix = smooth_predictions(preds, ["1"], span)
         result = np.full(arr.shape, np.nan)
         for f, row in smoothed.items():
             for i, point in enumerate(row["1"]):
@@ -98,14 +103,23 @@ def smooth_match_dir(
         }
 
     meta = {
-        "method": "graph_spatial+adaptive_time",
+        "method": ("graph_spatial+despike_adaptive" if enable_spatial
+                   else "despike_adaptive"),
         "spatial": {
+            "enabled": bool(enable_spatial),
             "strength": 0.3,
             "passes": 2,
-            "edges": "chain" if edges is None else [list(e) for e in edges],
-            "weights": {str(k): v for k, v in (weights or {}).items()},
+            "edges": ("chain" if edges is None else [list(e) for e in edges])
+                     if enable_spatial else [],
+            "weights": {str(k): v for k, v in (weights or {}).items()} if enable_spatial else {},
         },
-        "gauss_sigma_frames": float(gauss_sigma),
+        "despike_half_frames": DESPIKE_HALF,
+        "despike_max_dev_px": DESPIKE_MAX_DEV,
+        "body_slow_sigma": BODY_SLOW,
+        "tail_slow_sigma": TAIL_SLOW,
+        "tail_from_keypoint": TAIL_FROM,
+        "speed_v0": V0,
+        "speed_v1": V1,
         "source": str(match_dir),
         "spikes_replaced": int(total_fix),
         "ids": per_id,

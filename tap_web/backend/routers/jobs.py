@@ -72,6 +72,9 @@ async def submit_job(body: dict):
       gpus:     str  "0" 或 "0,1"（默认 "0"）
       only:     str  可选，只处理某视频名（train 阶段无效）
       shared_template: bool 可选，infer 用单模板（true）/多模板（false）；缺省按标注自动判断
+      resume:   str  可选，train 续训权重来源 auto|best|last|off；缺省用项目配置
+      finetune_epochs: int 可选，train 从本项目 best ckpt 微调 N 轮；
+                       与 resume 互斥，微调时忽略 resume
     """
     project = body.get("project")
     stage = body.get("stage")
@@ -83,6 +86,23 @@ async def submit_job(body: dict):
     shared_template = None
     if "shared_template" in body and body["shared_template"] is not None:
         shared_template = "on" if bool(body["shared_template"]) else "off"
+
+    resume = body.get("resume")
+    if resume is not None:
+        resume = str(resume).strip().lower()
+        if resume not in ("auto", "best", "last", "off"):
+            raise HTTPException(400, "resume must be one of auto/best/last/off")
+
+    finetune_epochs = body.get("finetune_epochs")
+    if finetune_epochs is not None:
+        try:
+            finetune_epochs = int(finetune_epochs)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "finetune_epochs must be an integer")
+        if finetune_epochs <= 0 or finetune_epochs > 1000:
+            raise HTTPException(400, "finetune_epochs must be in 1..1000")
+        if stage != "train":
+            raise HTTPException(400, "finetune_epochs is only supported for stage=train")
 
     if not project:
         raise HTTPException(400, "project cannot be empty")
@@ -98,7 +118,8 @@ async def submit_job(body: dict):
     _validate_before_submit(project, stage, only)
 
     job = await jm.submit(project_name=project, stage=stage, gpus=gpus, only=only,
-                          shared_template=shared_template)
+                          shared_template=shared_template, resume=resume,
+                          finetune_epochs=finetune_epochs)
     return job.to_dict()
 
 

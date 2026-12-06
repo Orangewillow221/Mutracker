@@ -53,6 +53,7 @@ from multimouse_match_anchor_to_all_frames import (  # noqa: E402
     resize_points,
     union_masks_for_ids,
 )
+from tap.util import gui_notice  # noqa: E402
 
 _FRAME_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
 
@@ -185,10 +186,6 @@ def main() -> int:
     except OSError:
         tpl_mtime = 0.0
     shared_template = bool(args.shared_template)
-    if not shared_template:
-        for oid in ids:
-            if oid not in kpts_by_id:
-                raise ValueError(f"Missing anchor coordinates for id={oid}")
 
     # ── 模型 ──
     from src.config.default import get_cfg_defaults
@@ -220,11 +217,22 @@ def main() -> int:
     if int(args.auto_align_ids):
         if shared_template:
             # 单模板只有一份点，未标注 ID 默认映射自己会与对齐结果撞车
+            _template_src_id = next(iter(kpts_by_id)) if len(kpts_by_id) == 1 else None
             kpts_by_id = align_shared_template_id(
                 kpts_by_id, ids, masks_dir, anchor_mask_idx)
+            _tpl_id = next(iter(kpts_by_id))
+            if _template_src_id is not None and _tpl_id != _template_src_id:
+                mapping = f"{_template_src_id} -> {_tpl_id}"
+                gui_notice("id_auto_align", f"{pred_root.name}:single:{mapping}",
+                           video=pred_root.name, mode="single", mapping=mapping)
         else:
             kpts_by_id, _id_map = align_ids_to_mask_ids(
-                kpts_by_id, ids, masks_dir, anchor_mask_idx)
+                kpts_by_id, masks_dir, anchor_mask_idx)
+            changed = {u: t for u, t in _id_map.items() if u != t}
+            if changed:
+                mapping = ", ".join(f"{u} -> {t}" for u, t in sorted(changed.items()))
+                gui_notice("id_auto_align", f"{pred_root.name}:multi:{mapping}",
+                           video=pred_root.name, mode="multi", mapping=mapping)
 
     # 单模板模式：只用那一只的图/点做基准，逐实例比较
     if shared_template:
@@ -232,7 +240,16 @@ def main() -> int:
             raise SystemExit(f"--shared_template requires exactly 1 ID in --id_points, got {len(kpts_by_id)}")
         anchor_ids: List[int] = [next(iter(kpts_by_id))]
     else:
-        anchor_ids = list(ids)
+        # ids 是预测目录里的实例 ID（可能已被推理侧 auto-align 从标注 ID 重映射过），
+        # 只有拿得到锚点的实例才能算回投距离
+        anchor_ids = [i for i in ids if i in kpts_by_id]
+        missing = [i for i in ids if i not in kpts_by_id]
+        if missing:
+            print(f"[cycle] no anchor points for pred IDs {missing}; skipping them", flush=True)
+        if not anchor_ids:
+            raise ValueError(
+                f"no anchor points for any prediction ID {ids} "
+                f"(anchor annotation IDs: {sorted(kpts_by_id)})")
     tmpl_of: Dict[int, int] = {i: (anchor_ids[0] if shared_template else i) for i in ids}
 
     # ── 锚点图输入（每个 ID 一张 832 输入 + 832 空间锚点坐标）──
@@ -246,6 +263,8 @@ def main() -> int:
             if bg_anchor is None:
                 print(f"[cycle] clean background unavailable ({args.background_path}); "
                       "fallback to bg_mean", flush=True)
+                gui_notice("background_fallback", f"{pred_root.name}:background_fallback",
+                           video=pred_root.name)
 
     anchor_inputs: Dict[int, np.ndarray] = {}
     anchor_kpts_832: Dict[int, np.ndarray] = {}

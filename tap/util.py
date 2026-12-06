@@ -117,6 +117,9 @@ def config_fingerprint(cfg: ProjectConfig, stage: str) -> str:
         # workers 只是性能参数，不影响产物，不参与指纹
         sec.pop("workers", None)
     if stage == "train":
+        # 续训 / 保存策略只是执行选项，不改变训练结果，不参与指纹
+        sec.pop("ckpt_save", None)
+        sec.pop("resume_from", None)
         # backbone 归一化：repvgg 与「不写」等价，不参与指纹（避免 GUI 保存设置
         # 时补上默认值让已有训练标记失效）；大小写差异也不该产生不同指纹。
         bb = str(sec.get("backbone") or "repvgg").strip().lower()

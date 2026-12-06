@@ -13,8 +13,8 @@ from __future__ import annotations
 import io
 import json
 import math
+import mimetypes
 import re
-import shutil
 from pathlib import Path
 from typing import List, Optional
 
@@ -90,8 +90,10 @@ def get_frame(project_name: str, role: str, video_name: str,
     # 注意：不用 FileResponse。它按 64KB 分块流式写回，经代理（VSCode 端口转发等）
     # 转发时多 chunk 响应有挂起的实测案例；一次性读入内存返回可避免。
     # 单帧通常 <1MB，内存开销可忽略。
+    # .jpg 必须是 image/jpeg；image/jpg 不是标准 MIME，部分浏览器会一直不触发 load
+    media_type = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
     return Response(content=f.read_bytes(),
-                    media_type=f"image/{f.suffix.lower().lstrip('.')}",
+                    media_type=media_type,
                     headers={"Cache-Control": "private, max-age=3600"})
 
 
@@ -242,21 +244,13 @@ def save_annotation(project_name: str, role: str, video_name: str, kind: str, bo
 # ---------------------------------------------------------------------------
 
 def _pred_dir(project_name: str, video_name: str) -> Path:
+    """原始预测目录（修正时作为镜像目标，保证重建平滑后修正不丢）。"""
     return load_project(project_name).match_dir / video_name
 
 
-def _invalidate_smooth(project_name: str, video_name: str) -> bool:
-    """手工修正/还原预测后删掉该视频的平滑产物。
-
-    时间平滑跨整段视频，改一帧就会让 <video>_smooth 全部过期；而结果页优先
-    展示平滑目录（project_paths.match_dir_for），不删就会继续显示旧轨迹。
-    平滑只是派生产物，可随时用 smooth 阶段重跑。
-    """
-    d = load_project(project_name).match_dir / f"{video_name}_smooth"
-    if not d.is_dir():
-        return False
-    shutil.rmtree(d)
-    return True
+def _view_dir(project_name: str, video_name: str) -> Path:
+    """标注页展示/修正用的目录：有平滑产物就与结果页保持一致，优先 <video>_smooth。"""
+    return load_project(project_name).match_dir_for(video_name)
 
 
 def _find_pred(d: Path, frame: int, id_str: str) -> Optional[Path]:
@@ -294,13 +288,14 @@ def get_pred_points(project_name: str, role: str, video_name: str,
                     frame: int = Query(..., ge=0, description="0-based logical frame index")):
     """返回该帧所有 ID 的预测点；nan 行给 null，行序与 anchor 关键点一致。
 
+    展示目录与结果页一致：有 <video>_smooth 时读平滑版，否则回退原始预测。
     预测文件名里的帧号是逻辑帧号（推理时已用 --output_frame_offset 减掉
     帧目录的起始偏移），所以这里直接按 frame 匹配，不能再加偏移。
     """
-    d = _pred_dir(project_name, video_name)
+    d = _view_dir(project_name, video_name)
     if not d.is_dir():
         return {"frame": frame, "dir": str(d), "exists": False, "ids": {}, "edited": [],
-                "available": None}
+                "available": None, "smoothed": False}
 
     # 整段视频有哪些帧有预测（用于告诉用户该跳到哪一帧，避免在 anchor 之前空看）
     have = sorted({int(m.group(1)) for id_dir in d.glob("id_*")
@@ -328,7 +323,7 @@ def get_pred_points(project_name: str, role: str, video_name: str,
                     stale.unlink()
             break
     return {"frame": frame, "dir": str(d), "exists": bool(ids), "ids": ids, "edited": edited,
-            "available": available}
+            "available": available, "smoothed": d.name.endswith("_smooth")}
 
 
 @router.post("/pred/save/{project_name}/{role}/{video_name}")
@@ -336,6 +331,8 @@ def save_result_points(project_name: str, role: str, video_name: str, body: dict
     """把手工修正后的点写回预测文件。
 
     body = {"frame": F, "ids": {"1": [[x, y] | null, ...]}, "restore": false}
+    - 展示目录与结果页一致：有 <video>_smooth 时读写平滑版，否则读写原始预测；
+    - 展示的是平滑版时，同一帧也镜像写回原始预测，之后重建平滑时修正不会丢；
     - 行数必须与预测文件一致（不能借修正增删关键点）；
     - 首次改写会留下 <pred>.orig，restore=true 时用它还原；
     - 被改写的行同时把 cycle sidecar 置 0，避免手工放正的点仍被判为遮挡。
@@ -343,9 +340,52 @@ def save_result_points(project_name: str, role: str, video_name: str, body: dict
     frame = int(body.get("frame", -1))
     if frame < 0:
         raise HTTPException(400, "frame is required")
-    d = _pred_dir(project_name, video_name)
+    raw_d = _pred_dir(project_name, video_name)
+    d = _view_dir(project_name, video_name)
     if not d.is_dir():
         raise HTTPException(404, f"No predictions for video {video_name}: {d}")
+    mirror_raw = d != raw_d
+
+    def _apply(p: Path, rows: List[Optional[List[float]]], changed: List[int]) -> None:
+        """写一帧预测（含 .orig 备份），并把 cycle sidecar 中被改的行置 0。"""
+        bak = p.with_name(p.name + ".orig")
+        cyc = p.with_name(p.name.replace("_pred.txt", "_cycle.txt"))
+        cbak = cyc.with_name(cyc.name + ".orig")
+        if not bak.exists():
+            bak.write_text(p.read_text())
+            if cyc.is_file():
+                cbak.write_text(cyc.read_text())
+        out = []
+        for r in rows:
+            if r is None:
+                out.append("nan nan")
+            else:
+                out.append(f"{float(r[0]):.4f} {float(r[1]):.4f}")
+        p.write_text("\n".join(out) + "\n")
+        # 保存后让备份比 pred 新，作为"这是一次手工修改"的时间戳标记
+        bak.touch()
+        if cyc.is_file():
+            lines = cyc.read_text().splitlines()
+            if len(lines) == len(rows):
+                for i in changed:
+                    lines[i] = "0.0000"
+                cyc.write_text("\n".join(lines) + "\n")
+
+    def _restore(p: Path) -> bool:
+        bak = p.with_name(p.name + ".orig")
+        if not bak.is_file():
+            return False
+        if bak.stat().st_mtime_ns < p.stat().st_mtime_ns:
+            bak.unlink()          # 推理已重写过 pred，旧备份作废
+            return False
+        p.write_bytes(bak.read_bytes())
+        bak.unlink()
+        cyc = p.with_name(p.name.replace("_pred.txt", "_cycle.txt"))
+        cbak = cyc.with_name(cyc.name + ".orig")
+        if cbak.is_file():
+            cyc.write_bytes(cbak.read_bytes())
+            cbak.unlink()
+        return True
 
     id_rows = body.get("ids") or {}
     restore = bool(body.get("restore"))
@@ -355,20 +395,18 @@ def save_result_points(project_name: str, role: str, video_name: str, body: dict
         p = _find_pred(d, frame, str(id_str))
         if p is None:
             raise HTTPException(404, f"No prediction for frame {frame}, id {id_str}")
-        bak = p.with_name(p.name + ".orig")
-        cyc = p.with_name(p.name.replace("_pred.txt", "_cycle.txt"))
-        cbak = cyc.with_name(cyc.name + ".orig")
+        raw_p = None
+        if mirror_raw:
+            raw_p = _find_pred(raw_d, frame, str(id_str))
+            if raw_p == p:
+                raw_p = None
 
         if restore:
-            if bak.is_file() and bak.stat().st_mtime_ns >= p.stat().st_mtime_ns:
-                p.write_bytes(bak.read_bytes())
-                bak.unlink()
-                if cbak.is_file():
-                    cyc.write_bytes(cbak.read_bytes())
-                    cbak.unlink()
+            ok = _restore(p)
+            if raw_p is not None:
+                ok = _restore(raw_p) or ok
+            if ok:
                 restored.append(str(id_str))
-            elif bak.is_file():
-                bak.unlink()          # 推理已重写过 pred，旧备份作废
             continue
 
         old = _read_rows(p)
@@ -383,31 +421,10 @@ def save_result_points(project_name: str, role: str, video_name: str, body: dict
         if not changed:
             continue               # 内容没变：不写盘、也不建 .orig 备份
 
-        if not bak.exists():
-            bak.write_text(p.read_text())
-            if cyc.is_file():
-                cbak.write_text(cyc.read_text())
-
-        out = []
-        for r in rows:
-            if r is None:
-                out.append("nan nan")
-            else:
-                out.append(f"{float(r[0]):.4f} {float(r[1]):.4f}")
-        p.write_text("\n".join(out) + "\n")
-        # 保存后让备份比 pred 新，作为"这是一次手工修改"的时间戳标记
-        bak.touch()
-
-        cyc = p.with_name(p.name.replace("_pred.txt", "_cycle.txt"))
-        if cyc.is_file():
-            lines = cyc.read_text().splitlines()
-            if len(lines) == len(rows):
-                for i in changed:
-                    lines[i] = "0.0000"
-                cyc.write_text("\n".join(lines) + "\n")
+        _apply(p, rows, changed)
+        if raw_p is not None:
+            _apply(raw_p, rows, changed)
         written.append(str(id_str))
 
-    # 改过任何点，旧的 <video>_smooth 就不再可信，删掉避免结果页显示旧轨迹
-    smooth_invalidated = bool(written or restored) and _invalidate_smooth(project_name, video_name)
     return {"ok": True, "frame": frame, "written": written, "restored": restored,
-            "smooth_invalidated": smooth_invalidated}
+            "smoothed": d.name.endswith("_smooth")}

@@ -161,15 +161,30 @@ class CoarseMatchingWithConstraint(nn.Module):
         else:
             border_mask = torch.ones(S, dtype=torch.bool, device=_device)
 
-        # 2. Spatial constraint
+        # 2. Candidate set: border + optional distance window + optional mask
         search_radius_pixel = data.get('search_radius_pixel', None)
         constrained = search_radius_pixel is not None and float(search_radius_pixel) > 0
         kpt0 = data['keypoints0']
 
-        if K == 0:
-            j_ids = torch.zeros(0, dtype=torch.long, device=_device)
-            mconf = conf_matrix.new_zeros(0)
-        elif constrained:
+        # 当前实例 mask（832 输入空间）→ 每个粗格点中心是否在 mask 内 [S]。
+        # 只对 image1 侧候选做限制；mask 的形状在粗格分辨率上按格点中心采样。
+        mask1_cells = None
+        m1 = data.get('match_mask1', None)
+        if m1 is not None:
+            m1 = m1.to(_device)
+            if m1.dtype != torch.bool:
+                m1 = m1 > 0
+            h1i, w1i = int(data['hw1_i'][0]), int(data['hw1_i'][1])
+            ys = torch.clamp(
+                ((torch.arange(h1c, device=_device, dtype=torch.float32) + 0.5) * scale1).long(),
+                0, h1i - 1)
+            xs = torch.clamp(
+                ((torch.arange(w1c, device=_device, dtype=torch.float32) + 0.5) * scale1).long(),
+                0, w1i - 1)
+            mask1_cells = m1[ys][:, xs].reshape(-1)  # [S]
+
+        constraint_mask = None
+        if K > 0 and constrained:
             search_radius_grid = int(np.ceil(float(search_radius_pixel) / float(scale1)))
             constraint_kpt0 = data.get('constraint_keypoints0', kpt0)
 
@@ -193,22 +208,43 @@ class CoarseMatchingWithConstraint(nn.Module):
                 else:
                     constraint_mask[k, :] = True  # window out of bounds: no constraint
 
-            # Combined mask: border & constraint
-            combined_mask = border_mask[None, :] & constraint_mask  # [K, S]
+        if K == 0:
+            j_ids = torch.zeros(0, dtype=torch.long, device=_device)
+            mconf = conf_matrix.new_zeros(0)
+        elif mask1_cells is None:
+            if constrained:
+                # Combined mask: border & constraint
+                combined_mask = border_mask[None, :] & constraint_mask  # [K, S]
 
-            # Matching: if global argmax is in window, keep it; else find best in window
-            orig_j = conf_matrix.argmax(dim=1)  # [K] — global argmax
-            orig_in_window = combined_mask.gather(1, orig_j[:, None]).squeeze(1)  # [K]
-            masked_conf = torch.where(combined_mask, conf_matrix,
+                # Matching: if global argmax is in window, keep it; else find best in window
+                orig_j = conf_matrix.argmax(dim=1)  # [K] — global argmax
+                orig_in_window = combined_mask.gather(1, orig_j[:, None]).squeeze(1)  # [K]
+                masked_conf = torch.where(combined_mask, conf_matrix,
+                                          torch.full_like(conf_matrix, -INF))
+                new_vals, new_j = masked_conf.max(dim=1)  # [K]
+                empty = new_vals <= -INF + 1.0  # window fully masked
+                j_ids = torch.where(orig_in_window | empty, orig_j, new_j)
+                mconf = conf_matrix[torch.arange(K, device=_device), j_ids]
+            else:
+                # No constraint: per-query argmax with border mask
+                match_conf = conf_matrix.masked_fill(~border_mask[None, :], -1e9)
+                j_ids = match_conf.argmax(dim=1)  # [K]
+                mconf = conf_matrix[torch.arange(K, device=_device), j_ids]
+        else:
+            # mask 约束：候选 = border ∩（距离窗）∩ mask；该行没有任何候选时回退 border-only，
+            # 保证不会出现整行 -inf。
+            valid = border_mask[None, :].expand(K, S) & mask1_cells[None, :]
+            if constrained:
+                valid = valid & constraint_mask
+            masked_conf = torch.where(valid, conf_matrix,
                                       torch.full_like(conf_matrix, -INF))
             new_vals, new_j = masked_conf.max(dim=1)  # [K]
-            empty = new_vals <= -INF + 1.0  # window fully masked
-            j_ids = torch.where(orig_in_window | empty, orig_j, new_j)
-            mconf = conf_matrix[torch.arange(K, device=_device), j_ids]
-        else:
-            # No constraint: per-query argmax with border mask
-            match_conf = conf_matrix.masked_fill(~border_mask[None, :], -1e9)
-            j_ids = match_conf.argmax(dim=1)  # [K]
+            empty = new_vals <= -INF + 1.0
+            if empty.any():
+                fb_conf = conf_matrix.masked_fill(~border_mask[None, :], -1e9)
+                fb_j = fb_conf.argmax(dim=1)
+                new_j = torch.where(empty, fb_j, new_j)
+            j_ids = new_j
             mconf = conf_matrix[torch.arange(K, device=_device), j_ids]
 
         b_ids = query_b_ids

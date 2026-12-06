@@ -73,8 +73,13 @@ class PL_LoFTR(pl.LightningModule):
         # Pretrained weights
         if pretrained_ckpt:
             state_dict = torch.load(pretrained_ckpt, map_location='cpu')['state_dict']
-            msg=self.matcher.load_state_dict(state_dict, strict=False)
-            logger.info(f"Load \'{pretrained_ckpt}\' as pretrained checkpoint")
+            # 本仓库训练出的 ckpt 键名带 matcher. 前缀（PL_LoFTR.state_dict），
+            # 而这里加载到 self.matcher；不去前缀会被 strict=False 静默全部忽略。
+            if state_dict and all(k.startswith('matcher.') for k in state_dict):
+                state_dict = {k[len('matcher.'):]: v for k, v in state_dict.items()}
+            msg = self.matcher.load_state_dict(state_dict, strict=False)
+            logger.info(f"Load \'{pretrained_ckpt}\' as pretrained checkpoint "
+                        f"(missing={len(msg.missing_keys)}, unexpected={len(msg.unexpected_keys)})")
         
         # Testing
         self.warmup = False

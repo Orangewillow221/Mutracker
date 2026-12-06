@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 from pathlib import Path
 
 from contextlib import asynccontextmanager
@@ -28,9 +29,13 @@ if str(_REPO_ROOT) not in sys.path:
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     """启动时把仍在跑的 GPU 任务重新纳回内存并恢复监视（服务被重启后）。"""
+    from . import monitor
     from .jobs import get_job_manager
 
     get_job_manager().recover_running()
+    log = monitor.start()
+    if log:
+        print(f"[tap_web] memory log -> {log}")
     yield
 
 
@@ -50,6 +55,30 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # 内存日志：重渲染 / 导入 / 长任务请求各记一行，便于把内存峰值归因到具体接口。
+    # 周期快照由 monitor.start()（lifespan）负责，两者写同一个文件。
+    _HEAVY = ("/seg_overlay/", "/seg_thumb/", "/render_video",
+              "/download_zip", "/videos/import_file", "/auto_seed")
+
+    @app.middleware("http")
+    async def _mem_log(request, call_next):
+        from . import monitor
+
+        path = request.url.path
+        heavy = any(k in path for k in _HEAVY)
+        t0 = time.perf_counter()
+        rss0 = monitor.self_rss_kb() if heavy else 0
+        try:
+            response = await call_next(request)
+        except Exception:
+            monitor.log_request(request.method, path, 500,
+                                time.perf_counter() - t0, rss0 or None)
+            raise
+        dt = time.perf_counter() - t0
+        if heavy or dt >= 2.0:
+            monitor.log_request(request.method, path, response.status_code, dt, rss0 or None)
+        return response
 
     # 引入路由
     from .routers import annotate, jobs, pipeline, projects, results, gpus, correct, tasks, discover

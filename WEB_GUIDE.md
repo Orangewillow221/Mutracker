@@ -9,7 +9,7 @@
 | GPU | 分割 / 训练 / 推理都需要 NVIDIA GPU（CUDA 12.1+）；显存 ≥ 24GB 可跑完整训练 |
 | CPU | 4 核以上（分割是逐帧串行，训练 DDP 多卡需要更高带宽） |
 | 内存 | ≥ 32GB 可跑短序列；万帧级长视频分割会涨到 **~180GB**（帧缓存 fp16 约 6MB/帧，mem 增长是线性的，务必确认机器余量） |
-| 存储 | 建议放数据盘。**不要往根分区 `/` 写任何东西**，Chromium 临时文件、pip 缓存等一律落到数据盘 |
+| 存储 | 建议放数据盘（本项目默认 `/mnt/vdc1`）。**不要往根分区 `/` 写任何东西**，Chromium 临时文件、pip 缓存等一律落到数据盘 |
 
 ### 软件
 
@@ -34,55 +34,38 @@ Web 服务自身依赖很轻，流水线阶段另外需要 torch + SAM3：
 | opencv-python | 分割 / 推理 / 轨迹视频渲染 | **流水线 env** |
 | tensorboard / tensorboardX | 训练日志 + 曲线读取 | **流水线 env** |
 
-推荐两个 conda env（分开更干净：Web 环境不需要 torch，流水线环境不装 Web 依赖）。权威安装方式见仓库 `README.md` 的「环境安装」小节，两个环境的依赖都固化在 `environments/*.yml`：
+推荐两个 conda env（分开更干净：Web 环境不需要 torch，流水线环境不装 Web 依赖）：
 
 ```bash
-# 1) 流水线 env（Python 3.8 + torch 2.4.1/cu121 + SAM3）——分割/训练/推理/遮挡全流程都跑在这里
-conda env create -f environments/eloftr_sam3.yml
+# 1) 流水线 env——分割/训练/推理全流程都跑在这里
+conda create -n eloftr_sam3 python=3.11 -y
+conda activate eloftr_sam3
+pip install torch==2.4.1 --index-url https://download.pytorch.org/whl/cu121
+pip install sam3 opencv-python tensorboard tensorboardX pyyaml numpy pillow
 
-# 2) Web 服务 env（Python 3.12，无 torch；自带 cv2，服务进程内直接渲染叠加图）
-conda env create -f environments/eloftr_web.yml
+# 2) Web 服务 env：eloftr_web（独立环境，自带 cv2，服务进程内直接渲染叠加图）
+#    已创建：/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_web (Python 3.12)
+conda create -y -p /mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_web python=3.12
+/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_web/bin/python -m pip install \
+    fastapi "uvicorn[standard]" pyyaml numpy opencv-python-headless==4.12.0.88 tensorboard httpx
 ```
 
 > 注意：预览渲染已改为**进程内**执行（`tap_web/backend/overlay_render.py`），
 > 服务环境必须有 cv2。若用没有 cv2 的解释器启动，分割预览会返回 500 并提示
 > 「请用 eloftr_web 环境启动服务」。cv2 版本建议与流水线 `eloftr_sam3` 对齐（4.12）。
-> `tensorboard` 只需装在流水线 env（Web 通过子进程读取 events 文件）。
-
-### SAM3 权重
-
-`sam3.pt`（约 3.4GB）不随仓库分发，从 HuggingFace 官方仓库 `facebook/sam3` 下载：
-
-```bash
-# 方式 A：官方 CLI（新版为 hf，旧版为 huggingface-cli）
-hf download facebook/sam3 sam3.pt --local-dir checkpoints
-
-# 方式 B：直接用 Python（不依赖 CLI 版本）
-python -c "from huggingface_hub import hf_hub_download as d; print(d('facebook/sam3', 'sam3.pt'))"
-```
-
-放到 `checkpoints/sam3.pt`，或在设置页填「分割 SAM3 权重」（对应 `segmentation.sam3_ckpt`），也可用 `SAM3_CHECKPOINT` 环境变量。
-加载顺序：`SAM3_CHECKPOINT` > `<repo>/checkpoints/sam3.pt` > `~/.cache/modelscope/hub/models/facebook/sam3/sam3.pt`。
 
 ## 二、启动 Web 服务
 
 ```bash
-cd /path/to/trackanypoint
-
-# 先激活 Web 服务环境（必须是 eloftr_web：它自带 cv2，换成没有 cv2 的环境分割预览会 500）
-conda activate eloftr_web
+cd /mnt/vdc1/zichen_liu/trackanypoint
 
 # 前台跑（推荐，能实时看日志，Ctrl+C 停止）
-python -m tap_web --host 0.0.0.0 --port 8899
+/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_web/bin/python -m tap_web --host 0.0.0.0 --port 8899
 
-# 后台跑
-nohup python -m tap_web --host 0.0.0.0 --port 8899 \
-    > /path/to/logs/tap_web.log 2>&1 &
+# 后台跑（日志放数据盘，不要写 /tmp 根分区）
+nohup /mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_web/bin/python -m tap_web --host 0.0.0.0 --port 8899 \
+    > /mnt/vdc1/zichen_liu/tmp/tap_web.log 2>&1 &
 ```
-
-> 若终端提示 `conda: command not found` 或 `activate` 不可用，先执行
-> `source "$(conda info --base)/etc/profile.d/conda.sh"`（或 `conda init bash` 后重开终端），再 `conda activate eloftr_web`。
-> 不要把解释器写死成 `.../envs/eloftr_web/bin/python`：先激活环境、再用 `python` 启动，才能保证子进程和依赖都来自同一环境。
 
 启动后打开：http://127.0.0.1:8899
 
@@ -124,10 +107,10 @@ ss -ltnp | grep ':8899'
 
 ### 配置流水线解释器
 
-GUI 会自动选择带 torch 的解释器：先看当前解释器，再在 conda 的 `envs/` 下找 `eloftr_sam3` 等环境。**通常无需任何配置**。需要指定时：
+GUI 默认会用 `/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_sam3/bin/python` 作为流水线解释器。如果你的 env 路径不同，有两种方式覆盖：
 
-- 环境变量（重启 Web 服务后生效）：`export TAP_PYTHON=/path/to/eloftr_sam3/python`
-- 或在 `project.yaml` 写 `web.python: /path/to/python`，优先级高于环境变量
+- **项目级**：设置页 → "流水线解释器" 字段填入实际路径（如 `~/miniconda3/envs/eloftr_sam3/bin/python`），保存配置
+- **全局环境变量**（重启 Web 服务前生效）：`export TAP_PYTHON=/path/to/eloftr_sam3/python`
 
 ### 远程访问
 
@@ -144,7 +127,7 @@ ssh -NL 8899:127.0.0.1:8899 <服务器地址>
 
 ### 1. 新建项目
 
-左侧边栏 → **+ 新建项目**，只需填项目名。项目创建后默认有一个 ID，**个体数量在标注页按需增删**（保存时自动写回 `dataset.ids`），设置页不再单独维护 ID 列表。
+左侧边栏 → **+ 新建项目**，填项目名和初始 **ID 数量**（自动生成 `1 … N`，之后可以在标注页随时新增/改名）。
 
 ### 2. 添加视频
 
@@ -161,21 +144,21 @@ ssh -NL 8899:127.0.0.1:8899 <服务器地址>
 
 **标注** 页：
 
-- 顶部下拉选视频 → 切 **提示点分割**（分割用）或 **标注全部动物**（推理用）模式
+- 顶部下拉选视频 → 切 Prompt（SAM3 分割用）或 Anchor（EloFTR 推理用）模式
 - 右侧栏点 ID 选中 → 在画布上点击加关键点，右键可删最后一个点
 - ➕ 新增 ID：点按钮自动追加下一个数字（8 → 9 → 10…），随时可以加，不限数量
 - ✏️ 重命名：选中 ID → 改名（已做的标注 key 自动跟着改，不丢）
-- 每帧标完点 💾 **保存**；提示点分割 和 标注全部动物 模式各自独立保存
+- 每帧标完点 💾 **保存**；Prompt 和 Anchor 模式各自独立保存
 
 **标注快捷键**：`←`/`→` 前后翻帧 · `1–9` 切换 ID · `Ctrl+S` 保存当前帧 · `Ctrl+Z` 撤销 / `Ctrl+Y` 重做（撤销重做只作用于当前帧，切帧/切模式即清空）
 
-**最少标注量**：分割只需要 **提示点分割** 的点；**标注全部动物** 的点只在**推理**阶段用到，可以等分割结果确认满意后再补。
+**最少标注量**：分割只需要 Prompt 点；Anchor 点只在**推理**阶段用到，可以等分割结果确认满意后再补。
 （流水线按阶段校验输入：`segment` 不会因为缺 anchor 被拦住，缺 anchor 只会在 `infer` 时提示。）
 
 标注文件统一存在 `<项目目录>/annotations/` 下，例如 `train_<视频>_prompt_points.json`、`train_<视频>_anchor_points.json`，
 保存时会同步把路径回写到 `project.yaml` 对应视频条目，保证流水线读到的就是刚保存的那份。
 
-**修正分割**：分割跑完后如果发现某几帧 mask 不对，可以在标注页切到 **修正分割** 模式：
+**分割修正（额外 Prompt）**：分割跑完后如果发现某几帧 mask 不对，可以在标注页最右侧切到 **修正 (额外 Prompt)** 模式：
 
 - 先选「正点（目标身上）」或「负点（误检区域）」，再在画布上点击；正点画成实心彩点，负点画成红色叉
 - 同一帧可以给多个 ID 加不同点（点右侧栏 ID 切换），标完按 💾 **保存**（写入 `<项目>/annotations/video_<视频>_correct_points.json`）
@@ -193,40 +176,9 @@ ssh -NL 8899:127.0.0.1:8899 <服务器地址>
   单点也不会把整条虫割成一大片背景
 - 重跑完成后 **准备数据集 / 训练 / 推理都需要重跑**（mask 变了，旧产物不再对应）
 
-**修正预测**：推理会为每一帧、每个 ID 写一个预测文件。如果个别帧明显不准，可以在标注页切到 **修正预测**：
-
-- 自动载入当前帧所有 ID 的 `frameB_<帧>_id_<ID>_pred.txt`，画在原始帧上（锚点/模板帧本身没有 frameB，需回到 **标注全部动物** / **标注单只动物** 模式修改）
-- **先点预测点选中，再点正确位置**即可把该点移过去；也可以直接拖动点，右键取消选中
-- 💾 **保存修正** 直接改写预测文件。行数固定（每个 anchor 关键点一行），不能增删点，只能移动
-- 某个文件第一次被改时会留下 `<文件>.orig`；↺ **还原预测** 把该帧恢复到修改前（含遮挡 sidecar）
-- 被改写的行同时把遮挡 cycle 置 0，手工放正的点会画成实心而不是空心
-- 修正写在预测文件里，轨迹视频、单帧下载和评估都直接读它，不需要额外合并步骤
-- 重新跑推理会覆盖修正（`.orig` 备份也会一并被覆盖）
-
-**标注辅助功能**：
-
-- **选择模式**（右侧栏开关）：开启后点击只选中已有标注点，不新增；关闭时每次点击都新增（允许同位置叠点）。点密集时建议开启。
-- **删除 ID**：会同时清掉该 ID 在 提示点分割 / 标注全部动物 / 标注单只动物 / 修正分割 里的点，剩余 ID 自动重新编号。
-- **ID 的增删与改名只在这里做**：每次保存会写回 `project.yaml` 的 `dataset.ids`，新建项目和设置页都不再维护 ID 列表。
-- **标注单只动物**（单模板）：顶部模式栏切到「**标注单只动物**」，只需在任意一个 ID 上标出这只动物。推理时用这份模板与每帧的每个实例分别匹配，输出按实例 mask ID 命名。标注写入 `annotations/train_<视频>_shared_template_points.json`，与 标注全部动物 的标注互不覆盖；推理需在设置里勾选「单模板」（等价 CLI `--shared_template`）。
-- **自动发现同类**：**提示点分割** 模式下点 **自动发现同类**。后端先用当前 ID 的分割 mask（没有则用已标注点的外接框）生成样例框，再让 SAM3 找出当前帧所有同类实例，候选以青色空心圈 + 编号显示。候选只是建议，点选后按 **采纳选中** 才会写入当前帧；也可 **全选 / 清空**。后端常驻一个 SAM3 worker，首次调用约 13 秒加载模型，之后亚秒级。
-- **推荐锚帧（🎯）**：**标注全部动物** 模式下点 🎯，二选一：
-  - **几何（秒级）**：只用 mask 形状特征打分，不占 GPU；
-  - **几何 + Dense（GPU）**：先几何粗筛 30 个候选，再用 EloFTR 与 10 个均匀抽取的参考帧逐一匹配（mask 主轴采 12 个查询点、对齐阈值 8px，`score = z(命中数) + 0.5 × z(mean conf)`）。需要带 torch 的流水线环境，长视频较慢。
-  两种方法都要求该视频已有分割 mask；点候选会跳到该帧。
-- **按视频清空**：分割 / 推理 / 遮挡检测可按视频单独清空，只删选中视频的产物；准备数据集与训练仍是项目级整体清空。
-
-**标注校验（出错即停，不做静默兜底）**：
-
-- 提示点 / 标注全部动物 / 单模板都只允许**一帧播种**。如果在多帧上都点了点，保存会被拒绝并列出帧号，点旁边的 **清空其它帧** 可一键去掉其它帧的点。
-- 保存时还会拒绝：帧号越界、所有 ID 都没有点、坐标非有限值。
-- 分割、推理、遮挡检测在读标注文件前会再校验一次：多帧结构（`frames` / `frame_points`）、坐标落在画面外、点结构不是 `[x, y]` 都会直接报错并指出文件与具体位置，不会带着错误标注继续跑。
-- 不要求每个配置 ID 都标注：某个 ID 晚出现或本次不追踪是合法用法；但**一个点都没有**的文件会被拒绝。
-- 历史文件若没有帧字段（例如 manyfly 20 段的 anchor），按第 0 帧处理，保持兼容。
-
 ### 4. 分割
 
-**运行** 页 → **分割实例** 卡片 → 点 ▶ **运行**。
+**运行** 页 → **分割（SAM3）** 卡片 → 点 ▶ **运行**。
 
 跑完卡片变绿，点紫色 🔍 **查看分割预览** 按钮可看 mask 叠加效果（可调透明度、翻帧）。**这是质量把关环节**，如果 mask 粘连/漏割，回到标注页换 prompt 重新跑。
 
@@ -241,20 +193,18 @@ ssh -NL 8899:127.0.0.1:8899 <服务器地址>
 
 ### 6. 训练
 
-**运行** 页 → **训练匹配器**。GPU 多卡可用：在训练卡片的 GPU 下拉里勾选多张卡（DDP），或留空走顶栏全局 GPU。
+**运行** 页 → **训练（EloFTR）**。GPU 多卡可用：在训练卡片的 GPU 下拉里勾选多张卡（DDP），或留空走顶栏全局 GPU。
 
 曲线页 📈 可直接看 train/loss、val/mae_px（训练完成后 tfevents 才完整落盘）。
 
 ### 7. 推理
 
-**运行** 页 → **传播关键点**。推理从锚点帧/模板帧同时向**后**（正序）和向**前**（倒序）逐帧链式匹配，整段视频（锚点帧本身除外）都会有预测。设置页与模型相关的选项：
+**运行** 页 → **推理（关键点传播）**。设置页与模型相关的选项：
 
 - **model_config（训练时）**：`eloftr_full`（原版稠密粗匹配） / `eloftr_full_sparse`（加速版稀疏粗匹配）
 - **backbone（训练时）**：`RepVGG`（默认） / `HRNet-W32`（ImageNet 预训练）。与 model_config 正交，四种组合各自使用独立的产物目录后缀，互不覆盖
 - **model_config（推理时）**：空 = 继承训练配置，也可以单独切换（方便 A/B）。注意下拉里只有「继承 / 原版 / 加速版」，**backbone 始终继承训练配置**
-- **距离限制**：默认关闭（`search_radius_px: 0`）；开启时自动用相邻帧质心位移 p99.9 × 2 作为搜索半径，只有两个选项 —— 开启 / 关闭
-
-**遮挡检测（cycle）**：运行页的 **遮挡检测** 卡片可按视频单独运行。做法是循环一致性——把预测点反向匹配回锚点帧，回投距离超过 `cycle_thr` 的点判为遮挡（阈值在结果页可调，单位是 832 像素空间）。结果写成 `*_cycle.txt` sidecar，**不修改** pred；结果页勾选「遮挡空心」后，被遮挡的点画成空心。
+- **距离限制**：默认 auto（相邻帧质心位移 p99.9 × 2），只有两个选项 —— 开启 / 关闭
 
 ### 8. 结果
 
@@ -270,24 +220,27 @@ ssh -NL 8899:127.0.0.1:8899 <服务器地址>
 ## 四、项目目录约定
 
 ```
-<repo>/                          ← 本仓库（代码）
-├── tap_web/                     ← Web 后端 + 前端
-│   ├── backend/                 ← FastAPI 路由
-│   └── frontend/dist/           ← 前端静态文件（单文件 index.html）
-├── tap/                         ← 流水线核心（segment/prepare/train/infer）
-├── checkpoints/sam3.pt          ← SAM3 权重（设置页可改路径）
-└── workspace/                   ← GUI 项目 workspace（默认；可用 TAP_WORKSPACE / --workspace 覆盖）
-    └── <project_name>/
-        ├── project.yaml         ← 项目配置
-        ├── data/<video>/frames/ ← 视频帧（由视频导入自动生成，或手动指定）
-        ├── annotations/         ← 标注文件（*_prompt_points.json / *_anchor_points.json / *_gt.csv）
-        ├── outputs/<dataset>/   ← 流水线产物（segmentation / preparation / logs 等）
-        └── logs/
-            ├── tb_logs/<dataset>/   ← TensorBoard 训练日志
-            └── jobs_history.jsonl   ← 任务历史（自动落盘）
+/mnt/vdc1/zichen_liu/
+├── trackanypoint/               ← 本仓库（代码）
+│   ├── tap_web/                 ← Web 后端 + 前端
+│   │   ├── backend/             ← FastAPI 路由
+│   │   └── frontend/dist/       ← 前端静态文件（单文件 index.html）
+│   └── tap/                     ← 流水线核心（segment/prepare/train/infer）
+│
+├── tap_workspace/               ← GUI 项目 workspace（默认）
+│   └── <project_name>/
+│       ├── project.yaml         ← 项目配置
+│       ├── data/<video>/frames/ ← 视频帧（由视频导入自动生成，或手动指定）
+│       ├── annotations/         ← 标注文件（*_prompt_points.json / *_anchor_points.json / *_gt.csv）
+│       ├── outputs/<dataset>/   ← 流水线产物（segmentation / preparation / logs 等）
+│       ├── logs/tb_logs/<dataset>/ ← TensorBoard 训练日志
+│       └── logs/jobs_history.jsonl ← 任务历史（自动落盘）
+│
+├── sam3/sam3.pt                 ← SAM3 权重（GUI 设置页可改路径）
+└── miniconda3/envs/
+    ├── eloftr_sam3/             ← 流水线 conda env（分割 / 训练 / 推理）
+    └── eloftr_web/              ← Web 服务 conda env（fastapi + cv2，见第二章）
 ```
-
-conda 环境路径因机器而异：`eloftr_sam3`（分割/训练/推理）与 `eloftr_web`（Web 服务，fastapi + cv2，见第二章）。
 
 ## 五、FAQ
 
@@ -303,8 +256,8 @@ A: 可以。前端已把 Vue / Tailwind / Chart.js 本地化到 `frontend/dist/v
 **Q: 根分区 `/` 被 Chromium / pip 缓存撑爆？**
 A: 请把浏览器、缓存一律落到数据盘：
 ```bash
-export PLAYWRIGHT_BROWSERS_PATH=/path/to/data_disk/.cache/ms-playwright
-export PIP_CACHE_DIR=/path/to/data_disk/.cache/pip
+export PLAYWRIGHT_BROWSERS_PATH=/mnt/vdc1/zichen_liu/.cache/ms-playwright
+export PIP_CACHE_DIR=/mnt/vdc1/zichen_liu/.cache/pip
 ```
 
 **Q: 推理速度很慢？**
@@ -326,4 +279,4 @@ A: 分割预览弹窗走缩略图（1280 宽），标注/修正视图是原尺�
 A: tqdm 的逐帧进度行现在按 5% 采样保留（避免刷屏拖死浏览器），要看精确进度请看卡片上的进度条；日志里仍会保留真实内容行（如 `frame N: mem=...`）。
 
 **Q: 启动服务后分割预览报 500「请用 eloftr_web 环境启动服务」？**
-A: 当前解释器没有 cv2。请先 `conda activate eloftr_web` 再启动服务（见第二章）。
+A: 当前解释器没有 cv2。请用 `/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_web/bin/python -m tap_web` 启动（见第二章）。

@@ -62,6 +62,12 @@ def main() -> int:
     ap.add_argument("--shared-template", dest="shared_template", default="auto",
                     choices=["auto", "on", "off"],
                     help="inference mode: auto = per-video by annotation, on = single-template, off = multi-template")
+    ap.add_argument("--resume", dest="resume", default=None,
+                    choices=["auto", "best", "last", "off"],
+                    help="train: resume full state from a checkpoint (auto = last.ckpt, else best; off = disable)")
+    ap.add_argument("--finetune-epochs", type=int, default=None,
+                    help="train: weights-only fine-tune from the project best ckpt for N epochs "
+                         "(no warmup, LR x0.1)")
     ap.add_argument("--auto-prepare", action="store_true",
                     help="train/infer: run the prepare stage first only if the dataset has not been prepared yet")
     args = ap.parse_args()
@@ -69,6 +75,9 @@ def main() -> int:
     cfg = ProjectConfig.load(args.config)
     # 推理模式：GUI 会按标注方式显式传 on/off；未指定时按每个视频的标注自动判断
     cfg.raw.setdefault("inference", {})["shared_template_mode"] = args.shared_template
+    # 续训：GUI 训练卡的开关显式传 auto/off，覆盖 project.yaml 里的 training.resume_from
+    if args.resume is not None:
+        cfg.raw.setdefault("training", {})["resume_from"] = args.resume
     # train/infer 依赖 prepare 产物：没准备过就先补跑 prepare；已准备则完全跳过
     auto_prepare = bool(args.auto_prepare and args.stage in ("train", "infer"))
     if auto_prepare and prepare_ready(cfg):
@@ -99,13 +108,15 @@ def main() -> int:
             if args.only:
                 log("train", "--only has no effect on the train stage, skipping")
                 continue
-            st_train.run(cfg, gpus=args.gpus)
+            if args.finetune_epochs and args.resume:
+                log("train", "--resume is ignored when --finetune-epochs is set")
+            st_train.run(cfg, gpus=args.gpus, finetune_epochs=args.finetune_epochs)
         elif stage == "infer":
             st_infer.run(cfg, gpus=args.gpus, only=args.only)
-            # 推理完成后自动做遮挡检测（反向匹配），产物为 *_cycle.txt sidecar
-            st_cycle.run(cfg, gpus=args.gpus, only=args.only)
-            # 再做轨迹平滑，另写 <video>_smooth，原始预测保持不动
+            # 推理后先做轨迹平滑，另写 <video>_smooth，原始预测保持不动
             st_smooth.run(cfg, only=args.only)
+            # 平滑完成后再做遮挡检测（反向匹配），产物为 *_cycle.txt sidecar
+            st_cycle.run(cfg, gpus=args.gpus, only=args.only)
         elif stage == "eval":
             st_eval.run(cfg, only=args.only)
         elif stage == "correct":

@@ -103,9 +103,12 @@ def load_preds(match_dir: Path, ids: list[str], n_frames: int) -> dict:
                 if len(p) < 2:
                     continue
                 try:
-                    pts.append((float(p[0]), float(p[1])))
+                    x, y = float(p[0]), float(p[1])
+                    # nan/inf 行必须转成 None：否则后续 int(x) 会抛
+                    # "cannot convert float NaN to integer"，没有 cycle 检查时也会崩。
+                    pts.append((x, y) if np.isfinite(x) and np.isfinite(y) else None)
                 except ValueError:
-                    pts.append(None)   # nan nan
+                    pts.append(None)   # nan nan / 非数字
             if any(pt is not None for pt in pts):
                 per_frame.setdefault(fi, {})[id_str] = pts
     return per_frame
@@ -181,6 +184,8 @@ def main() -> int:
                          "(smooth output dirs contain only predictions, so pass the raw dir)")
     ap.add_argument("--no-occlusion-hollow", action="store_true",
                     help="Ignore cycle sidecar and draw all points filled")
+    ap.add_argument("--hide-occluded", action="store_true",
+                    help="Do not draw points marked occluded by the cycle sidecar")
     a = ap.parse_args()
 
     t0 = time.time()
@@ -226,6 +231,8 @@ def main() -> int:
     )
 
     trails: dict[str, list] = {i: [] for i in ids}
+    # 可视化点半径比线宽略大，便于在原始分辨率视频里看清
+    point_r = a.thickness + 6
     n = len(frame_files)
     blank = None
     try:
@@ -259,13 +266,15 @@ def main() -> int:
                     x, y = pt
                     c = (int(x), int(y))
                     occluded = bool(own_flags[j]) if j < len(own_flags) else False
+                    if occluded and a.hide_occluded:
+                        continue
                     if occluded:
                         # 遮挡：空心点（只画环，不填充）
-                        cv2.circle(img, c, a.thickness + 2, col, max(1, a.thickness - 1), cv2.LINE_AA)
-                        cv2.circle(img, c, a.thickness + 2, (255, 255, 255), 1, cv2.LINE_AA)
+                        cv2.circle(img, c, point_r, col, max(1, a.thickness - 1), cv2.LINE_AA)
+                        cv2.circle(img, c, point_r, (255, 255, 255), 1, cv2.LINE_AA)
                     else:
-                        cv2.circle(img, c, a.thickness + 2, col, -1, cv2.LINE_AA)
-                        cv2.circle(img, c, a.thickness + 2, (255, 255, 255), 1, cv2.LINE_AA)
+                        cv2.circle(img, c, point_r, col, -1, cv2.LINE_AA)
+                        cv2.circle(img, c, point_r, (255, 255, 255), 1, cv2.LINE_AA)
             cv2.putText(img, f"frame {i:05d} / {n - 1}", (10, 24),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
             ff.stdin.write(img.tobytes())

@@ -1,17 +1,20 @@
-"""推理之后的轨迹平滑。不改原始预测，另写一份目录。
+"""推理之后的轨迹平滑（合作者给出的 despike + 自适应高斯，原样接入）。
 
-与物种、分辨率无关，只看这一只动物自己的点：
+算法与合作者脚本完全一致，不改原始预测，另写一份目录：
 
-1. Hampel 去跳点。偏离前后各 3 帧的中位数，超过
-   ``max(3 × 1.4826 × MAD, 0.35 × 身体半径)`` 就拉回中位数。
-   身体半径是关键点云到中心的中位距离。点少于 3 个时改用步长。
-2. 居中高斯，σ = 2.5 帧。去掉逐帧匹配的抖动，匀速运动不会拖尾。
+1. ``despike1``：前后各 5 帧取中位数，偏离超过 10 像素的点换成中位数。
+2. ``gauss1``：零相位高斯，缺帧不参与（归一化卷积）。
+3. ``adaptive``：慢速（<4 px/帧）用 σ=s_slow 的高斯；快速（>14 px/帧）
+   保留去尖峰后的点；中间按速度线性混合，权重再用 σ=1 的高斯平滑。
+4. ``smooth_all``：所有点用同一套规则，身体点（ki<8）σ=5.0，
+   尾部点（ki>=8）σ=2.5。
 
-缺测帧保持缺测，不把缺口补上。
+注意：``max_dev`` / ``v0`` / ``v1`` 都是像素/（帧·像素）单位，输入必须
+是原始图像坐标。
 
 命令行::
 
-    python -m tap.smooth --match-dir outputs/<name>/match/<video>
+    python -m tap.postproc.smooth --match-dir outputs/<name>/match/<video>
 
 默认写到同级的 ``<video>_smooth``。
 """
@@ -24,95 +27,87 @@ from pathlib import Path
 
 import numpy as np
 
-HAMPEL_HALF = 3
-HAMPEL_NSIG = 3.0
-FLOOR_FRAC = 0.35
-GAUSS_SIGMA = 2.5
+# 合作者脚本的默认参数（保持完全一致）
+DESPIKE_HALF = 5
+DESPIKE_MAX_DEV = 10.0
+BODY_SLOW = 5.0
+TAIL_SLOW = 2.5
+TAIL_FROM = 8
+V0 = 4.0
+V1 = 14.0
 
 PRED_RE = re.compile(r"frameB_(\d+)_id_(\d+)_pred\.txt$")
 
 
-def body_radius(points: np.ndarray) -> float:
-    """一个体的尺度：各帧关键点到中位数中心的距离，再取中位数。
-
-    points: (T, K, 2)。点太少时退回到步长的倍数，仍然不使用绝对像素。
-    """
-    radii = []
-    for t in range(points.shape[0]):
-        p = points[t]
-        ok = np.isfinite(p).all(axis=-1)
-        if int(ok.sum()) < 3:
+def despike1(x, half=DESPIKE_HALF, max_dev=DESPIKE_MAX_DEV):
+    # 前后各 5 帧取中位数，偏离超过 10 像素的点换成中位数
+    out = x.copy(); n = len(x)
+    for t in np.flatnonzero(np.isfinite(x).all(-1)):
+        w = x[max(0, t - half): min(n, t + half + 1)]
+        w = w[np.isfinite(w).all(-1)]
+        if len(w) < 4:
             continue
-        center = np.median(p[ok], axis=0)
-        radii.append(np.median(np.linalg.norm(p[ok] - center, axis=-1)))
-    if radii:
-        return float(np.median(radii))
-    step = np.linalg.norm(np.diff(points, axis=0), axis=-1)
-    med = np.nanmedian(step)
-    if not np.isfinite(med) or med <= 0:
-        return 1.0
-    return float(med) * 8.0
-
-
-def hampel(points: np.ndarray, radius: float, half: int = HAMPEL_HALF,
-           n_sig: float = HAMPEL_NSIG, floor_frac: float = FLOOR_FRAC) -> tuple[np.ndarray, int]:
-    """把孤立跳点换成局部中位数。返回 (修正后的点, 修正个数)。"""
-    out = points.copy()
-    floor = floor_frac * radius
-    n_fix = 0
-    t_len, n_kpt = points.shape[:2]
-    for ki in range(n_kpt):
-        series = points[:, ki]
-        finite = np.isfinite(series).all(axis=-1)
-        for t in np.flatnonzero(finite):
-            window = series[max(0, t - half):min(t_len, t + half + 1)]
-            window = window[np.isfinite(window).all(axis=-1)]
-            if len(window) < 5:
-                continue
-            med = np.median(window, axis=0)
-            mad = float(np.median(np.linalg.norm(window - med, axis=-1)))
-            thr = max(n_sig * 1.4826 * mad, floor)
-            if float(np.linalg.norm(series[t] - med)) > thr:
-                out[t, ki] = med
-                n_fix += 1
-    return out, n_fix
-
-
-def centered_gaussian(points: np.ndarray, sigma: float = GAUSS_SIGMA) -> np.ndarray:
-    """居中高斯。只改原来有值的帧，缺测留空。"""
-    if sigma <= 0:
-        return points.copy()
-    if len(points) < 2:
-        return points.copy()
-    rad = max(1, int(np.ceil(3 * sigma)))
-    t = np.arange(-rad, rad + 1, dtype=np.float64)
-    kernel = np.exp(-0.5 * (t / sigma) ** 2)
-    out = np.full_like(points, np.nan)
-    for ki in range(points.shape[1]):
-        for d in range(2):
-            sample = points[:, ki, d].astype(np.float64)
-            valid = np.flatnonzero(np.isfinite(sample))
-            for run in np.split(valid, np.flatnonzero(np.diff(valid) > 1) + 1):
-                if not len(run):
-                    continue
-                values = sample[run]
-                start = (len(kernel) - 1) // 2
-                stop = start + len(run)
-                numerator = np.convolve(values, kernel, mode="full")[start:stop]
-                weight = np.convolve(np.ones(len(run)), kernel, mode="full")[start:stop]
-                out[run, ki, d] = numerator / weight
+        med = np.median(w, axis=0)
+        if float(np.linalg.norm(x[t] - med)) > max_dev:
+            out[t] = med
     return out
 
 
-def smooth_animal(points: np.ndarray, gauss_sigma: float = GAUSS_SIGMA) -> tuple[np.ndarray, int, float]:
-    """points: (T, K, 2)。返回 (平滑结果, 跳点数, 身体半径)。"""
-    radius = body_radius(points)
-    despiked, n_fix = hampel(points, radius)
-    return centered_gaussian(despiked, gauss_sigma), n_fix, radius
+def gauss1(x, s):
+    # 零相位高斯，缺帧不参与
+    if len(x) < 3:
+        return np.array(x, dtype=np.float64, copy=True)
+    r = max(1, int(np.ceil(3 * s)))
+    # mode="same" 只在核不长于信号时保持长度；短序列（< 2r+1 帧）自动收窄
+    r = min(r, (len(x) - 1) // 2)
+    tt = np.arange(-r, r + 1)
+    k = np.exp(-0.5 * (tt / s) ** 2)
+    out = np.full_like(x, np.nan, dtype=np.float64)
+    for d in range(x.shape[1]):
+        v = x[:, d].astype(np.float64); g = np.isfinite(v)
+        num = np.convolve(np.where(g, v, 0.0), k, mode="same")
+        den = np.convolve(g.astype(np.float64), k, mode="same")
+        ok = g & (den > 1e-6)
+        out[ok, d] = num[ok] / den[ok]
+    return out
 
 
-def smooth_predictions(preds: dict, ids: list[str], n_frames: int,
-                       gauss_sigma: float = GAUSS_SIGMA, *, adaptive: bool = False) -> tuple[dict, int]:
+def adaptive(x, s_slow, v0=V0, v1=V1):
+    # 慢：去尖峰后再做 σ=s_slow 的高斯；快（> v1 像素/帧）：去尖峰后的点
+    ds = despike1(x)
+    sm = gauss1(ds, s_slow)
+    spd = np.zeros(len(x))
+    spd[1:] = np.linalg.norm(np.diff(gauss1(ds, 1.5), axis=0), axis=1)
+    spd = np.nan_to_num(spd)
+    w = np.clip((spd - v0) / (v1 - v0), 0.0, 1.0)
+    w = np.nan_to_num(gauss1(w[:, None], 1.0)[:, 0])
+    out = w[:, None] * ds + (1.0 - w[:, None]) * sm
+    bad = ~np.isfinite(out).all(1)
+    out[bad] = ds[bad]
+    return out
+
+
+def smooth_all(track, body_slow=BODY_SLOW, tail_slow=TAIL_SLOW, tail_from=TAIL_FROM):
+    # track: [N 只, T 帧, K 点, 2]，所有点用同一套规则
+    out = track.astype(np.float64).copy()
+    for i in range(track.shape[0]):
+        for ki in range(track.shape[2]):
+            s = body_slow if ki < tail_from else tail_slow
+            out[i, :, ki] = adaptive(track[i, :, ki].astype(np.float64), s)
+    return out
+
+
+def _count_spikes(points: np.ndarray) -> int:
+    """统计被 despike1 替换掉的帧×点（用于 meta 展示）。points: (T, K, 2)。"""
+    total = 0
+    for ki in range(points.shape[1]):
+        series = points[:, ki]
+        ds = despike1(series)
+        total += int(np.count_nonzero(~np.isclose(ds, series, equal_nan=True).all(-1)))
+    return total
+
+
+def smooth_predictions(preds: dict, ids: list[str], n_frames: int) -> tuple[dict, int]:
     """平滑渲染器读入的预测。结构不变，缺测仍是 None。"""
     out = {fi: dict(by_id) for fi, by_id in preds.items()}
     n_fix = 0
@@ -130,25 +125,8 @@ def smooth_predictions(preds: dict, ids: list[str], n_frames: int,
                 if pt is not None:
                     arr[fi, j, 0] = pt[0]
                     arr[fi, j, 1] = pt[1]
-        if adaptive and gauss_sigma > 0:
-            radius = body_radius(arr)
-            cleaned, n_id_fix = hampel(arr, radius)
-            responsive = centered_gaussian(cleaned, gauss_sigma)
-            stable = centered_gaussian(cleaned, 2.2 * gauss_sigma)
-            # Measure motion after the first pass so raw jitter does not force
-            # the smoother into fast-motion mode. Keep decisions per point.
-            delta = np.linalg.norm(np.diff(responsive, axis=0), axis=-1)
-            delta = np.nan_to_num(delta, nan=0.0)
-            speed = np.maximum(np.pad(delta, ((1, 0), (0, 0))),
-                               np.pad(delta, ((0, 1), (0, 0))))
-            weight = np.clip(speed / max(1.0, radius * 0.10), 0, 1)[..., None]
-            offset = (stable - responsive) * (1 - weight)
-            limit = max(1.0, 0.12 * radius)
-            scale = np.minimum(1, limit / np.maximum(np.linalg.norm(offset, axis=-1), 1e-6))
-            smoothed = responsive + offset * scale[..., None]
-        else:
-            smoothed, n_id_fix, _radius = smooth_animal(arr, gauss_sigma)
-        n_fix += n_id_fix
+        smoothed = smooth_all(arr[None])[0]
+        n_fix += _count_spikes(arr)
         for fi, by_id in preds.items():
             pts = by_id.get(id_str)
             if not pts:
@@ -189,7 +167,7 @@ def _write_xy(path: Path, pts: np.ndarray) -> None:
                 fh.write(f"{float(x):.4f} {float(y):.4f}\n")
 
 
-def smooth_match_dir(match_dir: Path, out_dir: Path, gauss_sigma: float = GAUSS_SIGMA) -> dict:
+def smooth_match_dir(match_dir: Path, out_dir: Path) -> dict:
     """读 ``id_XX/frameB_*_pred.txt``，按帧号时间轴平滑后写入 out_dir。"""
     match_dir = Path(match_dir)
     out_dir = Path(out_dir)
@@ -217,31 +195,38 @@ def smooth_match_dir(match_dir: Path, out_dir: Path, gauss_sigma: float = GAUSS_
     total_fix = 0
     for oid, frames in sorted(by_id.items()):
         k = max(v.shape[0] for v in frames.values())
+        if k == 0:
+            continue
         arr = np.full((span, k, 2), np.nan, np.float64)
-        present = []
+        present = []            # (frame, 该帧原始行数)：写出时不能补成 k 行
         for fi, pts in frames.items():
             n = min(k, pts.shape[0])
             arr[fi - origin, :n] = pts[:n]
-            present.append(fi)
-        smoothed, n_fix, radius = smooth_animal(arr, gauss_sigma)
+            present.append((fi, n))
+
+        smoothed = smooth_all(arr[None])[0]
+        n_fix = _count_spikes(arr)
         total_fix += n_fix
-        id_dir = out_dir / f"id_{oid:02d}"
-        for fi in present:
-            _write_xy(id_dir / f"frameB_{fi:06d}_id_{oid:02d}_pred.txt", smoothed[fi - origin])
+
+        id_out = out_dir / f"id_{oid:02d}"
+        for fi, n in present:
+            _write_xy(id_out / f"frameB_{fi:06d}_id_{oid:02d}_pred.txt",
+                      smoothed[fi - origin, :n])
         per_id[str(oid)] = {
             "frames": len(present),
             "keypoints": int(k),
-            "body_radius_px": round(radius, 2),
             "spikes_replaced": int(n_fix),
         }
-        print(f"id_{oid:02d}  frames={len(present)}  radius={radius:.1f}px  spikes={n_fix}", flush=True)
 
     meta = {
-        "method": "hampel+centered_gaussian",
-        "hampel_half_frames": HAMPEL_HALF,
-        "hampel_nsig": HAMPEL_NSIG,
-        "floor_frac_of_body_radius": FLOOR_FRAC,
-        "gauss_sigma_frames": float(gauss_sigma),
+        "method": "despike+gauss_adaptive",
+        "despike_half_frames": DESPIKE_HALF,
+        "despike_max_dev_px": DESPIKE_MAX_DEV,
+        "body_slow_sigma": BODY_SLOW,
+        "tail_slow_sigma": TAIL_SLOW,
+        "tail_from_keypoint": TAIL_FROM,
+        "speed_v0": V0,
+        "speed_v1": V1,
         "source": str(match_dir),
         "spikes_replaced": int(total_fix),
         "ids": per_id,
@@ -254,19 +239,17 @@ def smooth_match_dir(match_dir: Path, out_dir: Path, gauss_sigma: float = GAUSS_
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="后处理平滑：Hampel 去跳点 + 居中高斯。不改原始预测。")
+    ap = argparse.ArgumentParser(description="后处理平滑：despike + 自适应高斯。不改原始预测。")
     ap.add_argument("--match-dir", required=True, type=Path,
                     help="推理输出目录，里面是 id_XX/frameB_*_pred.txt")
     ap.add_argument("--out", type=Path, default=None,
                     help="平滑结果目录，默认 <match-dir>_smooth")
-    ap.add_argument("--sigma", type=float, default=GAUSS_SIGMA,
-                    help="居中高斯的 σ，单位是帧，默认 2.5")
     args = ap.parse_args(argv)
     match_dir = args.match_dir.expanduser().resolve()
     out_dir = args.out.expanduser().resolve() if args.out else match_dir.parent / f"{match_dir.name}_smooth"
     if not match_dir.is_dir():
         ap.error(f"match dir not found: {match_dir}")
-    smooth_match_dir(match_dir, out_dir, gauss_sigma=float(args.sigma))
+    smooth_match_dir(match_dir, out_dir)
     return 0
 
 

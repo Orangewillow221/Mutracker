@@ -30,7 +30,7 @@ Web GUI 使用说明见 [WEB_GUIDE.md](WEB_GUIDE.md)；英文文档见 [README_E
 | `infer` | `--stage infer` | 从锚点帧向全视频双向传播关键点（前后两个方向；距离限制/他虫遮挡/描边全部 config 化） | 测试视频 mask + anchor JSON + ckpt | `outputs/<name>/match*/<video>/id_*/...pred.txt` |
 | `eval` | `--stage eval` | 稀疏 GT 上的 RMSE 与 HOTA | GT CSV + 预测 | `outputs/<name>/metrics*/{per_video.csv,summary.json}` |
 | `cycle` | `--stage cycle` | 循环一致性遮挡检测：反向匹配回锚点，回投距离 > `inference.cycle_thr` 判为遮挡 | 预测 + mask + ckpt | 同目录 `*_cycle.txt` sidecar（不改 pred） |
-| `smooth` | `--stage smooth` | 轨迹平滑：空间图平滑（按点序链式）+ Hampel 去跳点 + 自适应高斯；推理结束后自动执行 | 预测 | `outputs/<name>/match*/<video>_smooth/`（不改 pred） |
+| `smooth` | `--stage smooth` | 轨迹平滑：despike 去尖峰 + 自适应高斯（身体 σ=5、尾部 σ=2.5）（链式空间平滑默认关闭，可在设置页勾选开启）；推理结束后自动执行 | 预测 | `outputs/<name>/match*/<video>_smooth/`（不改 pred） |
 
 训练集/测试集由用户在 YAML 中直接给定，**项目不做任何数据划分**；标注通常只有 1 帧有关键点。
 
@@ -153,7 +153,7 @@ TAP_PYTHON_SLEAP=/path/to/envs/sleap/bin/python \
 ```
 
 `--stage all` 会按 `segment → prepare → train → infer → eval` 顺序执行。已完成的分割/推理目录自动跳过；
-`infer` 结束后会自动做遮挡检测（`cycle`）和轨迹平滑（`smooth`），平滑另写 `<video>_smooth`、原始预测不动；
+`infer` 结束后会先做轨迹平滑（`smooth`，另写 `<video>_smooth`、原始预测不动），再做遮挡检测（`cycle`）；
 需要单独重跑时显式 `--stage cycle` / `--stage smooth`。
 阶段断点在 `outputs/<name>/.markers/`，删除对应 `.done` 可重跑该阶段（详见「断点、重跑与排错」）。
 

@@ -6,6 +6,7 @@
   - preparation:   mask -> flat material -> 模拟 val 对
   - training:      EloFTR 训练超参
   - inference:     距离限制 / 他虫遮挡 / 描边 等全部推理参数
+  - postprocess:   推理后轨迹平滑（链式空间平滑默认关闭）
   - evaluation:    关键点定义与指标
 
 所有路径可以写绝对路径；以 "./" 或 ".." 开头的相对路径相对 YAML 文件所在
@@ -75,6 +76,10 @@ DEFAULTS: Dict[str, Any] = {
         "epochs": 600,
         "batch_size": 28,
         "seed": 42,
+        # 权重保存策略：best_last（best + last.ckpt，默认）/ best（只存 best）/ topk（旧行为）
+        "ckpt_save": "best_last",
+        # 续训：off（默认）/ auto（last 优先，否则 best）/ best / last / 具体 .ckpt 路径
+        "resume_from": "off",
         "ckpt_out": "outputs/training",
         "dataset_config": None,   # None = 由 prepare 阶段自动生成
         # 匹配方式（configs/loftr/ 下文件名，不含 .py）：
@@ -96,19 +101,33 @@ DEFAULTS: Dict[str, Any] = {
         "thr": 0.1,
         "step": 1,
         "always_return": True,
+        # 仅保留落在当前 ID mask（按 maskB_dilate 膨胀）内的点，mask 外的点写成 nan。
+        # 关闭时保持 always_return 的行为：每个关键点都原样返回。
+        "mask_filter": False,
+        # 匹配矩阵级 mask 约束：coarse 阶段候选格点、fine 阶段候选像素都限制在当前 ID mask
+        # （按 maskB_dilate 膨胀）内；不改输入图像。当前实现支持 sparse-query 匹配器。
+        "match_mask": False,
         "ckpt": "best",              # best 或具体 .ckpt 路径
         "match_out": "outputs/match",
         # 循环一致性（cycle 阶段）：回投距离 > 该值（832 像素空间）判为遮挡，
         # 可视化时画空心点。插件推荐 8。
         "cycle_thr": 8,
+        # 是否开启遮挡检测（cycle 一致性）：关闭后推理结束不再自动做反向匹配
+        "cycle_check": True,
         # 单模板模式：形态相同的动物只标一只，用它跟每帧每个实例分别匹配。
         # 开启时推理改用 shared_template_points（只含 1 个 ID 的标注）。
-        "shared_template": False,
+        # 注意：这里不能注入默认 False——缺省语义是"自动"（有单模板标注就用），
+        # 显式 False 才表示强制多模板；GUI 的开关会写入该键。
         # cycle 阶段用哪版 mask 做反向匹配；null = 跟推理一致（masks_for 的选择）。
         # 推理后重跑过分割时，旧 pred 可能对应旧 mask，可用它显式指定（如 masks）
         "cycle_masks_dir": None,
         # 质心点分支：代码保留，默认关闭（发布方法不含此增广）
         "centroid_dot": {"enabled": False, "marker": "circle", "radius_px": 4},
+    },
+    "postprocess": {
+        # 链式空间（Laplacian）平滑：按标注点序连成链，只移动度为 2 的中间点。
+        # 默认关闭：对身体弯曲的个体容易过度拉直；时间平滑（despike + 自适应高斯）始终执行。
+        "spatial_smooth": False,
     },
     "evaluation": {
         "keypoints_per_id": 3,       # 每只目标的关键点数（如线虫头/中/尾）
@@ -299,17 +318,20 @@ class ProjectConfig:
         need_frames = bool(stages & _STAGE_NEEDS_FRAMES)
         ic = self.raw.get("inference", {}) or {}
         shared_tmpl = _as_bool(ic.get("shared_template"))
+        legacy_present = "shared_template" in ic
         # 推理模式：auto = 逐视频看标注文件；on/off = 本次运行强制单/多模板
         mode = str(ic.get("shared_template_mode") or "").strip().lower()
         need_labels = sorted({k for s in stages for k in _STAGE_INPUTS.get(s, ())})
         infer_like = bool(stages & {"infer", "cycle"})
         single = mode == "on" or (not mode and shared_tmpl)
+        explicit_multi = mode == "off" or (not mode and legacy_present)
         if infer_like and single:
             # 单模板推理只需要「只含 1 个 ID」的那份标注，不再要求逐只 anchor
             need_labels = [l for l in need_labels if l != "anchor_points"]
             need_labels.append("shared_template_points")
-        elif infer_like and mode == "auto":
-            # 自动模式：每个视频用哪种标注由下面逐视频判断
+        elif infer_like and not explicit_multi:
+            # 自动模式（mode=auto，或未设置且没有 legacy 开关）：
+            # 每个视频用哪种标注由下面逐视频判断
             need_labels = [l for l in need_labels if l not in ("anchor_points", "shared_template_points")]
         problems = []
         for v in self.videos:
@@ -326,7 +348,7 @@ class ProjectConfig:
                         problems.append(f"[{v.name}] missing {label} (required for this stage)")
                 elif not pp.exists():
                     problems.append(f"[{v.name}] {label} not found: {pp}")
-            if infer_like and mode == "auto":
+            if infer_like and not single and not explicit_multi:
                 shared = v.shared_template_points
                 label = "shared_template_points" if (shared is not None and shared.is_file()) else "anchor_points"
                 pp = shared if label == "shared_template_points" else v.anchor_points

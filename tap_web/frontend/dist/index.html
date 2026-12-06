@@ -48,7 +48,12 @@
       <div v-for="p in projects" :key="p.name"
            @click="openProject(p.name)"
            :class="['px-3 py-2 border-b border-slate-700/50 cursor-pointer hover:bg-slate-700', curProject===p.name?'bg-slate-700':'']">
-        <div class="font-medium text-sm">{{ p.name }}</div>
+        <div class="flex items-center justify-between gap-2">
+          <div class="font-medium text-sm">{{ p.name }}</div>
+          <button @click.stop="deleteProject(p.name)"
+                  class="text-slate-500 hover:text-red-400 text-xs px-1 leading-none"
+                  title="删除整个项目（含仓库侧产物）">✕</button>
+        </div>
         <div class="text-xs text-slate-400 mt-0.5">videos {{ p.videos }} · ids {{ p.ids.length }}</div>
       </div>
     </div>
@@ -88,31 +93,9 @@
     <!-- 全局运行选项（三个页面共用） -->
     <div class="bg-slate-800 border-b border-slate-700 px-3 py-1.5 flex items-center gap-3 flex-wrap text-sm shrink-0">
       <button @click="refreshStatus" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1 text-xs">↻ 刷新状态</button>
-      <gpu-select v-model="gpuInput" :gpus="gpuList" :loading="gpuLoading" :error="gpuError"
-                  label="GPU"></gpu-select>
-      <details class="relative">
-        <summary class="cursor-pointer select-none bg-slate-900 rounded px-2 py-1 text-slate-300 text-xs flex items-center gap-1">
-          视频范围：<span class="text-sky-400">{{ runVideoSummary }}</span>
-        </summary>
-        <div class="absolute z-40 mt-1 w-72 bg-slate-900 border border-slate-600 rounded p-2 shadow-xl">
-          <div class="flex items-center gap-2 mb-1">
-            <button @click="selectAllRunVideos" class="text-[11px] px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600">全选</button>
-            <button @click="runVideos = []" class="text-[11px] px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600">清空(=全部)</button>
-          </div>
-          <label v-for="v in allVideoNames" :key="v" class="flex items-center gap-2 py-0.5 text-xs cursor-pointer">
-            <input type="checkbox" :checked="runVideos.includes(v)" @change="toggleRunVideo(v)" class="accent-sky-500">
-            <span class="font-mono">{{ v }}</span>
-            <span class="ml-auto text-[10px]"
-                  :class="trainVideoNames.includes(v) ? 'text-emerald-400' : 'text-amber-400'">
-              {{ trainVideoNames.includes(v) ? '训练+推理' : '仅推理' }}
-            </span>
-          </label>
-          <div class="text-[10px] text-slate-500 pt-1 mt-1 border-t border-slate-700 leading-relaxed">
-            只作用于 分割 / 推理 / 修正；prepare 与 train 始终按项目配置里的
-            train / test 角色执行。
-          </div>
-        </div>
-      </details>
+      <span class="text-[11px] text-slate-400">
+        运行范围跟随「标注」页当前视频：<span class="font-mono text-sky-300">{{ curVideo || '—' }}</span>
+      </span>
       <span class="text-xs text-slate-500 ml-auto font-mono truncate" :title="status.repo_root">repo: {{ shortPath(status.repo_root) }} · py: {{ status.python }}</span>
     </div>
 
@@ -232,9 +215,64 @@
             <label class="text-slate-400 text-xs">短名
               <input v-model="newVideo.name" class="block bg-slate-900 rounded px-2 py-1 mt-1" placeholder="可留空">
             </label>
-            <button @click="addVideo" class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1">添加</button>
+            <button @click="addVideo" :disabled="newVideoBusy"
+                    class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 disabled:opacity-40">
+              {{ newVideoBusy ? '导入中…' : '添加' }}
+            </button>
           </div>
           <div v-if="newVideoError" class="text-xs text-red-400 mt-2">{{ newVideoError }}</div>
+          <div v-if="newVideoBusy" class="mt-2">
+            <div class="flex justify-between text-[11px] text-slate-400 mb-0.5">
+              <span>{{ newVideoProg.label || '准备导入…' }}</span>
+              <span class="font-mono">{{ newVideoProg.pct }}%</span>
+            </div>
+            <div class="h-1.5 bg-slate-900 rounded overflow-hidden">
+              <div class="h-full bg-sky-500 transition-all duration-300"
+                   :style="{width: newVideoProg.pct + '%'}"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="bg-slate-800 border border-slate-700 rounded p-3">
+          <h3 class="text-sm font-semibold mb-2">导入已有 ckpt（跳过训练）</h3>
+          <div class="flex items-end gap-2 flex-wrap text-sm">
+            <label class="text-slate-400 text-xs flex-1 min-w-64">ckpt 文件（绝对路径）
+              <div class="flex gap-1 items-center mt-1">
+                <input v-model="newCkpt.path" class="block flex-1 bg-slate-900 rounded px-2 py-1 font-mono"
+                       placeholder="/path/to/epoch=xxx-val_loss=x.xxx.ckpt">
+                <button @click="scanCkpts" :disabled="ckptScanning"
+                        class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">
+                  {{ ckptScanning ? '扫描中…' : '扫描…' }}
+                </button>
+              </div>
+            </label>
+            <label class="text-slate-400 text-xs">匹配方式
+              <select v-model="newCkpt.modelConfig" class="block bg-slate-900 rounded px-2 py-1 mt-1">
+                <option value="auto">自动识别（按训练目录名）</option>
+                <option value="eloftr_full">原版 eloftr_full</option>
+                <option value="eloftr_full_sparse">加速版 eloftr_full_sparse</option>
+                <option value="inherit">继承训练配置</option>
+              </select>
+            </label>
+            <button @click="importCkpt" :disabled="ckptBusy"
+                    class="bg-emerald-600 hover:bg-emerald-500 rounded px-3 py-1 disabled:opacity-40">
+              {{ ckptBusy ? '导入中…' : '导入 ckpt' }}
+            </button>
+          </div>
+          <div v-if="ckptCands.length" class="mt-2">
+            <select v-model="newCkpt.pick" @change="pickCkptCandidate"
+                    class="w-full bg-slate-900 rounded px-2 py-1 text-xs font-mono">
+              <option value="">选择扫描到的 ckpt（{{ ckptCands.length }} 个）</option>
+              <option v-for="c in ckptCands" :key="c.path" :value="c.path">
+                {{ c.exp }} / {{ c.version }} / {{ c.name }}（{{ c.size_mb }} MB）
+              </option>
+            </select>
+          </div>
+          <div class="text-xs text-slate-500 mt-1">
+            导入后写入 project.yaml 的 inference.ckpt，推理将直接使用该权重，无需先训练。
+            当前推理 ckpt：{{ ckptCurrent || '（点击「扫描…」查看）' }}
+          </div>
+          <div v-if="ckptMsg" class="text-xs mt-2" :class="ckptOk ? 'text-emerald-400' : 'text-red-400'">{{ ckptMsg }}</div>
         </section>
       </div>
     </div><!-- /页① 加载视频 -->
@@ -340,19 +378,14 @@
                   class="bg-red-700 hover:bg-red-600 rounded px-3 py-1 text-sm font-medium">■ 取消分割</button>
         </template>
         <template v-else>
-          <select v-if="segStage"
-                  v-model="clearVideo['segment']"
-                  class="bg-slate-900 border border-slate-600 rounded px-1 py-1 text-[11px] text-slate-300"
-                  title="清空范围：默认删除分割全部视频的产物；选某个视频则只删这个视频的产物">
-            <option value="">全部视频</option>
-            <option v-for="v in allVideoNames" :key="v" :value="v">{{ v }}</option>
-          </select>
           <button v-if="segStage && (segStage.done || stageHasAny(segStage))"
-                  @click="clearStage('segment', clearVideo['segment'] || '')"
+                  @click="clearStage('segment', curVideo || '')"
                   class="bg-slate-700 hover:bg-red-600 rounded px-2 py-1 text-xs"
-                  title="删除分割产物，以便重新运行">清空</button>
+                  :title="curVideo ? `删除视频 ${curVideo} 的分割产物` : '删除全部分割产物'">清空</button>
           <button v-if="segStage && (segStage.done || stageHasAny(segStage))" @click="openSegPreview()"
                   class="bg-violet-600 hover:bg-violet-500 rounded px-3 py-1 text-sm">🔍 分割预览</button>
+          <gpu-select v-model="stageGpus['segment']" :gpus="gpuList" :loading="gpuLoading" :error="gpuError"
+                      label="GPU" compact></gpu-select>
           <button @click="runStage('segment')"
                   :class="segStage && segStage.ready ? 'bg-sky-600 hover:bg-sky-500' : 'bg-amber-700 hover:bg-amber-600'"
                   class="rounded px-3 py-1 text-sm font-medium"
@@ -501,20 +534,23 @@
 
       <aside class="w-56 xl:w-64 bg-slate-800 border-l border-slate-700 flex flex-col shrink-0">
         <div class="p-3 border-b border-slate-700">
-          <div class="text-xs text-slate-400 mb-2">选择 ID（点击画布为该 ID 添加点）</div>
+          <div class="text-xs text-slate-400 mb-2">
+            {{ isSingleTemplate ? '模板点（无需选择 ID，推理时自动匹配各实例）' : '选择 ID（点击画布为该 ID 添加点）' }}
+          </div>
           <label class="flex items-start gap-1 text-[11px] text-slate-300 mb-2 cursor-pointer select-none"
                  title="开启后点击已有点只做选中/删除，不会新增点；关闭时点击总是新增点，因此不同 ID 可以在同一位置各标一个点">
             <input type="checkbox" v-model="selectMode" class="accent-sky-500 mt-0.5">
             <span>选择模式<span class="text-slate-500">（只选点，不新增）</span></span>
           </label>
-          <div class="grid grid-cols-4 gap-2" v-if="ids.length">
+          <div class="grid grid-cols-4 gap-2" v-if="ids.length && !isSingleTemplate">
             <button v-for="id in ids" :key="id"
                     @click="curId=id; redraw()"
                     :class="['rounded py-1 text-sm font-medium border-2', curId===id?'selected-id':'opacity-80 hover:opacity-100']"
                     :style="{backgroundColor: idColor(id)}">{{ id }}</button>
           </div>
-          <div v-else class="text-xs text-slate-500 mb-2">还没有 ID</div>
-          <div class="mt-2 flex gap-1 flex-wrap">
+          <div v-else-if="!isSingleTemplate" class="text-xs text-slate-500 mb-2">还没有 ID</div>
+          <div v-else class="text-[11px] text-amber-300 mb-1">点会自动记录为模板，不需要为每只动物分别标注。</div>
+          <div class="mt-2 flex gap-1 flex-wrap" v-if="!isSingleTemplate">
             <button @click="addNewId()"
                     class="bg-emerald-700 hover:bg-emerald-600 rounded px-2 py-1 text-xs font-medium">➕ 新增 ID</button>
             <button @click="renameId()" :disabled="!curId"
@@ -524,7 +560,7 @@
           </div>
         </div>
         <div class="p-3 border-b border-slate-700 text-xs overflow-y-auto">
-          <div class="text-slate-400 mb-2">当前点</div>
+          <div class="text-slate-400 mb-2">{{ isSingleTemplate ? '模板点' : '当前点' }}</div>
           <div v-if="curId && (allPoints[curId]||[]).length">
             <div v-for="(pt, i) in allPoints[curId]" :key="i"
                  @click="selectPoint(curId, i)"
@@ -551,7 +587,7 @@
           <div>左键 添加点 · 点已有点=选中</div>
           <div>Delete 删除选中点</div>
           <div>右键 删除最后</div>
-          <div>1-9 切换 ID</div>
+          <div v-if="!isSingleTemplate">1-9 切换 ID</div>
           <div>Ctrl+S 保存</div>
           <div>Ctrl+Z 撤销 · Ctrl+Y 重做</div>
           <div v-if="kind==='correct_points'" class="mt-2 text-violet-300">
@@ -695,10 +731,34 @@
             <span class="font-semibold text-sm">{{ s.label }}</span>
             <span v-if="s.done" class="badge bg-emerald-900/60 text-emerald-300">已完成</span>
             <span v-if="s.active_job" class="badge bg-sky-900/60 text-sky-300">运行中</span>
-            <span v-if="!s.ready && !s.active_job" class="badge bg-amber-900/60 text-amber-300">未就绪</span>
-            <span v-if="s.ready && !s.done && !s.active_job" class="badge bg-slate-700 text-slate-300">可运行</span>
+            <span v-if="s.key === 'cycle' && s.enabled === false" class="badge bg-slate-700 text-slate-400">已关闭</span>
+            <span v-if="!s.ready && !s.active_job && !(s.key === 'cycle' && s.enabled === false)" class="badge bg-amber-900/60 text-amber-300">未就绪</span>
+            <span v-if="s.ready && !s.done && !s.active_job && !(s.key === 'cycle' && s.enabled === false)" class="badge bg-slate-700 text-slate-300">可运行</span>
             <div class="ml-auto flex gap-2 items-center">
               <span v-if="s.key === 'segment'" class="text-[10px] text-slate-500">仅用第一张卡</span>
+              <label v-if="s.key === 'train'" class="text-[11px] text-slate-300 flex items-center gap-1"
+                     title="从已有 checkpoint 续训（优先 last.ckpt，其次 best），保留优化器状态和已跑 epoch；epochs 需大于已训练轮数">
+                <input type="checkbox" v-model="resumeTrain" class="accent-sky-600">续训
+              </label>
+              <template v-if="s.key === 'train'">
+                <label class="text-[11px] text-slate-300 flex items-center gap-1"
+                       title="从本项目 best ckpt 初始化，只跑指定轮数：weights-only、关闭 warmup、学习率 ×0.1，不恢复优化器/epoch">
+                  微调
+                  <input type="number" min="1" max="200" v-model.number="finetuneEpochs"
+                         class="w-12 bg-slate-900 border border-slate-600 rounded px-1 py-0.5 text-[11px] text-slate-200">
+                  轮
+                </label>
+                <button v-if="!s.active_job" @click="runFinetune()"
+                        class="bg-emerald-700 hover:bg-emerald-600 rounded px-2 py-1 text-xs font-medium"
+                        title="从本项目 best ckpt 做小步微调（默认 20 轮），新建一个 version 目录">
+                  ⚡ 微调
+                </button>
+              </template>
+              <span v-if="['segment','infer','cycle'].includes(s.key)"
+                    class="text-[10px] text-slate-400 font-mono"
+                    :title="'运行范围跟随「标注」页当前视频'">
+                视频 {{ curVideo || '—' }}
+              </span>
               <gpu-select v-model="stageGpus[s.key]" :gpus="gpuList" :loading="gpuLoading" :error="gpuError"
                           label="GPU" compact></gpu-select>
               <button v-if="s.done && s.key === 'segment'" @click="openSegPreview()"
@@ -715,7 +775,21 @@
               <button v-if="(s.done || stageHasAny(s)) && !s.active_job" @click="clearStage(s.key, clearVideo[s.key] || '')"
                       class="bg-slate-700 hover:bg-red-600 rounded px-2 py-1 text-xs"
                       title="删除该阶段产物，以便重新运行">清空</button>
-              <button v-if="!s.active_job" @click="runStage(s.key)"
+              <template v-if="s.key === 'infer' && !s.active_job">
+                <button @click="runStage('infer', false)"
+                        class="rounded px-3 py-1 text-xs font-medium"
+                        :class="(s.detail.mode_ready && s.detail.mode_ready.multi) ? 'bg-sky-600 hover:bg-sky-500' : 'bg-amber-700 hover:bg-amber-600'"
+                        :title="(s.detail.mode_ready && s.detail.mode_ready.multi) ? '用「标注全部动物」的逐只 anchor 点跑多模板推理' : '多模板缺少逐只 anchor 标注：请先在「标注全部动物」中保存'">
+                  ▶ 多模板推理
+                </button>
+                <button @click="runStage('infer', true)"
+                        class="rounded px-3 py-1 text-xs font-medium"
+                        :class="(s.detail.mode_ready && s.detail.mode_ready.single) ? 'bg-amber-600 hover:bg-amber-500' : 'bg-amber-700 hover:bg-amber-600'"
+                        :title="(s.detail.mode_ready && s.detail.mode_ready.single) ? '用「标注单只动物」的单模板点跑单模板推理' : '单模板缺少模板标注：请先在「标注单只动物」中保存'">
+                  ▶ 单模板推理
+                </button>
+              </template>
+              <button v-else-if="!s.active_job && !(s.key === 'cycle' && s.enabled === false)" @click="runStage(s.key)"
                       :class="s.ready
                         ? 'bg-sky-600 hover:bg-sky-500'
                         : 'bg-amber-700 hover:bg-amber-600'"
@@ -855,20 +929,15 @@
       <span v-if="annoKindActive==='shared_template_points' && videoSelected"
             class="ml-2 text-xs text-amber-300 bg-slate-900 rounded px-2 py-1"
             title="形态相同的动物只用这一套点；推理时逐帧与每个实例分别匹配">
-        只标 1 只动物（当前选中的 ID 即模板），保存后其余 ID 的点将被忽略
+        无需选择 ID：点会自动记录为模板，推理时逐实例自适应匹配；其余 ID 的点保存时忽略
       </span>
       <div class="ml-auto flex items-center gap-2">
-        <select v-if="inferStage && !inferStage.active_job"
-                v-model="clearVideo['infer']"
-                class="bg-slate-900 border border-slate-600 rounded px-1 py-1 text-[11px] text-slate-300"
-                title="清空范围：默认删除推理全部视频的产物（含遮挡检测/平滑）；选某个视频则只删这个视频的产物">
-          <option value="">全部视频</option>
-          <option v-for="v in allVideoNames" :key="v" :value="v">{{ v }}</option>
-        </select>
         <button v-if="inferStage && !inferStage.active_job && (inferStage.done || stageHasAny(inferStage))"
-                @click="clearStage('infer', clearVideo['infer'] || '')"
+                @click="clearStage('infer', curVideo || '')"
                 class="bg-slate-700 hover:bg-red-600 rounded px-2 py-1 text-xs"
-                title="删除推理产物（含遮挡检测和平滑），以便重新运行">清空</button>
+                :title="curVideo ? `删除视频 ${curVideo} 的推理产物（含遮挡检测和平滑）` : '删除全部推理产物（含遮挡检测和平滑）'">清空</button>
+        <gpu-select v-model="stageGpus['infer']" :gpus="gpuList" :loading="gpuLoading" :error="gpuError"
+                    label="GPU" compact></gpu-select>
         <template v-if="inferStage && inferStage.active_job && (!activeJob || activeJob.stage === 'infer')">
           <span class="text-xs text-sky-300">推理中（含遮挡检测）…</span>
           <button @click="cancelJob(inferStage.active_job)"
@@ -876,12 +945,12 @@
         </template>
         <button v-else-if="annoKindActive==='anchor_points'" @click="runStage('infer', false)"
                 class="bg-sky-600 hover:bg-sky-500 rounded px-3 py-1 text-sm font-medium"
-                title="用「标注全部动物」的逐只 anchor 点跑多模板推理，结束后自动做遮挡检测；数据集未准备时会先自动跑 prepare">
+                title="用「标注全部动物」的逐只 anchor 点跑多模板推理，结束后自动做遮挡检测（可在设置中关闭）；数据集未准备时会先自动跑 prepare">
           ▶ 运行多模板推理
         </button>
         <button v-else-if="annoKindActive==='shared_template_points'" @click="runStage('infer', true)"
                 class="bg-amber-600 hover:bg-amber-500 rounded px-3 py-1 text-sm font-medium"
-                title="用「标注单只动物」的模板点跑单模板推理，结束后自动做遮挡检测；数据集未准备时会先自动跑 prepare">
+                title="用「标注单只动物」的模板点跑单模板推理，结束后自动做遮挡检测（可在设置中关闭）；数据集未准备时会先自动跑 prepare">
           ▶ 运行单模板推理
         </button>
       </div>
@@ -1002,20 +1071,23 @@
 
       <aside class="w-56 xl:w-64 bg-slate-800 border-l border-slate-700 flex flex-col shrink-0">
         <div class="p-3 border-b border-slate-700">
-          <div class="text-xs text-slate-400 mb-2">选择 ID（点击画布为该 ID 添加点）</div>
+          <div class="text-xs text-slate-400 mb-2">
+            {{ isSingleTemplate ? '模板点（无需选择 ID，推理时自动匹配各实例）' : '选择 ID（点击画布为该 ID 添加点）' }}
+          </div>
           <label class="flex items-start gap-1 text-[11px] text-slate-300 mb-2 cursor-pointer select-none"
                  title="开启后点击已有点只做选中/删除，不会新增点；关闭时点击总是新增点，因此不同 ID 可以在同一位置各标一个点">
             <input type="checkbox" v-model="selectMode" class="accent-sky-500 mt-0.5">
             <span>选择模式<span class="text-slate-500">（只选点，不新增）</span></span>
           </label>
-          <div class="grid grid-cols-4 gap-2" v-if="ids.length">
+          <div class="grid grid-cols-4 gap-2" v-if="ids.length && !isSingleTemplate">
             <button v-for="id in ids" :key="id"
                     @click="curId=id; redraw()"
                     :class="['rounded py-1 text-sm font-medium border-2', curId===id?'selected-id':'opacity-80 hover:opacity-100']"
                     :style="{backgroundColor: idColor(id)}">{{ id }}</button>
           </div>
-          <div v-else class="text-xs text-slate-500 mb-2">还没有 ID</div>
-          <div class="mt-2 flex gap-1 flex-wrap">
+          <div v-else-if="!isSingleTemplate" class="text-xs text-slate-500 mb-2">还没有 ID</div>
+          <div v-else class="text-[11px] text-amber-300 mb-1">点会自动记录为模板，不需要为每只动物分别标注。</div>
+          <div class="mt-2 flex gap-1 flex-wrap" v-if="!isSingleTemplate">
             <button @click="addNewId()"
                     class="bg-emerald-700 hover:bg-emerald-600 rounded px-2 py-1 text-xs font-medium">➕ 新增 ID</button>
             <button @click="renameId()" :disabled="!curId"
@@ -1025,7 +1097,7 @@
           </div>
         </div>
         <div class="p-3 border-b border-slate-700 text-xs overflow-y-auto">
-          <div class="text-slate-400 mb-2">当前点</div>
+          <div class="text-slate-400 mb-2">{{ isSingleTemplate ? '模板点' : '当前点' }}</div>
           <div v-if="curId && (annoBag[curId]||[]).length">
             <div v-for="(pt, i) in annoBag[curId]" :key="i"
                  @click="annoSelect(curId, i)"
@@ -1051,14 +1123,14 @@
           <div>左键 添加点 · 点已有点=选中</div>
           <div>Delete 删除选中点</div>
           <div>右键 删除最后</div>
-          <div>1-9 切换 ID</div>
+          <div v-if="!isSingleTemplate">1-9 切换 ID</div>
           <div>Ctrl+S 保存</div>
           <div>Ctrl+Z 撤销 · Ctrl+Y 重做</div>
           <div v-if="kind==='result_points'" class="mt-2 text-rose-300">
             结果修正：点预测点选中，再点正确位置或拖动；保存写入预测文件。
           </div>
           <div v-if="kind==='shared_template_points'" class="mt-2 text-amber-300">
-            单模板：只在当前 ID 上标一只动物，其余 ID 的点保存时被忽略。
+            单模板：点会自动记录为模板，推理时逐个实例自适应匹配；不需要选择 ID，其他 ID 的点保存时忽略。
           </div>
         </div>
       </aside>
@@ -1128,6 +1200,10 @@
             <input type="checkbox" v-model="pvHollow" @change="loadPredFrames" class="accent-sky-500">
             遮挡空心
           </label>
+          <label class="text-slate-400 flex items-center gap-1" title="被判为遮挡的点直接不画（优先于「遮挡空心」）">
+            <input type="checkbox" v-model="pvHideOccluded" @change="loadPredFrames" class="accent-sky-500">
+            隐藏遮挡点
+          </label>
           <label class="text-slate-400" title="cycle 距离阈值（832 像素空间）">阈值
             <input type="number" step="0.5" min="0" v-model.number="pvCycleThr" @change="loadPredFrames"
                    class="bg-slate-900 rounded px-2 py-1 w-16">
@@ -1180,6 +1256,10 @@
               <option :value="20">20</option>
               <option :value="30">30</option>
             </select>
+          </label>
+          <label class="text-slate-400 flex items-center gap-1" title="被判为遮挡的点直接不画，而不是画空心点">
+            <input type="checkbox" v-model="rv.hideOccluded" class="accent-sky-500">
+            遮挡点不显示
           </label>
           <button @click="renderVideo" :disabled="rv.busy"
                   class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 rounded px-3 py-1 text-sm font-medium">
@@ -1417,7 +1497,7 @@
       <div class="flex-1 overflow-auto flex items-center justify-center bg-black p-3 min-h-[400px]">
         <div v-if="seg.loading" class="text-slate-500">加载中…</div>
         <div v-else-if="seg.error" class="text-red-400 text-sm">{{ seg.error }}</div>
-        <img v-else-if="seg.imgUrl" :src="seg.imgUrl" @load="onSegImgLoad" class="max-w-full max-h-[80vh] rounded shadow-2xl" alt="seg overlay">
+        <img v-else-if="seg.imgUrl" :src="seg.imgUrl" @load="onSegImgLoad" @error="onSegImgError" class="max-w-full max-h-[80vh] rounded shadow-2xl" alt="seg overlay">
         <div v-else class="text-slate-600">选视频和帧号</div>
       </div>
       <div class="px-4 py-1 border-t border-slate-700 text-[11px] text-slate-500 font-mono">
@@ -1468,6 +1548,13 @@ const GpuSelect = {
   },
   emits: ['update:modelValue'],
   created() { this.uid = ++_gpuUidSeq; },
+  data() { return { panelStyle: null }; },
+  watch: {
+    open(v) {
+      if (v) { this.$nextTick(() => this.reposition()); }
+      else { this.panelStyle = null; }
+    },
+  },
   computed: {
     open: {
       get() { return _gpuOpen.value === this.uid; },
@@ -1499,9 +1586,43 @@ const GpuSelect = {
     },
     clearSel() { this.$emit('update:modelValue', []); },
     onDocClick(e) { if (this.$el && !this.$el.contains(e.target)) this.open = false; },
+    // 下拉用 position:fixed 定位，按触发器矩形计算并夹在视口内，
+    // 避免按钮贴边时面板跑出屏幕（左侧按钮向左溢出、底部按钮向下溢出）。
+    reposition() {
+      if (!this.open) return;
+      const btn = this.$el && this.$el.querySelector('button');
+      const panel = this.$refs.panel;
+      if (!btn || !panel) return;
+      const r = btn.getBoundingClientRect();
+      const vw = window.innerWidth, vh = window.innerHeight;
+      const W = Math.min(288, vw - 16);
+      const contentH = panel.scrollHeight || 280;
+      const maxH = Math.min(contentH, vh - 24);
+      let left;
+      if (r.right - W >= 8) left = r.right - W;          // 向左展开
+      else if (r.left + W <= vw - 8) left = r.left;      // 向右展开
+      else left = Math.max(8, vw - W - 8);                // 夹到视口
+      const spaceBelow = vh - r.bottom - 8;
+      const spaceAbove = r.top - 8;
+      let top;
+      if (spaceBelow >= maxH || spaceBelow >= spaceAbove) {
+        top = r.bottom + 4;
+      } else {
+        top = Math.max(8, r.top - 4 - Math.min(maxH, spaceAbove));
+      }
+      this.panelStyle = { left: left + 'px', top: top + 'px', width: W + 'px', maxHeight: maxH + 'px' };
+    },
   },
-  mounted() { document.addEventListener('click', this.onDocClick); },
-  unmounted() { document.removeEventListener('click', this.onDocClick); },
+  mounted() {
+    document.addEventListener('click', this.onDocClick);
+    window.addEventListener('resize', this.reposition);
+    window.addEventListener('scroll', this.reposition, true);
+  },
+  unmounted() {
+    document.removeEventListener('click', this.onDocClick);
+    window.removeEventListener('resize', this.reposition);
+    window.removeEventListener('scroll', this.reposition, true);
+  },
   template: `
     <div class="relative inline-block">
       <button type="button" @click.stop="open = !open"
@@ -1511,8 +1632,8 @@ const GpuSelect = {
         <span :class="sel.length ? 'text-emerald-300' : 'text-slate-500'">{{ text }}</span>
         <span class="text-slate-500 text-[10px]">▾</span>
       </button>
-      <div v-if="open" @click.stop
-           class="absolute right-0 z-40 mt-1 w-72 bg-slate-900 border border-slate-600 rounded-lg shadow-xl p-2">
+      <div v-if="open" ref="panel" @click.stop :style="panelStyle"
+           class="fixed z-40 overflow-y-auto bg-slate-900 border border-slate-600 rounded-lg shadow-xl p-2">
         <div class="flex items-center justify-between px-1 pb-1 mb-1 border-b border-slate-700">
           <span class="text-[11px] text-slate-400">选择 GPU（可多选）</span>
           <button @click="open = false" class="text-[11px] text-slate-500 hover:text-slate-300">✕</button>
@@ -1560,7 +1681,7 @@ window.__tapApp = createApp({
     const INFER_KINDS = ['anchor_points', 'shared_template_points', 'result_points'];
     let _lastAnnoPage = 'segment';
     const kindSeg = ref('prompt_points');
-    const kindInf = ref('anchor_points');
+    const kindInf = ref('shared_template_points');
     const kind = computed({
       get() {
         if (tab.value === 'segment') return kindSeg.value;
@@ -1641,9 +1762,22 @@ window.__tapApp = createApp({
     const cvFix = ref(null);
     const cvPred = ref(null);
     // 页④ 顶部画布最近一次使用的标注类型，切到预测修正后再切回来用它
-    const lastAnnoKind = ref('anchor_points');
+    const lastAnnoKind = ref('shared_template_points');
     // 顶部标注工具条的“当前标注类型”：处在预测修正时仍显示上一次的标注类型
     const annoKindActive = computed(() => kind.value === 'result_points' ? lastAnnoKind.value : kind.value);
+    const isSingleTemplate = computed(() => kind.value === 'shared_template_points');
+
+    // 单模板没有“选哪个 ID”的含义：优先沿用已有模板点所属 ID，否则固定用第一个 ID 存储
+    function _ensureTemplateId() {
+      if (!isSingleTemplate.value) return;
+      const bag = store.value[vkey()]?.['shared_template_points'] || {};
+      for (const f of Object.keys(bag)) {
+        for (const [id, pts] of Object.entries(bag[f] || {})) {
+          if (Array.isArray(pts) && pts.length) { curId.value = Number(id); return; }
+        }
+      }
+      if (ids.value.length && !ids.value.includes(curId.value)) curId.value = ids.value[0];
+    }
     // 顶部侧栏始终显示顶部画布对应的标注点（预测修正时回退到上次标注类型）
     const annoBag = computed(() => bagForKind(annoKindActive.value));
     async function ensureAnnoKind() {
@@ -1925,9 +2059,7 @@ window.__tapApp = createApp({
     const gpuList = ref([]);
     const gpuLoading = ref(false);
     const gpuError = ref('');
-    // 全局 GPU（"运行全部"按钮 + 各阶段卡片未选择时的 fallback）；数组 = 支持多卡
-    const gpuInput = ref(['0']);
-    // 每阶段独立 GPU：空数组 = 用全局 gpuInput
+    // 每阶段独立 GPU；未选时回退到 "0"（"运行全部"取各阶段选择的并集）
     const STAGE_KEYS = ['segment','prepare','train','infer','cycle'];
     const stageGpus = ref(Object.fromEntries(STAGE_KEYS.map(k => [k, []])));
 
@@ -1945,44 +2077,29 @@ window.__tapApp = createApp({
       }
     }
 
-    // 阶段 GPU → "0,1"：阶段自己的选择优先，空则全局，全局也空则兜底 "0"
+    // 阶段 GPU → "0,1"：阶段自己的选择优先；"运行全部"用各阶段选择的并集
     function _gpuStr(stage) {
       const sel = stageGpus.value[stage] || [];
       if (sel.length) return sel.join(',');
-      return (gpuInput.value || []).join(',') || '0';
+      if (stage === 'all') {
+        const merged = [...new Set(Object.values(stageGpus.value).flat())];
+        if (merged.length) return merged.join(',');
+      }
+      return '0';
     }
-    const runVideos = ref([]);          // 本次运行参与的视频；空 = 全部
+    const resumeTrain = ref(false);     // 训练卡：从已有 ckpt 续训（auto = last 优先，否则 best）
+    const finetuneEpochs = ref(20);     // 训练卡：微调轮数（weights-only + 关闭 warmup + LR×0.1）
     const clearVideo = ref({});         // 各阶段清空范围：'' = 全部视频，否则只清该视频
-    const runVideoSummary = computed(() => {
-      const total = allVideoNames.value.length;
-      const n = runVideos.value.length;
-      if (!total || !n || n === total) return `全部（${total}）`;
-      if (n === 1) return runVideos.value[0];
-      return `已选 ${n}/${total}`;
-    });
-    function toggleRunVideo(name) {
-      const s = new Set(runVideos.value);
-      s.has(name) ? s.delete(name) : s.add(name);
-      runVideos.value = [...s];
-      refreshStatus();
-    }
-    function selectAllRunVideos() {
-      runVideos.value = allVideoNames.value.slice();
-      refreshStatus();
-    }
-    // 只有「部分选择」才传 --only；全选/清空都表示处理全部视频
+    // 运行范围跟随「标注」页当前视频；未选视频时表示全部
     function onlyPayload() {
-      const total = allVideoNames.value.length;
-      const sel = runVideos.value;
-      if (!sel.length || sel.length >= total) return null;
-      return sel.slice();
+      return curVideo.value ? [curVideo.value] : null;
     }
     // 依据训练卡选中的 GPU 可用显存给出经验 batch_size 建议
     // 系数：eloftr_full 实测 batch=4 在 48GB 卡跑通（约 12GB/batch）；稀疏/加速版可更大
     const ELOFTR_GB_PER_BATCH = 12;
     const batchSuggestion = computed(() => {
       const sel = (stageGpus.value['train'] && stageGpus.value['train'].length)
-        ? stageGpus.value['train'] : gpuInput.value;
+        ? stageGpus.value['train'] : ['0'];
       const ids = (sel || []).map(String);
       const cards = gpuList.value.filter(g => ids.includes(String(g.index)));
       if (!cards.length) return null;
@@ -2010,7 +2127,8 @@ window.__tapApp = createApp({
     const results = ref({ artifacts: null, metrics: null, trajectories: null });
     const pv = ref({ video: '', id: '', ids: [], allIds: true, frames: [], predGroups: [],
                      idx: 0, imgUrl: '', error: '', pointsById: [] });
-    const rv = ref({ video: '', trail: 15, fps: 10, busy: false, ok: false, msg: '',
+    const rv = ref({ video: '', trail: 15, fps: 10, hideOccluded: false,
+                     busy: false, ok: false, msg: '',
                      prog: { pct: 0, label: '', elapsed: 0 } });
     // 分割预览
     const seg = ref({
@@ -2027,6 +2145,7 @@ window.__tapApp = createApp({
     const pvFrameNames = ref([]);
     // 循环一致性遮挡：cycle > 阈值 → 空心点
     const pvHollow = ref(true);
+    const pvHideOccluded = ref(false);
     const pvCycleThr = ref(8);
     const pvVideoOptions = computed(() =>
       (results.value.trajectories?.videos || []).filter(v => v.exists));
@@ -2034,10 +2153,20 @@ window.__tapApp = createApp({
     // ===== 设置 =====
     const newVideo = ref({ role: 'train', frames: '', name: '' });
     const newVideoError = ref('');
+    const newVideoBusy = ref(false);
+    const newVideoProg = ref({ pct: 0, label: '' });
     const newVidFile = ref({ role: 'train', path: '', name: '', fps: '', workers: '' });
     const vidFileBusy = ref(false);
     const vidFileMsg = ref('');
     const vidFileOk = ref(false);
+    // 导入已有 ckpt（跳过训练直接推理）
+    const newCkpt = ref({ path: '', pick: '', modelConfig: 'auto' });
+    const ckptBusy = ref(false);
+    const ckptScanning = ref(false);
+    const ckptMsg = ref('');
+    const ckptOk = ref(false);
+    const ckptCands = ref([]);
+    const ckptCurrent = ref('');
     const configSaved = ref(false);
 
     // ===== 浏览候选（替代手输绝对路径） =====
@@ -2071,6 +2200,12 @@ window.__tapApp = createApp({
         hint: '默认关闭：修正后直接删除过期的 masks_swapfix，prepare 使用修正后的 masks；勾选则每次修正都重跑 fix_id_swaps' },
       { key: 'epochs', label: '训练 epochs', path: 'training.epochs', type: 'number',
         hint: 'EloFTR 训练总轮数，默认 400' },
+      { key: 'ckpt_save', label: '训练权重保存策略', path: 'training.ckpt_save', type: 'select', options: [
+          { value: 'best_last', label: 'best + last（推荐，约 0.37 GB/次）' },
+          { value: 'best', label: '仅 best（最省，约 0.18 GB/次）' },
+          { value: 'topk', label: 'top-10 + last（旧行为，约 2 GB/次）' },
+        ],
+        hint: '只保留验证集最优权重；best_last 额外保留 last.ckpt 用于崩溃后续训。只影响之后新跑的 train，已有 ckpt 不动' },
       { key: 'batch_size', label: '训练 batch_size', path: 'training.batch_size', type: 'number',
         hint: '每卡每步样本数；显存不足时调小（如 24G 卡试 1~2）' },
       { key: 'prep_workers', label: '准备数据集并行进程（0 或缺省 = 自动）', path: 'preparation.workers', type: 'number',
@@ -2104,6 +2239,17 @@ window.__tapApp = createApp({
         hint: '限制相邻帧匹配点的搜索半径，减少跳变/误匹配；auto 用相邻帧位移 p99.9×2' },
       { key: 'ckpt', label: '推理 ckpt', path: 'inference.ckpt', type: 'text',
         hint: '推理权重：best=自动选 snapshot-best，或填具体 .ckpt 路径' },
+      { key: 'spatial_smooth', label: '平滑 链式空间平滑（Laplacian）', path: 'postprocess.spatial_smooth', type: 'checkbox',
+        hint: '默认关闭，只做 despike + 自适应高斯（身体 σ=5、尾部 σ=2.5）；勾选后额外按点序链做空间平滑，身体弯曲时可能被过度拉直' },
+      { key: 'cycle_check', label: '推理 遮挡检测（cycle 一致性）', path: 'inference.cycle_check', type: 'checkbox',
+        default: true,
+        hint: '默认开启：推理结束后自动做一次反向匹配，标记遮挡点。耗时约等于一次推理；关闭后推理只输出预测轨迹，不做遮挡判定（之后仍可手动运行 cycle 阶段）' },
+      { key: 'mask_filter', label: '推理 仅保留 mask 内的点', path: 'inference.mask_filter', type: 'checkbox',
+        default: false,
+        hint: '开启后，落在当前 ID mask（膨胀 6 px，即 inference.maskB_dilate）之外的点在 pred.txt 中记为 nan；关闭则每个关键点都原样返回' },
+      { key: 'match_mask', label: '推理 只在 mask 内匹配（匹配矩阵）', path: 'inference.match_mask', type: 'checkbox',
+        default: false,
+        hint: '在粗/精匹配的置信度矩阵上限制候选：当前 ID mask（膨胀 6 px，inference.maskB_dilate）之外的候选不参与 argmax/softmax，不改输入图像；与「仅保留 mask 内的点」可叠加' },
     ];
 
     const trainVideoNames = computed(() => {
@@ -2195,7 +2341,7 @@ window.__tapApp = createApp({
             v = optValues.includes(s) ? s : optValues[0];
           }
         }
-        else if (v === null || v === undefined) v = '';
+        else if (v === null || v === undefined) v = f.type === 'checkbox' ? !!f.default : '';
         o[f.key] = v;
       });
       paramValues.value = o;
@@ -2232,6 +2378,30 @@ window.__tapApp = createApp({
       projects.value = r.projects;
     }
 
+    async function deleteProject(name) {
+      const ok = confirm(
+        `确定删除项目「${name}」？\n\n将删除：\n`
+        + `· workspace/${name}/（配置、标注、导入帧、任务记录）\n`
+        + `· 仓库 outputs/${name}/、logs/tb_logs/${name}*/、generated_${name}.py\n\n`
+        + `外部引用的原始帧和外部 ckpt 不会被删除，此操作不可撤销。`);
+      if (!ok) return;
+      try {
+        const r = await API('/projects/' + encodeURIComponent(name), { method: 'DELETE' });
+        if (curProject.value === name) {
+          closeJobStream();
+          curProject.value = '';
+          curProjectCfg.value = null;
+          activeJob.value = null;
+          jobs.value = [];
+          jobLogLines.value = [];
+        }
+        await loadProjects();
+        notify(`已删除项目 ${name}（释放 ${r.freed_mb ?? 0} MB）`, 'success');
+      } catch (e) {
+        notify('删除失败：' + e.message, 'error');
+      }
+    }
+
     // ===== 主入口：点击左侧项目 =====
     async function openProject(name) {
       console.log('▶ openProject', name);
@@ -2256,7 +2426,6 @@ window.__tapApp = createApp({
       const idsArr = curProjectCfg.value.dataset?.ids || [];
       if (idsArr.length) curId.value = idsArr[0];
       loadParams(curProjectCfg.value);
-      runVideos.value = videos.value.map(v => v.name);
       curVideo.value = videos.value[0]?.name || '';
       await loadAll();
       refreshStatus();
@@ -2301,6 +2470,7 @@ window.__tapApp = createApp({
       }
       loadedAnn.value[key] = true;
       dirty.value[key] = false;
+      _ensureTemplateId();
     }
 
     // ===== 修正点（额外 prompt）=====
@@ -3149,6 +3319,7 @@ window.__tapApp = createApp({
       if (kind.value === k) return;
       if (!(await _maybeSaveBeforeLeave())) return;
       kind.value = k;
+      _ensureTemplateId();
       if (k === 'anchor_points' || k === 'shared_template_points') lastAnnoKind.value = k;
       // 结果修正的数据来自推理产物而不是标注文件，走独立加载路径
       if (k === 'result_points') {
@@ -3545,7 +3716,7 @@ window.__tapApp = createApp({
       try {
         _runSubmitting.value = true;
         if (!(await _autoSaveBeforeRun(stage, sharedTemplate))) return;
-        // 每阶段独立 GPU，未选则 fallback 全局 gpuInput
+        // 每阶段独立 GPU，未选则回退 "0"
         const gpus = _gpuStr(stage);
         const j = await API('/jobs', {
           method: 'POST',
@@ -3553,6 +3724,33 @@ window.__tapApp = createApp({
             project: curProject.value, stage,
             gpus, only: onlyPayload(),
             shared_template: sharedTemplate,
+            resume: stage === 'train' ? (resumeTrain.value ? 'auto' : 'off') : undefined,
+          }),
+        });
+        activeJob.value = j;
+        connectJob(j.id);
+        await refreshStatus();
+      } catch (e) {
+        notify('提交失败：' + e.message, 'error');
+      } finally {
+        _runSubmitting.value = false;
+      }
+    }
+
+    async function runFinetune() {
+      if (_runSubmitting.value) { notify('正在提交任务，请稍候…', 'info'); return; }
+      const n = Math.max(1, Math.min(200, Number(finetuneEpochs.value) || 20));
+      finetuneEpochs.value = n;
+      if (!confirm(`从本项目 best ckpt 微调 ${n} 轮？\n\nweights-only 加载，关闭 warmup，学习率 ×0.1；会新建一个 version 目录。`)) return;
+      try {
+        _runSubmitting.value = true;
+        if (!(await _autoSaveBeforeRun('train', null))) return;
+        const j = await API('/jobs', {
+          method: 'POST',
+          body: JSON.stringify({
+            project: curProject.value, stage: 'train',
+            gpus: _gpuStr('train'), only: onlyPayload(),
+            resume: 'off', finetune_epochs: n,
           }),
         });
         activeJob.value = j;
@@ -3640,6 +3838,7 @@ window.__tapApp = createApp({
             video: rv.value.video,
             trail: rv.value.trail,
             fps: rv.value.fps,
+            hide_occluded: rv.value.hideOccluded,
           }),
         });
         rv.value.ok = true;
@@ -3693,6 +3892,11 @@ window.__tapApp = createApp({
     // 等当前帧叠加图渲染完成后再排下一帧，避免慢渲染时请求堆积
     function onSegImgLoad() {
       if (seg.value.playing) scheduleSegNext();
+    }
+    // 加载失败也要结束本轮等待，否则播放会卡死且看不到原因
+    function onSegImgError() {
+      stopSegPlay();
+      seg.value.error = '当前帧叠加图加载失败，请重试或检查服务端日志';
     }
     async function loadSegFrames() {
       if (!seg.value.video || !curProject.value) return;
@@ -3748,8 +3952,18 @@ window.__tapApp = createApp({
       else if (e.key === ' ' && !e.shiftKey) { e.preventDefault(); nextSeg(); }
       else if (e.key === ' ' && e.shiftKey) { e.preventDefault(); prevSeg(); }
     }
-    onMounted(() => document.addEventListener('keydown', _segKey));
-    onUnmounted(() => document.removeEventListener('keydown', _segKey));
+    // 页面切到后台时停止播放，避免无人在看时持续请求/渲染
+    function _segVisibility() {
+      if (document.hidden && seg.value.playing) stopSegPlay();
+    }
+    onMounted(() => {
+      document.addEventListener('keydown', _segKey);
+      document.addEventListener('visibilitychange', _segVisibility);
+    });
+    onUnmounted(() => {
+      document.removeEventListener('keydown', _segKey);
+      document.removeEventListener('visibilitychange', _segVisibility);
+    });
 
     // ===== 训练曲线 =====
     const CURVE_COLORS = ['#38bdf8', '#f472b6', '#fbbf24', '#34d399', '#a78bfa', '#f87171', '#22d3ee', '#fb923c'];
@@ -3944,7 +4158,7 @@ window.__tapApp = createApp({
             const [x, y] = line.trim().split(/\s+/).map(Number);
             if (!Number.isFinite(x) || !Number.isFinite(y)) return;
             const c = cyc.length > k ? cyc[k] : NaN;
-            points.push({ x, y, occl: pvHollow.value && Number.isFinite(c) && c > thr });
+            points.push({ x, y, occl: (pvHollow.value || pvHideOccluded.value) && Number.isFinite(c) && c > thr });
           });
           return { id: String(en.id), points };
         }));
@@ -3972,7 +4186,8 @@ window.__tapApp = createApp({
         (pv.value.pointsById || []).forEach(g => {
           const ci = (parseInt(g.id, 10) || 1) - 1;
           const color = colors[((ci % colors.length) + colors.length) % colors.length];
-          g.points.forEach(p => {
+          const vis = g.points.filter(p => !(p.occl && pvHideOccluded.value));
+          vis.forEach(p => {
             ctx.beginPath();
             ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
             ctx.lineWidth = p.occl ? 2 : 1.5;
@@ -3980,8 +4195,8 @@ window.__tapApp = createApp({
             if (!p.occl) { ctx.fillStyle = color; ctx.fill(); }
             ctx.stroke();
           });
-          if (g.points.length) {
-            const p0 = g.points[0];
+          if (vis.length) {
+            const p0 = vis[0];
             ctx.font = 'bold 12px monospace';
             ctx.lineWidth = 3;
             ctx.strokeStyle = 'rgba(0,0,0,0.85)';
@@ -3993,6 +4208,7 @@ window.__tapApp = createApp({
         return;
       }
       pvPoints.value.forEach((p, i) => {
+        if (p.occl && pvHideOccluded.value) return;
         ctx.beginPath();
         ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
         if (p.occl) {
@@ -4028,6 +4244,12 @@ window.__tapApp = createApp({
       newVideoError.value = '';
       const frames = newVideo.value.frames.trim();
       if (!frames) { newVideoError.value = '请填写帧目录'; return; }
+      newVideoBusy.value = true;
+      newVideoProg.value = { pct: 0, label: '准备导入…' };
+      const key = `import:${curProject.value}:${Date.now()}`;
+      const stop = pollTask(key, p => {
+        newVideoProg.value = { pct: p.pct || 0, label: p.label || '导入中…' };
+      });
       try {
         await API(`/projects/${curProject.value}/videos`, {
           method: 'POST',
@@ -4035,12 +4257,15 @@ window.__tapApp = createApp({
             source_frames: frames,
             role: newVideo.value.role,
             video_name: newVideo.value.name.trim() || null,
+            progress_key: key,
           }),
         });
+        newVideoProg.value = { pct: 100, label: '导入完成' };
         newVideo.value = { role: newVideo.value.role, frames: '', name: '' };
         await reloadProjectConfig();
         await refreshStatus();
       } catch (e) { newVideoError.value = e.message; }
+      finally { stop(); newVideoBusy.value = false; }
     }
 
     async function importVidFile() {
@@ -4066,6 +4291,53 @@ window.__tapApp = createApp({
         await refreshStatus();
       } catch (e) { vidFileMsg.value = e.message; }
       finally { vidFileBusy.value = false; }
+    }
+
+    async function scanCkpts() {
+      ckptMsg.value = ''; ckptOk.value = false;
+      ckptScanning.value = true;
+      try {
+        const r = await API(`/projects/${curProject.value}/ckpt/candidates`);
+        ckptCands.value = r.candidates || [];
+        ckptCurrent.value = r.ckpt_path
+          ? `${r.ckpt_path}${r.exists ? '' : '（文件不存在）'}`
+          : 'best（自动选训练产物）';
+        if (r.ckpt_path && r.exists && !newCkpt.value.path.trim()) {
+          newCkpt.value.path = r.ckpt_path;
+        }
+        if (!ckptCands.value.length) {
+          ckptMsg.value = '未扫描到 .ckpt 文件；可直接填写绝对路径后导入';
+        }
+      } catch (e) { ckptMsg.value = e.message; }
+      finally { ckptScanning.value = false; }
+    }
+
+    function pickCkptCandidate() {
+      if (newCkpt.value.pick) newCkpt.value.path = newCkpt.value.pick;
+    }
+
+    async function importCkpt() {
+      ckptMsg.value = ''; ckptOk.value = false;
+      const p = newCkpt.value.path.trim();
+      if (!p) { ckptMsg.value = '请填写 ckpt 路径'; return; }
+      ckptBusy.value = true;
+      try {
+        const r = await API(`/projects/${curProject.value}/ckpt/import`, {
+          method: 'POST',
+          body: JSON.stringify({
+            ckpt_path: p,
+            model_config: newCkpt.value.modelConfig,
+          }),
+        });
+        ckptOk.value = true;
+        ckptMsg.value = `已导入 ${r.ckpt}（${r.size_mb} MB`
+          + `${r.model_config ? '，匹配方式 ' + r.model_config : ''}），可直接运行推理，无需训练`;
+        newCkpt.value.path = r.ckpt;
+        ckptCurrent.value = r.ckpt;
+        await reloadProjectConfig();
+        await refreshStatus();
+      } catch (e) { ckptMsg.value = e.message; }
+      finally { ckptBusy.value = false; }
     }
 
     async function removeVideo(role, name) {
@@ -4323,7 +4595,7 @@ window.__tapApp = createApp({
       if (k === 'ArrowLeft') { goFrame(frameIdx.value - 1); e.preventDefault(); }
       else if (k === 'ArrowRight') { goFrame(frameIdx.value + 1); e.preventDefault(); }
       else if (k === 'Delete' || k === 'Backspace') { if (selPt.value) { deleteSelectedPoint(); e.preventDefault(); } }
-      else if (/^[1-9]$/.test(k)) { const n = parseInt(k); if (ids.value.includes(n)) curId.value = n; selPt.value = null; redraw(); }
+      else if (/^[1-9]$/.test(k) && !isSingleTemplate.value) { const n = parseInt(k); if (ids.value.includes(n)) curId.value = n; selPt.value = null; redraw(); }
       else if ((e.ctrlKey||e.metaKey) && k.toLowerCase() === 's') { savePoints(); e.preventDefault(); }
       else if ((e.ctrlKey||e.metaKey) && k.toLowerCase() === 'z') { if (e.shiftKey) redoPoints(); else undoPoints(); e.preventDefault(); }
       else if ((e.ctrlKey||e.metaKey) && k.toLowerCase() === 'y') { redoPoints(); e.preventDefault(); }
@@ -4349,20 +4621,22 @@ window.__tapApp = createApp({
       curVideo, role, kind, annFrame, fixLabel, corrFrames, corrCountThisFrame,
       loadCorrections, delCorrection, runCorrect, fixFromSeg,
       tabs, tab, showLog, trainStages, annoPageFor,
-      status, gpuInput, stageGpus, gpuList, gpuLoading, gpuError, loadGpus, batchSuggestion,
+      status, stageGpus, gpuList, gpuLoading, gpuError, loadGpus, batchSuggestion,
       segStage, inferStage, runStage, cancelJob,
-      runVideos, runVideoSummary, trainVideoNames, toggleRunVideo, selectAllRunVideos,
+      resumeTrain, finetuneEpochs, runFinetune, trainVideoNames,
       activeJob, jobs, jobLog, logBox,
       stageLabel, barWidth, barClass, pctText, progressLabel, elapsed,
-      results, newVideo, newVideoError, configSaved, configError,
+      results, newVideo, newVideoError, newVideoBusy, newVideoProg, configSaved, configError,
       newVidFile, vidFileBusy, vidFileMsg, vidFileOk, importVidFile,
+      newCkpt, ckptBusy, ckptScanning, ckptMsg, ckptOk, ckptCands, ckptCurrent,
+      scanCkpts, pickCkptCandidate, importCkpt,
       browseOpen, browseKind, browseCands, browseFiltered, browseLoading, browseError,
       browseSearch, browseRoot, browseRoots, browseSkipped,
       openBrowse, doBrowse, pickBrowse, cancelBrowse,
-      pv, pvPoints, pvCv, pvNatural, pvDisplay, pvVideoOptions, pvHollow, pvCycleThr,
+      pv, pvPoints, pvCv, pvNatural, pvDisplay, pvVideoOptions, pvHollow, pvHideOccluded, pvCycleThr,
       rv, renderVideo,
       seg, openSegPreview, closeSeg, onSegVideoChange, updateSegImg, prevSeg, nextSeg,
-      toggleSegPlay, onSegImgLoad, segSeek,
+      toggleSegPlay, onSegImgLoad, onSegImgError, segSeek,
       paramValues, paramFields, videoGroups, allVideoNames,
       short, shortPath, pretty, detailText,
       switchTab, refreshStatus, loadJobs, runAll, clearStage, connectJob,
@@ -4370,7 +4644,7 @@ window.__tapApp = createApp({
       loadResults, loadPredVideos, loadPredFrames, onPvImgLoad, drawPv, downloadZip,
       addVideo, removeVideo, saveConfig, addNewId, renameId, removeId,
       frameList, frameIdx, frameLoading, frameError, imgUrl, refineImgUrl,
-      imgNaturalW, imgNaturalH, cv, cvSeg, cvInf, cvFix, cvPred, lastAnnoKind, annoKindActive, annoBag, canvasW, canvasH, displayW, displayH,
+      imgNaturalW, imgNaturalH, cv, cvSeg, cvInf, cvFix, cvPred, lastAnnoKind, annoKindActive, isSingleTemplate, annoBag, canvasW, canvasH, displayW, displayH,
       bagForKind, ensureKind, onSegCanvasClick, onFixCanvasClick, onFixCanvasDown, corrCountFix,
       ensurePredKind, onInfCanvasClick, onInfCanvasDown, onPredCanvasClick, onPredCanvasDown,
       pickPredId, pickPredPoint, goPredFrame,
@@ -4378,7 +4652,7 @@ window.__tapApp = createApp({
       allPoints, curId, savedThisFrame, selectMode,
       ids, videos,
       curRole, curVideoName, curRoleLabel, videoSelected,
-      idColor, openProject, onVideoChange, onCanvasClick, onCanvasRightClick,
+      idColor, openProject, deleteProject, onVideoChange, onCanvasClick, onCanvasRightClick,
       onCanvasDown, onCanvasMove, onCanvasUp,
       predLoaded, predEdited, predStatus, restorePredFrame,
       removeLastOf, removePointAt, clearId, switchKind, savePoints, applyPromptToAnchor,

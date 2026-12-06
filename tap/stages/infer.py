@@ -46,7 +46,13 @@ def _use_shared_template(ic: dict, v) -> bool:
     if mode == "auto":
         p = v.shared_template_points
         return bool(p) and Path(p).is_file()
-    return _as_bool(ic.get("shared_template", False))
+    # 未设置 mode：沿用 legacy shared_template 开关；两者都没写时按
+    # shared_template_points 文件是否存在自动判断。必须和 pipeline 状态检查
+    # 的 _pts_key 一致，否则界面显示就绪、实际推理却去找 anchor_points。
+    if "shared_template" in ic:
+        return _as_bool(ic.get("shared_template"))
+    p = v.shared_template_points
+    return bool(p) and Path(p).is_file()
 
 
 def _frame_numbers(frames_dir: Path) -> list[int]:
@@ -249,6 +255,14 @@ def _model_cfg(cfg: ProjectConfig) -> str:
     return cfg.resolve_model_config(cfg.sec("inference").get("model_config"))
 
 
+def _anchor_preds_missing(out_dir: Path, anchor_idx: int) -> bool:
+    """anchor 帧（模板帧）的逐 ID 预测是否缺失。"""
+    dirs = [d for d in out_dir.glob("id_*") if d.is_dir()] if out_dir.is_dir() else []
+    if not dirs:
+        return True
+    return any(not any(d.glob(f"frameB_{anchor_idx:06d}_*_pred.txt")) for d in dirs)
+
+
 def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> None:
     ic = cfg.sec("inference")
     out_dir = out_root / v.name
@@ -327,8 +341,23 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
         cmd.append("--no_draw_edge_input")
     else:
         cmd += ["--edge_width", str(ic["edge_width"])]
-    if ic["always_return"]:
+    # mask 过滤：落在当前 ID maskB（膨胀 maskB_dilate=6）外的点记 nan。
+    # 脚本里 --always_return 会跳过所有门控层（含 maskB），所以两者不能同时传。
+    mask_filter = ic.get("mask_filter", False)
+    if isinstance(mask_filter, str):
+        mask_filter = mask_filter.strip().lower() not in ("0", "false", "no", "off", "")
+    if mask_filter:
+        cmd.append("--filter_by_maskB")
+        if ic["always_return"]:
+            log("infer", "mask_filter enabled; omitting --always_return so out-of-mask points become nan")
+    elif ic["always_return"]:
         cmd.append("--always_return")
+    # mask 约束（匹配矩阵级）：只限制 coarse/fine 的候选集合，不改输入图像。
+    match_mask = ic.get("match_mask", False)
+    if isinstance(match_mask, str):
+        match_mask = match_mask.strip().lower() not in ("0", "false", "no", "off", "")
+    if match_mask:
+        cmd.append("--match_mask")
     # 单模板：一只动物的点匹配所有实例
     if shared_template:
         cmd.append("--shared_template")
@@ -357,10 +386,6 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
         missing = [f for f in seq if f not in have]
         if missing:
             passes.append((name, seq, step, len(missing)))
-    if not passes:
-        log("infer", f"[{v.name}] predictions already cover the whole video, skipping")
-        return
-
     for name, seq, step, n_missing in passes:
         log("infer", f"[{v.name}] {name} pass: frames {seq[0]}..{seq[-1]} "
                      f"(step {step:+d}), {n_missing}/{len(seq)} frames missing")
@@ -369,6 +394,15 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
         log_path = out_root / (f"{v.name}.log" if name == "forward"
                                else f"{v.name}.backward.log")
         run_cmd(pcmd, log_path=log_path, cwd=REPO)
+    # anchor 帧本身是模板，前后两趟都不包含它；单独用模板 ↔ 该帧做一次真实匹配，
+    # 让 anchor 帧也有逐 ID 的点（可视化需要），而不是用相邻帧插值。
+    if anchor_phys in avail and _anchor_preds_missing(out_dir, anchor_frame):
+        log("infer", f"[{v.name}] anchor pass: frame {anchor_phys} (template frame, matched separately)")
+        run_cmd(cmd + ["--start_frame", str(anchor_phys), "--end_frame", str(anchor_phys),
+                       "--step", "1"],
+                log_path=out_root / f"{v.name}.anchor.log", cwd=REPO)
+    elif not passes:
+        log("infer", f"[{v.name}] predictions already cover the whole video, skipping")
     log("infer", f"[{v.name}] -> {out_dir}")
 
 

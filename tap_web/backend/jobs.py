@@ -153,6 +153,8 @@ class Job:
     gpus: str = "0"
     only: Optional[str] = None
     shared_template: Optional[str] = None   # infer/cycle: "on" 单模板 / "off" 多模板 / None 自动
+    resume: Optional[str] = None            # train: "auto"/"best"/"last"/"off" 续训权重来源
+    finetune_epochs: Optional[int] = None   # train: 从本项目 best ckpt 微调 N 轮（weights-only，无 warmup）
     status: str = "pending"
     created_at: float = field(default_factory=time.time)
     started_at: Optional[float] = None
@@ -176,6 +178,8 @@ class Job:
             "gpus": self.gpus,
             "only": self.only,
             "shared_template": self.shared_template,
+            "resume": self.resume,
+            "finetune_epochs": self.finetune_epochs,
             "status": self.status,
             "created_at": self.created_at,
             "started_at": self.started_at,
@@ -218,9 +222,12 @@ class JobManager:
 
     async def submit(self, project_name: str, stage: str, gpus: str = "0",
                      only: Optional[str] = None,
-                     shared_template: Optional[str] = None) -> Job:
+                     shared_template: Optional[str] = None,
+                     resume: Optional[str] = None,
+                     finetune_epochs: Optional[int] = None) -> Job:
         job = Job(id=self.new_id(), project_name=project_name, stage=stage,
-                  gpus=gpus, only=only, shared_template=shared_template)
+                  gpus=gpus, only=only, shared_template=shared_template, resume=resume,
+                  finetune_epochs=finetune_epochs)
         self._jobs[job.id] = job
         asyncio.create_task(self._run(job))
         return job
@@ -374,6 +381,8 @@ class JobManager:
                 "gpus": job.gpus,
                 "only": job.only,
                 "shared_template": job.shared_template,
+                "resume": job.resume,
+                "finetune_epochs": job.finetune_epochs,
                 "pid": pid,
                 "log_path": str(job.log_path) if job.log_path else None,
                 "log_start_offset": log_start_offset,
@@ -482,6 +491,8 @@ class JobManager:
                     gpus=str(data.get("gpus") or "0"),
                     only=data.get("only"),
                     shared_template=data.get("shared_template"),
+                    resume=data.get("resume"),
+                    finetune_epochs=data.get("finetune_epochs"),
                     pid=pid,
                 )
                 job.status = "running"
@@ -566,6 +577,11 @@ class JobManager:
                 # 推理模式由标注界面决定：单模板标注传 on，多模板标注传 off
                 if job.shared_template in ("on", "off") and job.stage in ("infer", "cycle"):
                     cmd += ["--shared-template", job.shared_template]
+                # 训练卡勾选「续训」时显式传 auto/off，覆盖 project.yaml 的 training.resume_from
+                if job.stage == "train" and job.resume in ("auto", "best", "last", "off"):
+                    cmd += ["--resume", job.resume]
+                if job.stage == "train" and job.finetune_epochs:
+                    cmd += ["--finetune-epochs", str(job.finetune_epochs)]
                 # train/infer 的前置数据没准备过时自动先跑 prepare（已准备则整段跳过），
                 # 用户不必再单独点一次「准备数据集」。
                 if job.stage in ("train", "infer"):

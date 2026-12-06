@@ -63,6 +63,12 @@ def _cycle_masks_dir(cfg: ProjectConfig, vname: str, pred_dir: Path,
 
 def run(cfg: ProjectConfig, gpus: str = "0", only: str | None = None) -> None:
     ic = cfg.sec("inference")
+    enabled = ic.get("cycle_check", True)
+    if isinstance(enabled, str):
+        enabled = enabled.strip().lower() not in ("0", "false", "no", "off", "")
+    if not bool(enabled):
+        log("cycle", "disabled by inference.cycle_check=false; skipping")
+        return
     ckpt = resolve_ckpt(cfg, ic["ckpt"], _model_cfg(cfg))
     out_root = cfg.match_dir()
     gpu_list = [g.strip() for g in gpus.split(",") if g.strip()]
@@ -80,6 +86,13 @@ def run(cfg: ProjectConfig, gpus: str = "0", only: str | None = None) -> None:
             log("cycle", f"[{v.name}] no predictions found, skipping (run infer first)")
             continue
 
+        # 以预测目录里的实例 ID 为准：推理侧 auto-align 可能把标注 ID 换成了 mask ID，
+        # 此时若仍按标注 ID 找 pred 会一个文件都找不到（单 ID 项目最容易遇到）
+        pred_ids = sorted({
+            int(p.parent.name[3:])
+            for p in pred_dir.glob("id_*/frameB_*_pred.txt")
+        })
+
         if shared_tmpl:
             if not v.shared_template_points:
                 log("cycle", f"[{v.name}] shared-template mode but shared_template_points is not configured, skipping")
@@ -95,9 +108,8 @@ def run(cfg: ProjectConfig, gpus: str = "0", only: str | None = None) -> None:
         if not model_cfg_path.is_file():
             raise FileNotFoundError(f"model config not found: {model_cfg_path}")
 
-        # 与 infer 一致：非单模板时以标注里的 ID 为准，避免 dataset.ids 的旧默认值
-        # （单只动物只标 1 只时）导致反向匹配报缺少其它 ID 的锚点。
-        ids_cmd = cfg.ids if shared_tmpl else sorted(k for k, p in anchor_pts.items() if len(p))
+        # 以实际预测目录的 ID 为准：推理侧 auto-align 可能已把标注 ID 映射成 mask ID
+        ids_cmd = pred_ids
         cmd = [
             sys.executable, str(CYCLE),
             "--frames_dir", str(v.frames),
