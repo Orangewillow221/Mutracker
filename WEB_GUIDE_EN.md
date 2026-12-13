@@ -148,54 +148,52 @@ ssh -NL 8899:127.0.0.1:8899 <server>
 
 ### 1. Create a project
 
-Left sidebar → **+ New project**, enter a name only. A project starts with one placeholder ID; **add or remove individuals while annotating** (saved back to `dataset.ids`). The Settings page no longer maintains an ID list.
+Left sidebar → **+ New project**, enter a name only. IDs are no longer entered at creation time or maintained in Settings: they are managed per video on the annotation pages, so different videos may have different ID counts, and switching to a video loads that video's own IDs.
 
-### 2. Add videos
+### 2. Load videos
 
-Open the project → **Settings** page:
+Open the project → **① Load video** page:
 
-- **Option A — import a video file (auto frame extraction)**: in the video section click **➕ Import from video**, pick an mp4/mov, set the frame stride (default: every 2nd frame). ffmpeg writes frames to the project's `data/<video_name>/frames/` and updates project.yaml.
+- **Option A — import a video file (auto frame extraction)**: in **Import from video**, enter the absolute path of a video on the server (or click **Browse…** to pick one), optionally set a short name and **fps** (extraction rate; empty = source frame rate), then click **Import & extract**. ffmpeg writes frames to the project's `data/<short name>/frames/` and updates project.yaml.
   Long videos (> 5 s) are split into N time segments encoded in parallel and reordered afterwards; frame numbering and order match the single-process result exactly.
-  **Parallelism** empty = auto (half the CPU cores, max 8). Measured on 2048×1536: ~**4.5×** speedup with 8 workers (600 frames 7.9s → 1.7s).
-- **Option B — point to an existing frame directory**: if frames already exist, just fill in the `frames` path in Settings (files named `00000.png`, `00001.png`, … in order).
+  **Workers** empty = auto (half the CPU cores, max 8). Measured on 2048×1536: ~**4.5×** speedup with 8 workers (600 frames 7.9s → 1.7s).
+- **Option B — import an image folder**: if frames already exist, fill in the folder's absolute path under **Import from an image folder** (files named `00000.png`, `00001.png`, … in order) and click **Add**. JPG/JPEG frames are converted to PNG automatically, with a progress bar during import.
 
-Add at least one video (training and inference share the same set — this project uses self-supervised training).
+The same page also offers **Import an existing ckpt (skip training)**. Add at least one video (training and inference share the same set — this project uses self-supervised training).
 
-### 3. Annotate
+### 3. Annotate (Prompt points for segmentation)
 
-**Annotate** page:
+**② Segmentation & data prep** page:
 
-- Pick a video in the top dropdown → switch to **Segment by prompts** (for segmentation) or **Label all animals** (for inference).
-- Select an ID in the right panel → click on the canvas to add keypoints; right-click removes the last point.
-- ➕ **Add ID**: appends the next number (8 → 9 → 10 …); add as many as you need at any time.
-- ✏️ **Rename**: select an ID → rename it (existing annotation keys follow automatically, nothing is lost).
-- Click 💾 **Save** after annotating each frame; Segment-by-prompts and Label-all-animals modes are saved independently.
+- Pick a video at the top → select an ID in the right panel → click on the canvas to add keypoints; right-click removes the last point.
+- ➕ **Add ID** appends the next number (8 → 9 → 10 …); ✏️ **Rename** and ➖ **Delete ID** sit next to it. IDs are stored per video, so each video can have its own set.
+- Click 💾 **Save** after annotating each frame; Prompt points are the seeds for segmentation.
 
 **Annotation shortcuts**: `←`/`→` previous/next frame · `1–9` switch ID · `Ctrl+S` save current frame · `Ctrl+Z` undo / `Ctrl+Y` redo (undo/redo apply to the current frame only and are cleared when switching frame or mode).
 
-**Minimum annotation**: segmentation only needs **Segment by prompts** points; **Label all animals** points are only used during **inference**, so you can add them after the segmentation result looks right.
+**Minimum annotation**: segmentation only needs **Prompt** points; **Anchor / template** points are only used during **inference**, so you can add them after the segmentation result looks right.
 (The pipeline validates inputs per stage: `segment` is not blocked by missing anchors; they are only required by `infer`.)
 
-Annotation files live in `<project>/annotations/`, e.g. `train_<video>_prompt_points.json`, `train_<video>_anchor_points.json`.
+Annotation files live in `<project>/annotations/`, e.g. `train_<video>_prompt_points.json`, `train_<video>_anchor_points.json` (test videos use the `test_` prefix).
 Saving writes the path back into the matching video entry of `project.yaml`, so the pipeline reads exactly what you just saved.
 
-**Refine segmentation**: if some frames end up with wrong masks, switch to **Refine segmentation** mode on the annotation page:
+**Refine segmentation**: if some frames end up with wrong masks, use **Refine segmentation (optional, last step)** at the bottom of the ② page:
 
 - Choose "positive point (on target)" or "negative point (false-positive region)", then click on the canvas; positive points are filled colored dots, negative points are red crosses.
 - You can add points for multiple IDs on the same frame (switch IDs in the right panel); click 💾 **Save** when done (writes `<project>/annotations/video_<video>_correct_points.json`).
-- **Save all**: **💾 Save all (N frames unsaved)** writes every modified frame at once; shows "✔ all correction points saved" when nothing is pending.
-- The top toolbar lists all corrected frames (click a number to jump, ✕ to delete that frame's corrections).
+- **Save all**: **💾 Save all (N frames)** writes every modified frame at once; shows "✔ all correction points saved" when nothing is pending.
+- The "corrected frames" row lists all corrected frames (click a number to jump, ✕ to delete that frame's corrections).
 - Click ⚡ **Re-run segmentation with corrections** (unsaved frames are flushed automatically) to submit a `stage=correct` job. Semantics are "replay + correct":
   seed from the first frame with the original masks and propagate forward to the first corrected frame (building the track; this pass is not written to disk),
   then apply point-prompted correction to the **already tracked mask** at the corrected frame, and continue propagating.
   So a corrected frame's mask builds on its own existing track rather than being re-segmented from scratch.
   **Masks before the first corrected frame stay unchanged** (no backward re-tracking: measured backward rewriting drops IoU to ~0.76 and shrinks area by ~19%); multiple corrected frames are handled in frame order.
-  Old masks are backed up as `masks.bak_<timestamp>`, and `masks_swapfix` is rebuilt automatically.
+  Old masks are backed up as `masks.bak_<timestamp>`; the stale `masks_swapfix` is removed by default (no longer rebuilt — prepare falls back to the corrected masks; enable "re-run ID-swap check on correct" in Settings to rebuild it).
 - The segmentation preview dialog also offers **🔧 Correct this frame** (jump to the matching frame on the annotation page) and **⚡ Re-run with corrections**.
 - 1–3 positive points are enough for fine adjustment (place them on the target); add negative points for false positives. Because correction works on the original mask, a single point will not turn a whole worm into a huge background blob.
 - After re-running, **prepare / train / infer must be re-run** (masks changed, old artifacts no longer match).
 
-**Refine predictions**: inference writes one prediction file per frame and ID. If a few frames are off, switch to **Refine predictions** on the annotation page:
+**Refine predictions**: inference writes one prediction file per frame and ID. If a few frames are off, open the **Fix tracks** step (optional, step 7):
 
 - The current frame's `frameB_<frame>_id_<ID>_pred.txt` is loaded for every ID and drawn on the raw frame (the anchor frame itself has no `frameB` file — it is the template, so edit it in **Label all animals** / **Label one animal** mode).
 - **Click a point to select it, then click the correct location** to move it there. Dragging a point also works; right-click cancels the current selection.
@@ -208,14 +206,14 @@ Saving writes the path back into the matching video entry of `project.yaml`, so 
 **Annotation helpers**:
 
 - **Select mode** (switch in the right panel): when on, clicking only selects an existing point and never adds one; when off, every click adds a point (duplicates at the same position allowed). Recommended for dense point sets.
-- **Delete ID**: removes that ID's points from Segment-by-prompts / Label-all-animals / Label-one-animal / Refine-segmentation annotations and renumbers the remaining IDs automatically.
-- **Add, remove, and rename IDs here only**: each save writes `dataset.ids` back to `project.yaml`; neither project creation nor Settings maintains an ID list.
-- **Label one animal** (shared template): switch to this mode in the top bar and annotate just one animal on any single ID. At inference the template is matched against every instance in every frame, and outputs are named by instance mask ID. Saved to `annotations/train_<video>_shared_template_points.json`, independent of Label-all-animals annotations. Enable "Shared template" in Settings (equivalent to CLI `--shared_template`).
-- **Discover instances**: in Segment-by-prompts mode click **Discover**. The backend derives a sample box from the current ID's mask (or from the bounding box of existing points), then SAM3 finds all same-class instances in the current frame; candidates appear as cyan hollow circles with numbers. Candidates are suggestions only — click **Accept selected** to write them into the current frame; **Select all / Clear** are also available. A persistent SAM3 worker is kept warm: ~13 s on the first call, sub-second afterwards.
-- **Suggest anchor frame (🎯)**: in Label-all-animals mode click 🎯 and pick one:
+- **Delete ID**: removes that ID's points from Prompt / Label-all-animals / Label-one-animal / Refine-segmentation annotations and renumbers the remaining IDs automatically.
+- **Add, remove, and rename IDs here only**: each save writes that video's `ids` back to `project.yaml`; neither project creation nor Settings maintains an ID list, and each video can have a different count.
+- **Label one animal** (shared template, the default mode on the ④ page): no ID selection is shown — just click on the canvas. At inference the template is matched against every instance in every frame, and outputs are named by instance mask ID; annotation ID 1 is auto-aligned to a mask ID (e.g. 3_part01 maps 1 → 4). Saved to `annotations/train_<video>_shared_template_points.json`, independent of Label-all-animals annotations.
+- **Auto-discover**: in Prompt mode on the ② page click **Auto-discover**. The backend derives a sample box from the current ID's mask (or from the bounding box of existing points), then SAM3 finds all same-class instances in the current frame; candidates appear as cyan hollow circles with numbers. Candidates are suggestions only — click **Accept selected** to write them into the current frame; **Select all / Clear** are also available. A persistent SAM3 worker is kept warm: ~13 s on the first call, sub-second afterwards.
+- **Suggest anchor frame (🎯)**: in the ② or ④ annotation toolbar click **🎯 Suggest anchors** and pick one:
   - **Geom (seconds)**: mask-shape features only, no GPU.
   - **Geom + Dense (GPU)**: geom shortlists 30 candidates, then EloFTR matches each against 10 uniformly sampled reference frames (12 query points sampled along the mask PCA axis, 8 px alignment threshold, `score = z(hits) + 0.5 × z(mean conf)`). Requires the torch pipeline env; slow on long videos.
-  Both require existing segmentation masks for that video; clicking a candidate jumps to that frame.
+  Both require existing segmentation masks for that video; the popup lists candidate frames with scores, and clicking one jumps to that frame. It stays inside the viewport.
 - **Clear per video**: segmentation / inference / occlusion artifacts can be cleared for the selected video only, leaving other videos untouched; prepare and train clear the whole project.
 
 **Annotation validation (fail fast, no silent fallbacks)**
@@ -228,46 +226,59 @@ Saving writes the path back into the matching video entry of `project.yaml`, so 
 
 ### 4. Segment
 
-**Run** page → **Segment instances** card → ▶ **Run**.
+The **② Segmentation & data prep** page has three entries in its top toolbar:
 
-When finished the card turns green; click the purple 🔍 **View segmentation preview** button to inspect the mask overlay (adjustable opacity, frame stepping). **This is the quality gate** — if masks are merged or missed, go back to the annotation page, change the prompts, and re-run.
+- **Auto-segment** (auto seed): fully automatic — tries a list of text prompts, picks a seed frame, generates seed points for every individual and saves them, **without any clicks first**.
+- **Auto-discover**: uses one labeled animal in the current frame as the example and lets SAM3 find all same-class individuals in that frame; candidates are suggestions only — click **Accept selected** to write them into the current frame and save.
+- **▶ Run segmentation**: runs SAM3 segmentation for the current video (using Prompt points as seeds); **Apply to Anchor** copies the Prompt points into Anchor points unchanged.
+
+When finished, click 🔍 **Segmentation preview** to inspect the mask overlay (adjustable opacity, frame stepping, loop playback). **This is the quality gate** — if masks are merged or missed, go back to the annotation area, change the prompts or add correction points, and re-run.
 
 Preview characteristics (read-only, does not affect annotations):
 
-- Preview images come from `/seg_thumb`, rendered at **1280 px** width (~0.5 MB per frame vs ~2 MB at full size), making stepping/dragging lighter. For full-resolution boundary detail use the correction view on the annotation page (always full size).
+- Preview images come from `/seg_thumb`, rendered at **1280 px** width (~0.5 MB per frame vs ~2 MB at full size), making stepping/dragging lighter. For full-resolution boundary detail use the Refine segmentation view (always full size).
 - Preview images use the `masks/` directory mtime as ETag with `no-cache`: **after a re-run of segmentation or correction, opening/stepping to that frame shows the new result without a hard refresh**; repeated requests return 304 almost instantly.
 
 ### 5. Prepare dataset
 
-**Run** page → **Prepare dataset**. Crops material, extracts the background, and generates the dataset config. Cropping is parallelized per frame; the degree is controlled by `preparation.workers` (Settings → "Prepare dataset workers", **0 or empty = auto**, max 8).
+No separate run button is needed: when **③ Training** or **④ Inference** is submitted, prepare runs automatically first if the dataset is not ready (and is skipped when it is). It crops material, extracts the background, and generates the dataset config. Cropping is parallelized per frame; the degree is controlled by `preparation.workers` (Settings → "Prepare dataset workers", **0 or empty = auto**, max 8).
 
 ### 6. Train
 
-**Run** page → **Train matcher**. Multi-GPU supported: select multiple cards in the training card's GPU dropdown (DDP), or leave empty to use the global top-bar GPU.
+**③ Training** page → training card ▶ **Run**. Multi-GPU supported: select multiple cards in the training card's GPU dropdown (DDP), or leave empty to use the global top-bar GPU; the card also offers **Resume** and **Fine-tune**.
 
-The curve page 📈 shows train/loss and val/mae_px (tfevents are fully flushed after training completes).
+The **Training curves** 📈 section below shows train/loss and val/mae_px (tfevents are fully flushed after training completes).
 
 ### 7. Infer
 
-**Run** page → **Propagate keypoints**. Inference propagates the anchor/template keypoints both forward (ascending) and backward (descending) from the anchor frame, so the whole video is covered except the anchor frame itself. Model-related options in Settings:
+**④ Inference** page, pick a video at the top. There are two annotation modes:
+
+- **Label all animals** (multi-template): select IDs in the right panel and add anchors one by one → **▶ Run multi-template inference**.
+- **Label one animal** (single-template, the default): the right panel hides ID selection — **no ID needs to be selected first**; just click on the canvas. At inference the template points are matched against every instance in the video's masks, and annotation ID 1 is auto-aligned to a mask ID (e.g. 3_part01 maps 1 → 4). Different videos may have different ID counts.
+
+Inference automatically runs **smooth (trajectory smoothing) → cycle (cycle-consistency occlusion check)**; the annotation page and preview show the smoothed points. Click **↻ Re-smooth** to redo it manually. Model-related options in Settings:
 
 - **model_config (training)**: `eloftr_full` (original dense coarse matching) / `eloftr_full_sparse` (accelerated sparse coarse matching)
 - **backbone (training)**: `RepVGG` (default) / `HRNet-W32` (ImageNet pretrained). Orthogonal to model_config; each of the four combinations has its own output directory suffix and does not overwrite the others.
 - **model_config (inference)**: empty = inherit training config; can be switched independently for A/B. The dropdown only offers "inherit / original / accelerated"; **backbone always follows the training config**.
 - **Distance limit**: default auto (p99.9 of inter-frame centroid displacement × 2); only two options — on / off.
+- **Occlusion check**: `inference.cycle_check` is on by default; after inference, points are matched back to the anchor and those whose reprojection distance exceeds the threshold (832-px space, default 12) are marked occluded and drawn hollow. The visualization layer then debounces with a 3-frame median + run-length rule: consecutive over-threshold runs shorter than 10 frames are dropped, longer runs are marked entirely. Adjust the threshold in the project config (`inference.cycle_thr`) or in the "Threshold" box of the prediction preview.
 
-**Occlusion check (cycle)**: the **Occlusion check** card on the Run page runs per selected video. It uses cycle consistency — predicted points are matched back to the anchor frame, and points whose reprojection distance exceeds `cycle_thr` (adjustable on the Results page, in 832-px space) are marked occluded. Results are written as `*_cycle.txt` sidecars and **never modify** the predictions; with "Occlusion hollow" enabled on the Results page, occluded points are drawn hollow.
+### 8. Results &amp; render
 
-### 8. Results
+Results &amp; render is step 6 of the wizard (not a separate page):
 
-**Results** page:
-
-- **Predicted trajectories**: list of predicted frame numbers for all test videos + per-frame per-ID point downloads (zip).
+- **Videos with tracks**: only the videos that already have predicted tracks are listed; per-stage artifact counts are no longer shown.
+- **Prediction preview**: predicted frames per video/ID; the preview colors points by ID and draws occluded points hollow, with **Occluded hollow** / **Hide occluded** toggles (when an entire ID is marked occluded it falls back to hollow instead of disappearing); videos with different ID counts are shown per video.
 - **Trajectory video**: choose video + trail length + fps → **Generate video**; an HTML5 player and mp4 download link appear below.
+
+### 9. Fix tracks (optional)
+
+The final **Fix tracks** step moves wrong points frame by frame; **💾 Save corrections** writes them back to the prediction files. The **⬇ Download tracks** button in that step's toolbar zips every video's predicted track files; it is disabled while no tracks exist.
 
 ### Run the whole pipeline
 
-Top of the Run page: **▶ Run all (segment→infer)**; completed stages are skipped automatically.
+Top bar: **▶ Run all** (segment→prepare→train→infer, including the occlusion check); completed stages are skipped automatically, and the run scope follows the current video on the annotation page.
 
 ## 4. Project Directory Layout
 
@@ -317,7 +328,7 @@ A: Host memory grows linearly with frames: ~6 MB/frame cached (15000 frames ≈ 
 A: EloFTR training logs are fully flushed only after the training process exits. Click "Refresh" to pull them again.
 
 **Q: Are segmentation artifacts reused — will a new prompt overwrite them?**
-A: Segment skips videos that already have masks. To re-run, delete `outputs/<dataset>/segmentation/<video>/` manually, or use the "force re-run" button on the Run page when available.
+A: Segment skips videos that already have masks. To re-run, delete `outputs/<dataset>/segmentation/<video>/` manually, or click **Clear** in the segmentation toolbar/card (optionally scoped to the current video only).
 
 **Q: The mask edges in the preview differ from the annotation page?**
 A: The preview dialog uses thumbnails (1280 px wide) while annotate/correct views are full size; slight blur from scaling is expected. Judge boundaries on the annotation page.

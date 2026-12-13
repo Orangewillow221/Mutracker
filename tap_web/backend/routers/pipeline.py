@@ -42,6 +42,27 @@ router = APIRouter()
 _ANCHOR_LOCK = threading.Lock()
 _ANCHOR_RUNNING: Dict[str, str] = {}
 
+# 自动分割进度：project → {running, done, pct, label, error}
+# 请求本身是同步阻塞的，前端另开轮询读取这里的实时进度。
+_SEED_PROGRESS: Dict[str, Dict[str, Any]] = {}
+
+
+def _set_seed_progress(project: str, **kw):
+    with _ANCHOR_LOCK:
+        cur = dict(_SEED_PROGRESS.get(project) or {})
+        cur.update(kw)
+        _SEED_PROGRESS[project] = cur
+
+
+def _get_seed_progress(project: str) -> Dict[str, Any]:
+    with _ANCHOR_LOCK:
+        cur = dict(_SEED_PROGRESS.get(project) or {})
+    cur.setdefault("running", False)
+    cur.setdefault("done", False)
+    cur.setdefault("pct", 0)
+    cur.setdefault("label", "")
+    return cur
+
 # dense 选锚子进程的进度行（anchor_select.py 写到 stderr）：
 #   "[anchor] GPU 匹配打分 12/30"
 _ANCHOR_PROGRESS_RE = re.compile(r"^\[anchor\]\s+(.+?)\s+(\d+)/(\d+)\s*$")
@@ -105,6 +126,22 @@ _CLEAR_MARKERS = {
 
 
 _PER_VIDEO_STAGES = ("segment", "infer", "cycle", "smooth")
+
+
+def _project_sam3_ckpt(ref, project: str) -> Path:
+    """解析当前项目设置里的 SAM3 权重路径（与「运行分割」同一来源）。
+
+    路径不存在时直接抛 400——和分割阶段的 blocker 行为一致，
+    不会悄悄换成别的权重，保证自动发现用的权重跟分割完全相同。
+    """
+    seg_cfg = ref.raw.get("segmentation") or {}
+    ckpt = ref.resolve(str(seg_cfg.get("sam3_ckpt", "checkpoints/sam3.pt")))
+    if not ckpt.is_file():
+        raise HTTPException(400,
+            f"项目 {project} 的 SAM3 权重不存在: {ckpt}\n"
+            f"  请到设置页「分割 SAM3 权重」修正路径，"
+            f"或下载: hf download facebook/sam3 sam3.pt --local-dir checkpoints")
+    return ckpt
 
 
 def _video_names(ref) -> List[str]:
@@ -612,7 +649,7 @@ def train_curve(project: str):
     # 大 events 文件（val 图像写进 tfevents，可达 ~1GB）首次解析要 100s 级；
     # tb_reader 内部有磁盘缓存，重复访问毫秒级。第二个参数为训练中的重解析间隔。
     task_key = f"{project}:tb"
-    start_task(task_key, "解析训练日志（首次约需 1 分钟）")
+    start_task(task_key, "Parsing training logs (~1 min on first run)")
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
 
@@ -862,7 +899,7 @@ def suggest_anchor(project: str, body: Dict[str, Any]):
             _ANCHOR_RUNNING[task_key] = sig_key
 
     if started:
-        start_task(task_key, "准备中…", video=vname, method=method)
+        start_task(task_key, "Preparing…", video=vname, method=method)
         threading.Thread(target=_work, name=f"tap-anchor-{project}", daemon=True).start()
 
     return JSONResponse(status_code=202, content={
@@ -921,8 +958,9 @@ def discover_instances(project: str, body: Dict[str, Any]):
         "overlay_out": str(overlay),
     }
     gpu = str(body.get("gpu_id") or "0")
+    ckpt = _project_sam3_ckpt(ref, project)
     try:
-        res = get_worker(pipeline_python(), gpu).request(payload)
+        res = get_worker(pipeline_python(), gpu, str(ckpt)).request(payload)
     except TimeoutError as e:
         raise HTTPException(504, str(e))
     except Exception as e:  # worker 崩了：把日志路径带上便于排查
@@ -944,6 +982,12 @@ def discover_preview(project: str, video: str, frame: int):
     if not p.is_file():
         raise HTTPException(404, "Preview image not found")
     return FileResponse(str(p), media_type="image/png")
+
+
+@router.get("/{project}/auto_seed_progress")
+def auto_seed_progress(project: str):
+    """自动分割的实时进度（前端 0.7s 轮询；不依赖 GPU）。"""
+    return _get_seed_progress(project)
 
 
 @router.post("/{project}/auto_seed")
@@ -985,28 +1029,59 @@ def auto_seed(project: str, body: Dict[str, Any]):
         "overlay_out": str(overlay),
     }
     gpu = str(body.get("gpu_id") or "0")
+    ckpt = _project_sam3_ckpt(ref, project)
+
+    def _on_progress(p):
+        _set_seed_progress(project, pct=float(p.get("pct") or 0),
+                           label=str(p.get("label") or ""))
+
+    _set_seed_progress(project, running=True, done=False, error=None,
+                       pct=0, label="Starting worker and loading model (first run may take 1–2 min)")
     try:
-        res = get_worker(pipeline_python(), gpu).request(payload, timeout=900)
+        res = get_worker(pipeline_python(), gpu, str(ckpt)).request(
+            payload, timeout=900, on_progress=_on_progress)
     except TimeoutError as e:
+        _set_seed_progress(project, running=False, done=True, error=str(e),
+                           label="Auto segmentation timed out")
         raise HTTPException(504, str(e))
     except Exception as e:
+        _set_seed_progress(project, running=False, done=True, error=str(e),
+                           label="Auto segmentation failed")
         raise HTTPException(500, f"Auto-seed failed: {type(e).__name__}: {e}")
     if not res.get("ok"):
+        _set_seed_progress(project, running=False, done=True,
+                           error=str(res.get("error")),
+                           label="Auto segmentation failed")
         raise HTTPException(500, f"Auto-seed failed: {res.get('error')}")
+    _set_seed_progress(project, running=False, done=True, pct=100,
+                       label="Auto segmentation complete")
 
     ann = {"ann_frame_idx": int(res["ann_frame_idx"]), "id_points": res["id_points"]}
     save_annotation(project, "video", vname, "prompt_points", ann)
 
-    # 动物数由检出决定：把 dataset.ids 同步成 1..N，避免配置与实际种子点不一致
+    # 动物数由检出决定：只更新「当前视频」的 ids，项目级 dataset.ids 取所有视频的并集。
+    # 不同视频个体数可以不同，不能再用当前视频的 1..N 覆盖全项目。
     import yaml
     new_ids = list(range(1, int(res["n_ids"]) + 1))
     try:
         cfg = yaml.safe_load(ref.cfg_path.read_text()) or {}
-        cfg.setdefault("dataset", {})["ids"] = new_ids
+        ds = cfg.setdefault("dataset", {})
+        videos = ds.get("videos") or (ds.get("train_videos") or []) + (ds.get("test_videos") or [])
+        videos = [vv for vv in videos if isinstance(vv, dict)]
+        touched = False
+        for vv in videos:
+            if vv.get("name") == vname:
+                vv["ids"] = list(new_ids)
+                touched = True
+        all_ids = sorted({int(i) for vv in videos for i in (vv.get("ids") or [])})
+        if touched and all_ids:
+            ds["ids"] = all_ids          # 仅作老代码兜底；视频自己的 ids 才是权威
+        elif not videos:
+            ds["ids"] = new_ids          # 极老项目没有 videos 列表时保持原行为
         ref.cfg_path.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False))
         res["synced_ids"] = new_ids
     except Exception as e:
-        extra = f"（但同步 dataset.ids 失败：{e}）"
+        extra = f"（但同步视频 ids 失败：{e}）"
         res["warning"] = (res.get("warning") or "") + extra
 
     res["preview_url"] = f"/api/pipeline/{project}/auto_seed_preview/{vname}"

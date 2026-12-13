@@ -38,7 +38,9 @@ Web 进程**不能** `import torch`；凡是需要 torch 的事（dense 选锚�
 
 ```bash
 cd /mnt/vdc1/zichen_liu/trackanypoint
-/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_web/bin/python -m tap_web --host 0.0.0.0 --port 8899
+# 必须先激活：服务进程靠 conda 注入的变量发现流水线环境 eloftr_sam3
+conda activate eloftr_web
+python -m tap_web --host 0.0.0.0 --port 8899
 ```
 
 - 默认 `--host 127.0.0.1 --port 8000`；可用环境变量 `TAP_WEB_HOST` / `TAP_WEB_PORT`。

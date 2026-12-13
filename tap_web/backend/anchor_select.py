@@ -294,7 +294,7 @@ def compute_geom_rows(
             counter["n"] += 1
             done = counter["n"]
         if progress is not None and (done % step == 0 or done == total):
-            progress("扫描帧几何特征", done, total)
+            progress("Scanning frame geometry", done, total)
         return None if union is None else (idx, union, gray)
 
     # 有界预读：线程池里最多同时解码 prefetch 帧（约 workers*4 张图），
@@ -552,7 +552,7 @@ def suggest_anchor_dense(
         return []
 
     if progress is not None:
-        progress("几何粗筛候选帧", 0, 0)
+        progress("Pre-screening candidate frames", 0, 0)
     N = len(frame_files)
     # 候选帧：先用几何方法粗筛 → 前 30 个高分帧当候选（每 ~50 帧抽一帧）
     geom_top = suggest_anchor_geom(
@@ -570,7 +570,7 @@ def suggest_anchor_dense(
     rng = np.random.default_rng(seed)
 
     if progress is not None:
-        progress("加载匹配模型", 0, 0)
+        progress("Loading matcher model", 0, 0)
     model = _prepare_model(_Path(cfg_path), _Path(ckpt_path), device)
 
     def _testlike(idx: int) -> Tuple[np.ndarray, Optional[np.ndarray]]:
@@ -624,7 +624,7 @@ def suggest_anchor_dense(
     with torch.no_grad():
         for ci_no, ci in enumerate(candidates):
             if progress is not None:
-                progress("GPU 匹配打分", ci_no, len(candidates))
+                progress("GPU matching scores", ci_no, len(candidates))
             img0_t, mask0 = _prep(ci)
             if sample_mode == "axis":
                 kpts = _sample_xy_axis(mask0, n_points, (target_size, target_size))
@@ -651,7 +651,7 @@ def suggest_anchor_dense(
                 "mean_conf": float(np.mean(conf_list)) if conf_list else 0.0,
             })
     if progress is not None:
-        progress("GPU 匹配打分", len(candidates), len(candidates))
+        progress("GPU matching scores", len(candidates), len(candidates))
 
     if not rows:
         return []

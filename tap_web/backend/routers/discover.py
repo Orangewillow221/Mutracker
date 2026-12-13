@@ -150,14 +150,16 @@ def _dir_has_frames(d: Path, max_probe: int = 32) -> tuple[bool, int]:
 
 
 @router.get("/browse")
-def browse(root: Optional[str] = None, kind: str = "all"):
+def browse(root: Optional[str] = None, kind: str = "all", project: Optional[str] = None):
     """列出某根目录下的视频文件 / 帧目录候选。
 
     Query params:
-      root:  绝对路径。可选；未传时用默认集合（工作区 + /mnt/vdc1），
-             返回的是各默认根的合并结果，并把实际用了的根列表回给前端，
-             方便前端"浏览"按钮里显示当前扫描了哪儿。
-      kind:  all | frames | video。默认 all。
+      root:    绝对路径。可选；传了就只扫这个根（需在白名单前缀下）。
+      project: 项目名。可选；未传 root 时默认扫该项目的 data/ 目录
+               （约定放视频 / 帧文件夹的位置，不存在会自动创建）。
+      kind:    all | frames | video。默认 all。
+
+      root 和 project 都没传时，回退到默认集合（工作区 + /mnt/vdc1 等）。
 
     返回：{ roots: [str], candidates: [{path, name, kind, n_items, mtime}] }
     """
@@ -175,6 +177,15 @@ def browse(root: Optional[str] = None, kind: str = "all"):
                 "or edit ALLOWED_PREFIXES in tap_web/backend/routers/discover.py",
             )
         roots = [r]
+    elif project:
+        # 默认扫当前项目的 data/ 目录（放视频 / 帧文件夹的约定位置），
+        # 避免扫整个 workspace 或 /mnt 这种大根。不存在就先建好，给用户一个明确落点。
+        proj = _cfg.Workspace().get_project(project)
+        if proj is not None:
+            proj.data.mkdir(parents=True, exist_ok=True)
+            roots = [proj.data]
+        else:
+            roots = [Path(r) for r in _default_roots()]
     else:
         roots = [Path(r) for r in _default_roots()]
 

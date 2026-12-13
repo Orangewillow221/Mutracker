@@ -27,6 +27,9 @@ KIT = REPO_ROOT / "segmentation" / "sam3_kit"
 if str(KIT) not in sys.path:
     sys.path.insert(0, str(KIT))
 
+# 与 CLI / GUI 共用同一套权重解析优先级（standalone 未传 --ckpt_path 时的兜底）
+from checkpoint_resolver import resolve_sam3_ckpt
+
 _FRAME_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
 
 
@@ -110,7 +113,13 @@ def handle(req: Dict, proc, ckpt: str, gpu: str) -> Dict:
 
     if req.get("action") == "auto_seed":
         from text_seed import run_auto_seed
-        return run_auto_seed(proc, req)
+
+        # 长时间任务：把进度按 {"_progress": {...}} 行写回 stdout，
+        # 服务端读到这类行会转给前端进度条，而不是当作最终结果。
+        def _emit(p):
+            print(json.dumps({"_progress": p}, ensure_ascii=False), flush=True)
+
+        return run_auto_seed(proc, req, progress=_emit)
 
     frames_dir = Path(req["frames_dir"])
     frames = list_frames(frames_dir)
@@ -251,11 +260,16 @@ def main():
     ap.add_argument("--min_area", type=int, default=50)
     ap.add_argument("--out_json")
     ap.add_argument("--overlay_out")
-    ap.add_argument("--ckpt_path", default=str(REPO_ROOT / "checkpoints" / "sam3.pt"))
+    ap.add_argument("--ckpt_path", default=str(resolve_sam3_ckpt(repo=REPO_ROOT)[0]))
     ap.add_argument("--gpu_id", default="0")
     ap.add_argument("--serve", action="store_true", help="Resident mode: one JSON per line over stdin/stdout")
     args = ap.parse_args()
 
+    if args.serve:
+        # 冷启动加载 SAM3 可能要 1–2 分钟；先报一条进度，让父进程/前端知道这里没卡死
+        print(json.dumps({"_progress": {"pct": 0,
+               "label": "Loading SAM3 model (cold start, may take 1–2 min)"}},
+              ensure_ascii=False), flush=True)
     proc = load_processor(args.ckpt_path, args.gpu_id, args.conf_thr)
     print("[discover] SAM3 ready", flush=True)
 

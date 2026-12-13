@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -110,8 +111,8 @@ DEFAULTS: Dict[str, Any] = {
         "ckpt": "best",              # best 或具体 .ckpt 路径
         "match_out": "outputs/match",
         # 循环一致性（cycle 阶段）：回投距离 > 该值（832 像素空间）判为遮挡，
-        # 可视化时画空心点。插件推荐 8。
-        "cycle_thr": 8,
+        # 可视化时画空心点。推荐 12（配合 3 帧中值 + 连续 10 帧去抖）。
+        "cycle_thr": 12,
         # 是否开启遮挡检测（cycle 一致性）：关闭后推理结束不再自动做反向匹配
         "cycle_check": True,
         # 单模板模式：形态相同的动物只标一只，用它跟每帧每个实例分别匹配。
@@ -178,6 +179,7 @@ class VideoSpec:
     shared_template_points: Optional[Path] = None  # 单模板标注（只含 1 个 ID，形态相同的动物共用）
     anchor_frame: int = 0
     gt: Optional[Path] = None              # 测试视频 GT（标准稀疏关键点 CSV）
+    ids: List[int] = field(default_factory=list)  # 该视频自己的实例 ID（不同视频可以不同）
 
     @staticmethod
     def from_dict(role: str, idx: int, d: Dict[str, Any], cfg_dir: Path) -> "VideoSpec":
@@ -187,6 +189,10 @@ class VideoSpec:
         # 标注是否齐备不在这里校验：train 视频才需要 prompt_points、推理才需要
         # anchor_points，由 ProjectConfig.validate_inputs(按阶段) 检查，
         # 否则新加的视频还没标注就加载不了配置。
+        ids_raw = d.get("ids")
+        if isinstance(ids_raw, (int, str)):
+            ids_raw = [x.strip() for x in str(ids_raw).split(",") if x.strip()]
+        ids = [int(x) for x in ids_raw] if isinstance(ids_raw, list) else []
         return VideoSpec(
             role=role,
             name=str(d.get("name", f"{role}{idx + 1}")),
@@ -197,6 +203,7 @@ class VideoSpec:
                                     if d.get("shared_template_points") else None),
             anchor_frame=int(d.get("anchor_frame", 0)),
             gt=_resolve_path(d["gt"], cfg_dir) if d.get("gt") else None,
+            ids=ids,
         )
 
 
@@ -214,6 +221,30 @@ class ProjectConfig:
     @property
     def ids(self) -> List[int]:
         return list(self.raw["dataset"]["ids"])
+
+    def ids_for_video(self, video_name: str) -> List[int]:
+        """当前视频自己的实例 ID。
+
+        优先用视频条目里的 ids；没有就扫描该视频的分割 mask 命名；
+        最后才退回项目级 dataset.ids（老项目）。
+        不同视频个体数不同时，项目级 ids 只能当兜底，不能当权威。
+        """
+        for v in self.videos:
+            if v.name == video_name and v.ids:
+                return sorted(int(x) for x in v.ids)
+        seg = REPO_ROOT / "outputs" / self.name / "segmentation" / video_name
+        for sub in ("masks_swapfix", "masks"):
+            d = seg / sub
+            if not d.is_dir():
+                continue
+            found = set()
+            for p in d.glob("frame_*_id_*.png"):
+                m = re.search(r"_id_(\d+)\.png$", p.name)
+                if m:
+                    found.add(int(m.group(1)))
+            if found:
+                return sorted(found)
+        return self.ids
 
     @property
     def train_videos(self) -> List[VideoSpec]:

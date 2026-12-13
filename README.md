@@ -60,7 +60,8 @@ conda run -n sleap pip install -r <(grep -A200 '  - pip:' environments/sleap.yml
 # 或直接按 environments/sleap.yml 的 pip 清单安装
 ```
 
-Web 服务必须先激活 `eloftr_web` 环境再启动（换成没有 cv2 的环境，分割预览会 500）：
+Web 服务必须先激活 `eloftr_web` 环境再启动（换成没有 cv2 的环境，分割预览会 500）。
+**不要用绝对路径的 python 直接启动**：服务要靠 conda 注入的环境变量才能发现流水线环境 `eloftr_sam3`：
 
 ```bash
 cd /path/to/trackanypoint

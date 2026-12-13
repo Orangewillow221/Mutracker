@@ -114,8 +114,14 @@ def load_preds(match_dir: Path, ids: list[str], n_frames: int) -> dict:
     return per_frame
 
 
-def load_cycles(match_dir: Path, ids: list[str], n_frames: int, thr: float) -> dict:
-    """frame_idx -> {id: [bool, ...]}：True 表示该点被判为遮挡（cycle > thr）。
+def load_cycles(match_dir: Path, ids: list[str], n_frames: int, thr: float,
+                min_run: int = 10, median_w: int = 3) -> dict:
+    """frame_idx -> {id: [bool, ...]}：True 表示该点被判为遮挡。
+
+    逐帧 cycle 抖动很大，直接阈值会让空心点闪。这里先对每个点在时间上做
+    median_w 帧中值，再按「连续段」判定：一段连续超阈值的长度 >= min_run
+    时，**整段**都标遮挡（不是只标第 min_run 帧之后）；更短的段丢弃。
+    时间滤波只用于判定，不改写任何 sidecar。
 
     没有 cycle sidecar 时返回空 dict，渲染器就退回「全部实心」的老行为。
     """
@@ -124,6 +130,7 @@ def load_cycles(match_dir: Path, ids: list[str], n_frames: int, thr: float) -> d
         id_dir = _id_dir(match_dir, id_str)
         if not id_dir.is_dir():
             continue
+        raw: dict[int, list] = {}
         for f in id_dir.glob("frameB_*_cycle.txt"):
             m = CYCLE_RE.match(f.name)
             if not m:
@@ -131,15 +138,55 @@ def load_cycles(match_dir: Path, ids: list[str], n_frames: int, thr: float) -> d
             fi = int(m.group(1))
             if fi >= n_frames:
                 continue
-            flags = []
+            vals = []
             for line in f.read_text().splitlines():
                 tok = line.strip().split()[0] if line.strip() else "nan"
                 try:
-                    flags.append(float(tok) > thr)
+                    v = float(tok)
+                    vals.append(v if np.isfinite(v) else np.nan)
                 except ValueError:
-                    flags.append(False)   # nan = 该点本来就是 nan，按可见处理（不画）
-            if flags:
-                per_frame.setdefault(fi, {})[id_str] = flags
+                    vals.append(np.nan)   # nan = 该点本来就是 nan，按可见处理
+            if vals:
+                raw[fi] = vals
+        if not raw:
+            continue
+
+        width = max(len(v) for v in raw.values())
+        mat = np.full((n_frames, width), np.nan, dtype=np.float64)
+        for fi, vals in raw.items():
+            mat[fi, :len(vals)] = vals
+
+        if median_w and median_w > 1:
+            half = median_w // 2
+            med = np.full_like(mat, np.nan)
+            for fi in range(n_frames):
+                seg = mat[max(0, fi - half):min(n_frames, fi + half + 1)]
+                for c in range(width):
+                    col = seg[:, c]
+                    col = col[np.isfinite(col)]
+                    if col.size:
+                        med[fi, c] = np.median(col)
+            mat = med
+
+        occl = np.isfinite(mat) & (mat > thr)
+        if min_run and min_run > 1:
+            for c in range(width):
+                col = occl[:, c]
+                fi = 0
+                while fi < n_frames:
+                    if not col[fi]:
+                        fi += 1
+                        continue
+                    start = fi
+                    while fi + 1 < n_frames and col[fi + 1]:
+                        fi += 1
+                    if fi - start + 1 < min_run:
+                        col[start:fi + 1] = False
+                    fi += 1
+                occl[:, c] = col
+
+        for fi in raw:
+            per_frame.setdefault(fi, {})[id_str] = occl[fi].tolist()
     return per_frame
 
 
@@ -177,8 +224,12 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--progress-every", type=int, default=1000,
                     help="每渲染多少帧打一行进度（Web 端按总帧数的 1%% 传入）")
-    ap.add_argument("--cycle-thr", type=float, default=8.0,
-                    help="Mark a point as occluded (hollow) when cycle distance > this value (832 px space)")
+    ap.add_argument("--cycle-thr", type=float, default=12.0,
+                    help="Mark a point as occluded when cycle distance > this value (832 px space)")
+    ap.add_argument("--cycle-min-run", type=int, default=10,
+                    help="Drop runs of over-threshold frames shorter than this; longer runs are marked entirely")
+    ap.add_argument("--cycle-median", type=int, default=3,
+                    help="Temporal median window (frames) applied to cycle values before thresholding; 1 disables")
     ap.add_argument("--cycle-dir", default=None,
                     help="Directory with *_cycle.txt sidecars; defaults to --match-dir "
                          "(smooth output dirs contain only predictions, so pass the raw dir)")
@@ -207,11 +258,13 @@ def main() -> int:
         return 3
 
     cycles = {} if a.no_occlusion_hollow else load_cycles(
-        cycle_dir, ids, len(frame_files), float(a.cycle_thr))
+        cycle_dir, ids, len(frame_files), float(a.cycle_thr),
+        min_run=a.cycle_min_run, median_w=a.cycle_median)
     if cycles:
         n_occl = sum(sum(1 for g in v.values() for x in g if x) for v in cycles.values())
         print(f"[render] occlusion flags: {len(cycles)} frames have cycle sidecar, "
-              f"{n_occl} points marked occluded (threshold {a.cycle_thr:g})", flush=True)
+              f"{n_occl} points marked occluded "
+              f"(threshold {a.cycle_thr:g}, median {a.cycle_median}, run {a.cycle_min_run})", flush=True)
     else:
         print("[render] no *_cycle.txt found; drawing all points filled", flush=True)
 
@@ -260,13 +313,18 @@ def main() -> int:
                         p0 = (int(trails[id_str][j - 1][0]), int(trails[id_str][j - 1][1]))
                         p1 = (int(trails[id_str][j][0]), int(trails[id_str][j][1]))
                         cv2.line(img, p0, p1, col, max(1, a.thickness // 2), cv2.LINE_AA)
+                # 整只 ID 在当前帧被全部标记时，几乎必然是匹配/平滑失败而非真遮挡；
+                # 这种情况退回空心绘制，避免整个个体从画面里消失。
+                n_pts = len(own_pts)
+                all_occluded = n_pts > 0 and all(
+                    j < len(own_flags) and own_flags[j] for j in range(n_pts))
                 for j, pt in enumerate(own_pts):
                     if pt is None:
                         continue
                     x, y = pt
                     c = (int(x), int(y))
                     occluded = bool(own_flags[j]) if j < len(own_flags) else False
-                    if occluded and a.hide_occluded:
+                    if occluded and a.hide_occluded and not all_occluded:
                         continue
                     if occluded:
                         # 遮挡：空心点（只画环，不填充）

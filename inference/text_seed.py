@@ -134,15 +134,29 @@ def _state(proc, path: Path):
     return proc.set_image(Image.open(path).convert("RGB"))
 
 
-def pick_prompt(proc, frames, n_ids, min_score, overlap_thr, probe_frames=3, log=None):
-    """先 1 帧粗筛候选词，再用 probe_frames 帧验证，返回 (prompt, target_count, info)。"""
+def pick_prompt(proc, frames, n_ids, min_score, overlap_thr, probe_frames=3, log=None,
+                progress=None):
+    """先 1 帧粗筛候选词，再用 probe_frames 帧验证，返回 (prompt, target_count, info)。
+
+    progress(cur, total, label)：可选进度回调，用于 GUI 进度条。
+    """
     idxs = _even_idxs(len(frames), probe_frames)
     first = frames[idxs[0]]
     st = _state(proc, first)
     rough = []
+    total_steps = len(CANDIDATE_PROMPTS)
+    done_steps = 0
+
+    def tick(label):
+        nonlocal done_steps
+        done_steps += 1
+        if progress:
+            progress(done_steps, max(total_steps, done_steps), label)
+
     for p in CANDIDATE_PROMPTS:
         _, scores, kept = detect(proc, st, p, min_score, overlap_thr)
         rough.append((float(np.mean(scores[kept])) if kept else 0.0, len(kept), p))
+        tick("Choosing text prompt")
     rough = [r for r in rough if r[1] > 0]
     if not rough:
         raise ValueError("no candidate text prompt produced any instance; "
@@ -153,12 +167,14 @@ def pick_prompt(proc, frames, n_ids, min_score, overlap_thr, probe_frames=3, log
         log("  rough:", [(p, n, round(s, 3)) for s, n, p in rough[:6]])
 
     stats: Dict[str, Dict[str, list]] = {p: {"counts": [], "scores": []} for p in shortlist}
+    total_steps += len(idxs) * max(len(shortlist), 1)
     for i, idx in enumerate(idxs):
         state = st if i == 0 else _state(proc, frames[idx])
         for p in shortlist:
             _, scores, kept = detect(proc, state, p, min_score, overlap_thr)
             stats[p]["counts"].append(len(kept))
             stats[p]["scores"].extend(scores[kept].tolist())
+            tick("Validating text prompt")
 
     ranked = []
     for p, s in stats.items():
@@ -176,13 +192,16 @@ def pick_prompt(proc, frames, n_ids, min_score, overlap_thr, probe_frames=3, log
                             "counts": stats[prompt]["counts"]}
 
 
-def scan_frames(proc, frames, prompt, min_score, overlap_thr, stride, max_frames, log=None):
+def scan_frames(proc, frames, prompt, min_score, overlap_thr, stride, max_frames, log=None,
+                progress=None):
     """按 stride 抽样，返回每帧的 (idx, kept, masks, scores, gap, area_ratio)。"""
     idxs = list(range(0, len(frames), max(1, stride)))[:max_frames]
     rows = []
-    for idx in idxs:
+    for n, idx in enumerate(idxs, start=1):
         state = _state(proc, frames[idx])
         masks, scores, kept = detect(proc, state, prompt, min_score, overlap_thr)
+        if progress:
+            progress(n, len(idxs), f"Scanning frames {n}/{len(idxs)}")
         if not kept:
             rows.append((idx, [], None, None, 0.0, 0.0))
             continue
@@ -237,8 +256,23 @@ def choose_frame(rows, want: int):
     return idx, kept, masks, scores, gap, mean_score, n_ids, warning
 
 
-def run_auto_seed(proc, req: dict) -> dict:
-    """GUI 自动分割主流程；返回可直接写进 prompt_points 的结构 + 预览信息。"""
+def run_auto_seed(proc, req: dict, progress=None) -> dict:
+    """GUI 自动分割主流程；返回可直接写进 prompt_points 的结构 + 预览信息。
+
+    progress({pct, label})：可选，长任务实时进度（挑提示词 0–35%，扫帧 36–90%）。
+    """
+    last_pct = 0.0   # 保证进度单调不下降：pick 阶段 total_steps 中途变大，cur/total 会回落
+
+    def _emit(pct: float, label: str):
+        nonlocal last_pct
+        if progress:
+            try:
+                pct = max(pct, last_pct)
+                last_pct = pct
+                progress({"pct": round(max(0.0, min(pct, 99.0)), 1), "label": label})
+            except Exception:
+                pass
+
     frames_dir = Path(req["frames_dir"])
     frames = list_frames(frames_dir)
     if not frames:
@@ -261,13 +295,26 @@ def run_auto_seed(proc, req: dict) -> dict:
     info = {}
     if prompt in ("", "auto"):
         # 动物数量不预设：pick_prompt 只用它算命中率，最终由扫描结果的众数决定
+        _emit(2, "Selecting text prompt")
+
+        def _pick_progress(cur, total, label=None):
+            _emit(2 + 33 * (cur / max(total, 1)),
+                  label or f"Selecting text prompt ({cur}/{total})")
+
         prompt, _target, info = pick_prompt(
             proc, frames, n_ids, min_score, overlap_thr,
-            probe_frames=int(req.get("probe_frames") or 3), log=log)
+            probe_frames=int(req.get("probe_frames") or 3), log=log,
+            progress=_pick_progress)
 
     stride = max(1, int(np.ceil(len(frames) / max(1, max_frames))))
+    _emit(36, "Scanning frames")
+
+    def _scan_progress(cur, total, label=None):
+        _emit(36 + 54 * (cur / max(total, 1)), label or f"Scanning frames {cur}/{total}")
+
     rows = scan_frames(proc, frames, prompt, min_score, overlap_thr,
-                       stride, max_frames, log=log)
+                       stride, max_frames, log=log, progress=_scan_progress)
+    _emit(92, "Building seed points")
 
     counts = [len(r[1]) for r in rows]
     want = n_ids or mode_count(counts)

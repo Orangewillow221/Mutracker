@@ -39,11 +39,43 @@ V1 = 14.0
 PRED_RE = re.compile(r"frameB_(\d+)_id_(\d+)_pred\.txt$")
 
 
+def _linear_pad(x, r):
+    """两端按最近有限样本的斜率线性外推 r 行，供边界窗口使用。
+
+    原实现两端只用到单侧窗口（等价于滞后平均）：序列末尾的高斯/中值
+    估计会落后约 ``sigma × 速度`` 像素（3_part01 末尾实测 50 px），把
+    快速移动的尾尖拉回身体附近，还会让 cycle 一致性整段误判为遮挡。
+    外推补齐后两端不再滞后，中间段数值与原实现完全一致（逐位相同）。
+    """
+    x = np.asarray(x, dtype=np.float64)
+    n, d = x.shape
+    if r <= 0 or n < 2:
+        return x.copy()
+    pad = np.full((r + n + r, d), np.nan)
+    pad[r:r + n] = x
+    idx = np.flatnonzero(np.isfinite(x).all(axis=1))
+    if len(idx) >= 2:
+        k = min(5, len(idx))
+        i0 = idx[0]
+        slope = (x[idx[k - 1]] - x[i0]) / (idx[k - 1] - i0)
+        for t in range(i0 - r, i0):
+            pad[r + t] = x[i0] + slope * (t - i0)
+        j1 = idx[-1]
+        slope = (x[j1] - x[idx[-k]]) / (j1 - idx[-k])
+        for t in range(n, n + r):
+            pad[r + t] = x[j1] + slope * (t - j1)
+    elif len(idx) == 1:
+        pad[:r + idx[0]] = x[idx[0]]
+        pad[r + idx[0]:] = x[idx[0]]
+    return pad
+
+
 def despike1(x, half=DESPIKE_HALF, max_dev=DESPIKE_MAX_DEV):
     # 前后各 5 帧取中位数，偏离超过 10 像素的点换成中位数
     out = x.copy(); n = len(x)
+    pad = _linear_pad(x, half)
     for t in np.flatnonzero(np.isfinite(x).all(-1)):
-        w = x[max(0, t - half): min(n, t + half + 1)]
+        w = pad[t: t + 2 * half + 1]
         w = w[np.isfinite(w).all(-1)]
         if len(w) < 4:
             continue
@@ -60,16 +92,17 @@ def gauss1(x, s):
     r = max(1, int(np.ceil(3 * s)))
     # mode="same" 只在核不长于信号时保持长度；短序列（< 2r+1 帧）自动收窄
     r = min(r, (len(x) - 1) // 2)
+    pad = _linear_pad(x, r)
     tt = np.arange(-r, r + 1)
     k = np.exp(-0.5 * (tt / s) ** 2)
-    out = np.full_like(x, np.nan, dtype=np.float64)
-    for d in range(x.shape[1]):
-        v = x[:, d].astype(np.float64); g = np.isfinite(v)
+    out = np.full(pad.shape, np.nan, dtype=np.float64)
+    for d in range(pad.shape[1]):
+        v = pad[:, d].astype(np.float64); g = np.isfinite(v)
         num = np.convolve(np.where(g, v, 0.0), k, mode="same")
         den = np.convolve(g.astype(np.float64), k, mode="same")
         ok = g & (den > 1e-6)
         out[ok, d] = num[ok] / den[ok]
-    return out
+    return out[r: r + len(x)]
 
 
 def adaptive(x, s_slow, v0=V0, v1=V1):
@@ -80,7 +113,8 @@ def adaptive(x, s_slow, v0=V0, v1=V1):
     spd[1:] = np.linalg.norm(np.diff(gauss1(ds, 1.5), axis=0), axis=1)
     spd = np.nan_to_num(spd)
     w = np.clip((spd - v0) / (v1 - v0), 0.0, 1.0)
-    w = np.nan_to_num(gauss1(w[:, None], 1.0)[:, 0])
+    # 边界线性外推后加权值可能略超出 [0,1]，再夹一次，避免混合权重越界
+    w = np.clip(np.nan_to_num(gauss1(w[:, None], 1.0)[:, 0]), 0.0, 1.0)
     out = w[:, None] * ds + (1.0 - w[:, None]) * sm
     bad = ~np.isfinite(out).all(1)
     out[bad] = ds[bad]

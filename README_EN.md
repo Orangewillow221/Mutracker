@@ -60,7 +60,8 @@ conda run -n sleap pip install -r <(grep -A200 '  - pip:' environments/sleap.yml
 # Or install directly from the pip list in environments/sleap.yml
 ```
 
-Activate the `eloftr_web` environment first, then start the web service (an environment without cv2 will return 500 for segmentation previews):
+Activate the `eloftr_web` environment first, then start the web service (an environment without cv2 will return 500 for segmentation previews).
+Do **not** launch with an absolute python path: the service relies on conda-injected variables to discover the pipeline env `eloftr_sam3`:
 
 ```bash
 cd /path/to/trackanypoint

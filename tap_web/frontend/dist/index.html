@@ -5,6 +5,8 @@
 <title>μTracker Web</title>
 <!-- 语言偏好：上次选过英文则自动跳到英文版 -->
 <script>try{if(localStorage.getItem('tap_lang')==='en')location.replace('/index_en.html')}catch(e){}</script>
+<!-- 配色方案：尽量在首屏渲染前应用，避免切换时闪白 -->
+<script>try{document.documentElement.setAttribute('data-theme',localStorage.getItem('tap_theme')||'graphite')}catch(e){}</script>
 <!-- 本地化第三方依赖（vendor/ 目录），离线可用；与原 CDN 内容完全一致 -->
 <script src="/vendor/tailwindcss.js"></script>
 <script src="/vendor/vue.global.prod.js"></script>
@@ -17,6 +19,242 @@
   .badge { display:inline-block; padding:1px 7px; border-radius:10px; font-size:11px; font-weight:600; }
   .fadein { animation: fade .3s; }
   @keyframes fade { from{opacity:.2} to{opacity:1} }
+
+  /* ---------- 视觉规范：贴近桌面级专业软件的字体、间距和控件质感 ---------- */
+  /* ---------- 配色方案（设置页切换，只影响本机浏览器） ---------- */
+  :root{
+    /* 石墨 Graphite（默认）：冷调近黑，强调色青蓝 */
+    --t-bg950:#05070c; --t-bg900:#0a0e15; --t-bg800:#11161f; --t-bg700:#242e3b; --t-bg600:#34435f;
+    --t-bd800:#151c26; --t-bd700:#232d3a; --t-bd600:#334154; --t-bd500:#46566b;
+    --t-tx100:#e9eef5; --t-tx200:#d7dfe9; --t-tx300:#bcc6d3; --t-tx400:#8e9aa9; --t-tx500:#6d7987; --t-tx600:#5c6773; --t-tx700:#48525d;
+    --t-accent:#38bdf8; --t-accent-soft:rgba(56,189,248,.12); --t-accent-line:rgba(56,189,248,.34);
+    --t-glow:rgba(56,189,248,.10); --t-shadow:rgba(0,0,0,.55); --t-focus:rgba(56,189,248,.45);
+    --t-pri:#0369a1; --t-pri-h:#0ea5e9; --t-pri-s:#075985; --t-pri-soft:rgba(14,165,233,.18);
+    --t-pri-txt:#38bdf8; --t-pri-txt2:#7dd3fc; --t-fg-pri:#ffffff;
+    --t-acc:#0284c7; --t-acc-h:#38bdf8; --t-acc-s:#0369a1; --t-acc-soft:rgba(56,189,248,.16);
+    --t-acc-txt:#7dd3fc; --t-acc-txt2:#38bdf8; --t-acc-bar:#0ea5e9; --t-acc-bd:#075985; --t-fg-acc:#ffffff;
+    --t-f-indigo:color-mix(in srgb,#6366f1 62%,var(--t-accent) 38%);
+    --t-f-indigo-h:color-mix(in srgb,#818cf8 62%,var(--t-accent) 38%);
+    --t-f-teal:color-mix(in srgb,#0d9488 62%,var(--t-accent) 38%);
+    --t-f-teal-h:color-mix(in srgb,#14b8a6 62%,var(--t-accent) 38%);
+    --t-f-violet:color-mix(in srgb,#7c3aed 62%,var(--t-accent) 38%);
+    --t-f-violet-h:color-mix(in srgb,#8b5cf6 62%,var(--t-accent) 38%);
+    --t-f-rose:color-mix(in srgb,#be123c 62%,var(--t-accent) 38%);
+    --t-f-rose-h:color-mix(in srgb,#e11d48 62%,var(--t-accent) 38%);
+  }
+  html[data-theme="obsidian"]{
+    /* 黑曜 Obsidian：纯黑 OLED 底 + 薄荷绿强调，像 DaVinci/IDE 的沉浸暗色 */
+    --t-bg950:#000002; --t-bg900:#050507; --t-bg800:#0c0d10; --t-bg700:#23272f; --t-bg600:#333843;
+    --t-bd800:#101216; --t-bd700:#1b1f24; --t-bd600:#2a2f36; --t-bd500:#3c434c;
+    --t-tx100:#f0f2f5; --t-tx200:#dde1e7; --t-tx300:#c2c8d0; --t-tx400:#8d949e; --t-tx500:#6a717b; --t-tx600:#595f68; --t-tx700:#444a53;
+    --t-accent:#2dd4bf; --t-accent-soft:rgba(45,212,191,.13); --t-accent-line:rgba(45,212,191,.32);
+    --t-glow:rgba(45,212,191,.07); --t-shadow:rgba(0,0,0,.72); --t-focus:rgba(45,212,191,.4);
+    --t-pri:#0f766e; --t-pri-h:#0d9488; --t-pri-s:#115e59; --t-pri-soft:rgba(13,148,136,.18);
+    --t-pri-txt:#2dd4bf; --t-pri-txt2:#5eead4; --t-fg-pri:#ffffff;
+    --t-acc:#0e857c; --t-acc-h:#14b8a6; --t-acc-s:#0f766e; --t-acc-soft:rgba(45,212,191,.16);
+    --t-acc-txt:#5eead4; --t-acc-txt2:#2dd4bf; --t-acc-bar:#14b8a6; --t-acc-bd:#115e59; --t-fg-acc:#ffffff;
+  }
+  html[data-theme="midnight"]{
+    /* 午夜蓝 Midnight：蓝灰底 + 靛蓝强调，接近 Linear 的冷调 */
+    --t-bg950:#04070f; --t-bg900:#080d1a; --t-bg800:#0f1729; --t-bg700:#1f2d4b; --t-bg600:#2b3e68;
+    --t-bd800:#121c30; --t-bd700:#1d2b45; --t-bd600:#2b3f60; --t-bd500:#3c5478;
+    --t-tx100:#e8eefb; --t-tx200:#d4def2; --t-tx300:#b7c4dd; --t-tx400:#8897b4; --t-tx500:#6a7894; --t-tx600:#5b6880; --t-tx700:#444f68;
+    --t-accent:#7aa2ff; --t-accent-soft:rgba(122,162,255,.14); --t-accent-line:rgba(122,162,255,.36);
+    --t-glow:rgba(99,102,241,.16); --t-shadow:rgba(0,0,0,.6); --t-focus:rgba(122,162,255,.45);
+    --t-pri:#4338ca; --t-pri-h:#6366f1; --t-pri-s:#3730a3; --t-pri-soft:rgba(99,102,241,.20);
+    --t-pri-txt:#818cf8; --t-pri-txt2:#a5b4fc; --t-fg-pri:#ffffff;
+    --t-acc:#6366f1; --t-acc-h:#818cf8; --t-acc-s:#4338ca; --t-acc-soft:rgba(99,102,241,.16);
+    --t-acc-txt:#a5b4fc; --t-acc-txt2:#818cf8; --t-acc-bar:#6366f1; --t-acc-bd:#3730a3; --t-fg-acc:#ffffff;
+  }
+  html[data-theme="sand"]{
+    /* 暖砂 Sand：暖灰褐底 + 香槟金强调，偏编辑/画册质感 */
+    --t-bg950:#0b0907; --t-bg900:#12100d; --t-bg800:#1a1713; --t-bg700:#312a22; --t-bg600:#483e32;
+    --t-bd800:#201c17; --t-bd700:#312a22; --t-bd600:#463c31; --t-bd500:#5c4f41;
+    --t-tx100:#f2ece3; --t-tx200:#e4dacd; --t-tx300:#cfc1b1; --t-tx400:#a1917e; --t-tx500:#847463; --t-tx600:#746653; --t-tx700:#584d40;
+    --t-accent:#e2b878; --t-accent-soft:rgba(226,184,120,.13); --t-accent-line:rgba(226,184,120,.34);
+    --t-glow:rgba(226,184,120,.10); --t-shadow:rgba(0,0,0,.6); --t-focus:rgba(226,184,120,.4);
+    --t-pri:#b9842c; --t-pri-h:#c9953f; --t-pri-s:#8a6520; --t-pri-soft:rgba(201,149,63,.18);
+    --t-pri-txt:#e2b878; --t-pri-txt2:#eed099; --t-fg-pri:#2b1d05;
+    --t-acc:#a6761f; --t-acc-h:#b9842c; --t-acc-s:#7d5717; --t-acc-soft:rgba(201,149,63,.16);
+    --t-acc-txt:#eed099; --t-acc-txt2:#e2b878; --t-acc-bar:#c9953f; --t-acc-bd:#8a6520; --t-fg-acc:#2b1d05;
+  }
+  html[data-theme="light"]{
+    /* 素白 Light：浅灰白底 + 蓝强调，适合投影/截图汇报 */
+    --t-bg950:#e9edf3; --t-bg900:#f7f9fc; --t-bg800:#ffffff; --t-bg700:#eef1f5; --t-bg600:#e1e6ec;
+    --t-bd800:#e8ecf2; --t-bd700:#d9dfe8; --t-bd600:#c5cdd9; --t-bd500:#a9b3c1;
+    --t-tx100:#101826; --t-tx200:#1f2a39; --t-tx300:#334052; --t-tx400:#5a6675; --t-tx500:#6f7b8a; --t-tx600:#8b96a4; --t-tx700:#a9b3bf;
+    --t-accent:#2563eb; --t-accent-soft:rgba(37,99,235,.10); --t-accent-line:rgba(37,99,235,.30);
+    --t-glow:rgba(37,99,235,.06); --t-shadow:rgba(15,23,42,.10); --t-focus:rgba(37,99,235,.35);
+    --t-pri:#1d4ed8; --t-pri-h:#2563eb; --t-pri-s:#1e40af; --t-pri-soft:rgba(29,78,216,.10);
+    --t-pri-txt:#1d4ed8; --t-pri-txt2:#2563eb; --t-fg-pri:#ffffff;
+    --t-acc:#2563eb; --t-acc-h:#3b82f6; --t-acc-s:#1d4ed8; --t-acc-soft:rgba(37,99,235,.10);
+    --t-acc-txt:#2563eb; --t-acc-txt2:#3b82f6; --t-acc-bar:#3b82f6; --t-acc-bd:#93c5fd; --t-fg-acc:#ffffff;
+  }
+  html[data-theme="fog"]{
+    /* 雾灰 Fog：冷调灰白底 + 深青强调，比素白更柔和、更像办公软件 */
+    --t-bg950:#e7eaee; --t-bg900:#f2f4f7; --t-bg800:#fbfcfd; --t-bg700:#edf0f4; --t-bg600:#e0e5eb;
+    --t-bd800:#e6eaef; --t-bd700:#d7dde5; --t-bd600:#c2cbd6; --t-bd500:#a6b1be;
+    --t-tx100:#131a22; --t-tx200:#222c37; --t-tx300:#36424f; --t-tx400:#5c6875; --t-tx500:#727e8b; --t-tx600:#8e99a5; --t-tx700:#abb4bf;
+    --t-accent:#0f766e; --t-accent-soft:rgba(15,118,110,.10); --t-accent-line:rgba(15,118,110,.28);
+    --t-glow:rgba(15,118,110,.05); --t-shadow:rgba(15,23,42,.08); --t-focus:rgba(15,118,110,.32);
+    --t-pri:#0f766e; --t-pri-h:#0d9488; --t-pri-s:#115e59; --t-pri-soft:rgba(15,118,110,.10);
+    --t-pri-txt:#0f766e; --t-pri-txt2:#0d9488; --t-fg-pri:#ffffff;
+    --t-acc:#0c867c; --t-acc-h:#14b8a6; --t-acc-s:#0f766e; --t-acc-soft:rgba(13,148,136,.10);
+    --t-acc-txt:#0d9488; --t-acc-txt2:#14b8a6; --t-acc-bar:#14b8a6; --t-acc-bd:#99f6e4; --t-fg-acc:#ffffff;
+  }
+
+  /* 用变量接管 Tailwind 中性色工具类：#app 前缀提高优先级，压过 CDN 注入的同名类 */
+  body{ background-color:var(--t-bg900)!important; color:var(--t-tx100)!important; }
+  #app .bg-slate-950{ background-color:var(--t-bg950); }
+  #app .bg-slate-900{ background-color:var(--t-bg900); }
+  #app .bg-slate-800{ background-color:var(--t-bg800); }
+  #app .bg-slate-700{ background-color:var(--t-bg700); }
+  #app .bg-slate-600{ background-color:var(--t-bg600); }
+  #app .bg-slate-950\/85{ background-color:color-mix(in srgb, var(--t-bg950) 85%, transparent); }
+  #app .bg-slate-950\/60{ background-color:color-mix(in srgb, var(--t-bg950) 60%, transparent); }
+  #app .bg-slate-900\/95{ background-color:color-mix(in srgb, var(--t-bg900) 95%, transparent); }
+  #app .bg-slate-900\/90{ background-color:color-mix(in srgb, var(--t-bg900) 90%, transparent); }
+  #app .bg-slate-800\/95{ background-color:color-mix(in srgb, var(--t-bg800) 95%, transparent); }
+  #app .hover\:bg-slate-800:hover{ background-color:var(--t-bg800); }
+  #app .hover\:bg-slate-700:hover{ background-color:var(--t-bg700); }
+  #app .hover\:bg-slate-600:hover{ background-color:var(--t-bg600); }
+  #app .hover\:bg-slate-700\/70:hover{ background-color:color-mix(in srgb, var(--t-bg700) 70%, transparent); }
+  #app .hover\:bg-slate-700\/40:hover{ background-color:color-mix(in srgb, var(--t-bg700) 40%, transparent); }
+  #app .text-slate-100{ color:var(--t-tx100); }
+  #app .text-slate-200{ color:var(--t-tx200); }
+  #app .text-slate-300{ color:var(--t-tx300); }
+  #app .text-slate-400{ color:var(--t-tx400); }
+  #app .text-slate-500{ color:var(--t-tx500); }
+  #app .text-slate-600{ color:var(--t-tx600); }
+  #app .text-slate-700{ color:var(--t-tx700); }
+  #app .hover\:text-slate-100:hover{ color:var(--t-tx100); }
+  #app .hover\:text-slate-300:hover{ color:var(--t-tx300); }
+  #app .border-slate-800{ border-color:var(--t-bd800); }
+  #app .border-slate-700{ border-color:var(--t-bd700); }
+  #app .border-slate-600{ border-color:var(--t-bd600); }
+  #app .border-slate-500{ border-color:var(--t-bd500); }
+  #app .border-slate-700\/80{ border-color:color-mix(in srgb, var(--t-bd700) 80%, transparent); }
+  #app .border-slate-700\/50{ border-color:color-mix(in srgb, var(--t-bd700) 50%, transparent); }
+  #app .hover\:border-slate-600:hover{ border-color:var(--t-bd600); }
+  /* 主按钮/信息色随主题走：emerald→primary，sky→accent，功能色向主色靠拢，语义色保持但强制白字 */
+  #app .bg-emerald-600{ background-color:var(--t-pri); }
+  #app .hover\:bg-emerald-500:hover{ background-color:var(--t-pri-h); }
+  #app .bg-emerald-500{ background-color:var(--t-pri-h); }
+  #app .bg-emerald-700{ background-color:var(--t-pri-s); }
+  #app .hover\:bg-emerald-600:hover{ background-color:var(--t-pri); }
+  #app .bg-emerald-700\/80{ background-color:color-mix(in srgb,var(--t-pri-s) 80%,transparent); }
+  #app .bg-emerald-900\/60,#app .bg-emerald-900\/50{ background-color:var(--t-pri-soft); }
+  #app .text-emerald-400{ color:var(--t-pri-txt); }
+  #app .text-emerald-300{ color:var(--t-pri-txt2); }
+  #app .hover\:text-emerald-300:hover{ color:var(--t-pri-txt2); }
+  #app .bg-emerald-600,#app .bg-emerald-500,#app .bg-emerald-700,#app .bg-emerald-700\/80{ color:var(--t-fg-pri); }
+  #app .bg-sky-600{ background-color:var(--t-acc); }
+  #app .hover\:bg-sky-500:hover{ background-color:var(--t-acc-h); }
+  #app .bg-sky-500{ background-color:var(--t-acc-h); }
+  #app .bg-sky-700{ background-color:var(--t-acc-s); }
+  #app .hover\:bg-sky-600:hover{ background-color:var(--t-acc); }
+  #app .bg-sky-900\/60{ background-color:var(--t-acc-soft); }
+  #app .text-sky-300{ color:var(--t-acc-txt); }
+  #app .text-sky-400{ color:var(--t-acc-txt2); }
+  #app .hover\:text-sky-300:hover{ color:var(--t-acc-txt); }
+  #app .bg-sky-600,#app .bg-sky-500,#app .bg-sky-700{ color:var(--t-fg-acc); }
+  #app .border-sky-800{ border-color:var(--t-acc-bd); }
+  #app .border-sky-500{ border-color:var(--t-acc-h); }
+  #app .ring-sky-500\/40{ --tw-ring-color:color-mix(in srgb,var(--t-acc-h) 40%,transparent); }
+  #app .bg-indigo-600,#app .bg-indigo-500{ background-color:var(--t-f-indigo); }
+  #app .hover\:bg-indigo-500:hover{ background-color:var(--t-f-indigo-h); }
+  #app .bg-teal-600,#app .bg-teal-500{ background-color:var(--t-f-teal); }
+  #app .hover\:bg-teal-500:hover{ background-color:var(--t-f-teal-h); }
+  #app .bg-violet-600,#app .bg-violet-500{ background-color:var(--t-f-violet); }
+  #app .hover\:bg-violet-500:hover{ background-color:var(--t-f-violet-h); }
+  #app .bg-rose-700,#app .bg-rose-600{ background-color:var(--t-f-rose); }
+  #app .hover\:bg-rose-600:hover{ background-color:var(--t-f-rose-h); }
+  #app .bg-indigo-600,#app .bg-indigo-500,#app .bg-teal-600,#app .bg-teal-500,#app .bg-violet-600,#app .bg-violet-500,#app .bg-rose-700,#app .bg-rose-600{ color:#ffffff; }
+  #app .bg-amber-600,#app .bg-amber-500,#app .bg-amber-700,#app .bg-red-600,#app .bg-red-500,#app .bg-red-700{ color:#ffffff; }
+  #app .divide-slate-800 > :not([hidden]) ~ :not([hidden]){ border-color:var(--t-bd800); }
+  /* 浅色方案（素白 / 雾灰）下把浅色强调文字压深，避免白底对比度不足（emerald/sky 已由主题令牌接管） */
+  html:is([data-theme="light"],[data-theme="fog"]) #app .text-amber-400{ color:#b45309; }
+  html:is([data-theme="light"],[data-theme="fog"]) #app .text-amber-300{ color:#b45309; }
+  html:is([data-theme="light"],[data-theme="fog"]) #app .text-rose-300{ color:#be123c; }
+  html:is([data-theme="light"],[data-theme="fog"]) #app .text-red-300{ color:#b91c1c; }
+  html:is([data-theme="light"],[data-theme="fog"]) #app .text-red-400{ color:#b91c1c; }
+  html:is([data-theme="light"],[data-theme="fog"]) #app .hover\:text-red-300:hover{ color:#b91c1c; }
+  html:is([data-theme="light"],[data-theme="fog"]) #app .hover\:text-red-400:hover{ color:#b91c1c; }
+  html:is([data-theme="light"],[data-theme="fog"]) #app .text-violet-300{ color:#6d28d9; }
+  html:is([data-theme="light"],[data-theme="fog"]) #app .text-rose-400{ color:#be123c; }
+  html:is([data-theme="light"],[data-theme="fog"]) #app .text-teal-300{ color:#0f766e; }
+  html:is([data-theme="light"],[data-theme="fog"]) #app .bg-amber-900\/60{ background-color:#fef3c7; }
+  html:is([data-theme="light"],[data-theme="fog"]) #app .bg-amber-900\/50{ background-color:#fef3c7; }
+  html:is([data-theme="light"],[data-theme="fog"]) #app .bg-amber-900\/40{ background-color:#fef3c7; }
+  html:is([data-theme="light"],[data-theme="fog"]) #app .bg-amber-800\/50{ background-color:#fde68a; }
+  html:is([data-theme="light"],[data-theme="fog"]) #app .bg-red-900\/60{ background-color:#fee2e2; }
+  html:is([data-theme="light"],[data-theme="fog"]) #app .bg-red-900\/30{ background-color:#fee2e2; }
+  html:is([data-theme="light"],[data-theme="fog"]) #app .bg-violet-900\/60{ background-color:#ede9fe; }
+
+  html,body{ height:100%; }
+  body{
+    font-family:"Inter","SF Pro Text",-apple-system,BlinkMacSystemFont,"Segoe UI",
+      "PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased; -moz-osx-font-smoothing:grayscale;
+    font-feature-settings:"cv02","cv03","cv04","cv11"; letter-spacing:.005em;
+  }
+  #app{ background:radial-gradient(1200px 620px at 18% -12%, var(--t-glow) 0%, transparent 62%), var(--t-bg900); }
+  .font-mono{ font-variant-numeric:tabular-nums; }
+  *::-webkit-scrollbar{ width:10px; height:10px; }
+  *::-webkit-scrollbar-track{ background:transparent; }
+  *::-webkit-scrollbar-thumb{ background:var(--t-bd600); border-radius:8px; border:2px solid transparent; background-clip:content-box; }
+  *::-webkit-scrollbar-thumb:hover{ background:var(--t-bd500); background-clip:content-box; }
+  #app button{
+    font-weight:500; letter-spacing:.01em;
+    transition:background-color .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease,transform .06s ease;
+  }
+  #app button:not(:disabled):active{ transform:translateY(1px); }
+  #app button:focus-visible{ outline:none; box-shadow:0 0 0 2px var(--t-bg900),0 0 0 4px var(--t-focus); }
+  #app button:disabled{ cursor:not-allowed; }
+  #app input:not([type=checkbox]):not([type=radio]):not([type=range]),
+  #app select{
+    border:1px solid var(--t-bd600); border-radius:6px;
+    transition:border-color .15s ease,box-shadow .15s ease;
+  }
+  #app input:not([type=checkbox]):not([type=radio]):not([type=range]):focus,
+  #app select:focus{ outline:none; border-color:var(--t-accent); box-shadow:0 0 0 3px var(--t-accent-soft); }
+  #app section{ border-radius:10px; box-shadow:0 1px 2px var(--t-shadow),0 14px 34px -26px var(--t-shadow); }
+  #app section > div:first-child{ border-top-left-radius:10px; border-top-right-radius:10px; }
+
+  /* 顶部步骤条 */
+  .tap-stepbtn{
+    display:inline-flex; align-items:center; gap:.4rem; white-space:nowrap;
+    padding:.34rem .55rem; border-radius:8px; font-size:.78rem;
+    color:var(--t-tx400); border:1px solid transparent;
+  }
+  .tap-stepbtn:hover{ color:var(--t-tx200); background:color-mix(in srgb, var(--t-tx400) 10%, transparent); }
+  .tap-stepbtn.is-active{ color:var(--t-tx100); background:var(--t-accent-soft); border-color:var(--t-accent-line); }
+  .tap-stepnum{
+    display:grid; place-items:center; width:1.05rem; height:1.05rem; border-radius:9999px;
+    font-size:.6rem; font-weight:700; background:color-mix(in srgb, var(--t-tx400) 16%, transparent); color:var(--t-tx400);
+  }
+  .tap-stepbtn.is-active .tap-stepnum{ background:var(--t-accent); color:#fff; }
+  /* 窄屏只显示序号，悬停 title 可看步骤名 */
+  @media (max-width:1180px){ .tap-stepbtn .tap-steplabel{ display:none; } }
+
+  /* 不确定进度条（长任务没有精确百分比时使用） */
+  .tap-bar{ position:relative; overflow:hidden; border-radius:9999px; }
+  .tap-bar-indeterminate::after{
+    content:''; position:absolute; inset:0; width:35%; border-radius:9999px;
+    background:linear-gradient(90deg,transparent,var(--t-accent),transparent);
+    animation:tap-indet 1.25s ease-in-out infinite;
+  }
+  @keyframes tap-indet{ 0%{transform:translateX(-110%)} 100%{transform:translateX(330%)} }
+
+  /* 内容在超宽屏上居中，避免控件被拉得过散 */
+  #app .p-4.space-y-4{ max-width:1500px; margin-left:auto; margin-right:auto; }
+
+  /* 折叠式帮助：快捷键与说明默认收起，减少视觉噪音 */
+  #app details.tap-help summary{ cursor:pointer; list-style:none; color:var(--t-tx300); font-weight:600; user-select:none; }
+  #app details.tap-help summary::-webkit-details-marker{ display:none; }
+  #app details.tap-help summary::before{ content:'▸'; color:var(--t-tx500); margin-right:.4rem; }
+  #app details.tap-help[open] summary::before{ content:'▾'; }
+  #app details.tap-help .tap-help-body{ margin-top:.5rem; line-height:1.65; }
 </style>
 </head>
 <body class="bg-slate-900 text-slate-100 font-sans h-screen overflow-hidden">
@@ -57,21 +295,27 @@
         <div class="text-xs text-slate-400 mt-0.5">videos {{ p.videos }} · ids {{ p.ids.length }}</div>
       </div>
     </div>
-    <div class="p-2 border-t border-slate-700 text-xs text-slate-500">
-      <div v-if="curProject">当前: {{ curProject }}</div>
-      <div>repo: {{ repoPath }}</div>
+    <div class="p-2 border-t border-slate-700 text-xs text-slate-500 flex items-center gap-2">
+      <div class="min-w-0 flex-1">
+        <div v-if="curProject" class="truncate">当前: {{ curProject }}</div>
+        <div class="truncate" :title="repoPath">repo: {{ repoPath }}</div>
+      </div>
     </div>
   </aside>
 
   <!-- 主区 -->
   <main class="flex-1 flex flex-col overflow-hidden" v-if="curProject">
-    <!-- 顶部页签 + 全局操作 -->
-    <div class="bg-slate-900 border-b border-slate-700 px-3 flex items-center gap-1 shrink-0 overflow-x-auto">
-      <button v-for="t in tabs" :key="t.key" @click="switchTab(t.key)"
-              :class="['px-4 py-2 text-sm font-medium border-b-2',
-                       tab===t.key ? 'border-sky-500 text-sky-400' : 'border-transparent text-slate-400 hover:text-slate-200']">
-        {{ t.label }}
-      </button>
+    <!-- 顶部步骤条 + 全局操作 -->
+    <div class="bg-slate-900/95 border-b border-slate-700/80 pl-2 pr-3 h-12 flex items-center gap-1 shrink-0 overflow-x-auto">
+      <nav class="flex items-center gap-1">
+        <template v-for="(t, i) in tabs" :key="t.key">
+          <button @click="switchTab(t.key)" :class="['tap-stepbtn', tab===t.key ? 'is-active' : '']" :title="t.label + ' · ' + t.desc">
+            <span class="tap-stepnum">{{ i + 1 }}</span>
+            <span class="tap-steplabel">{{ t.label }}</span>
+          </button>
+          <span v-if="i < tabs.length - 1" class="text-slate-700 select-none px-0.5">/</span>
+        </template>
+      </nav>
       <div class="ml-auto flex items-center gap-2">
         <button @click="runAll" :disabled="!!activeJob"
                 class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-30 disabled:cursor-not-allowed rounded px-3 py-1 text-xs font-medium"
@@ -86,18 +330,9 @@
                 :class="['rounded px-2 py-1 text-sm border',
                          tab==='settings' ? 'bg-sky-600 border-sky-500 text-white' : 'bg-slate-800 border-slate-600 text-slate-300 hover:bg-slate-700']"
                 title="设置">⚙</button>
-        <span class="text-xs text-slate-500 font-mono">{{ curProject }}</span>
       </div>
     </div>
 
-    <!-- 全局运行选项（三个页面共用） -->
-    <div class="bg-slate-800 border-b border-slate-700 px-3 py-1.5 flex items-center gap-3 flex-wrap text-sm shrink-0">
-      <button @click="refreshStatus" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1 text-xs">↻ 刷新状态</button>
-      <span class="text-[11px] text-slate-400">
-        运行范围跟随「标注」页当前视频：<span class="font-mono text-sky-300">{{ curVideo || '—' }}</span>
-      </span>
-      <span class="text-xs text-slate-500 ml-auto font-mono truncate" :title="status.repo_root">repo: {{ shortPath(status.repo_root) }} · py: {{ status.python }}</span>
-    </div>
 
     <!-- 全局进度条：有任务在跑时常驻显示 -->
     <div v-if="activeJob && activeJob.status==='running'"
@@ -129,7 +364,7 @@
     <div v-show="tab==='load'" class="flex-1 overflow-y-auto bg-slate-900">
       <div class="p-4 space-y-4 max-w-5xl">
         <div class="text-xs text-slate-400">
-          从视频文件自动抽帧，或直接使用已有的图片文件夹。导入后在「分割与数据准备」页选择该视频开始标注。
+          从视频文件自动抽帧，或直接使用已有的图片文件夹。导入后在「首次分割」步骤选择该视频开始标注。
         </div>
 
         <section class="bg-slate-800 border border-slate-700 rounded p-3">
@@ -259,6 +494,10 @@
               {{ ckptBusy ? '导入中…' : '导入 ckpt' }}
             </button>
           </div>
+          <div v-if="ckptScanning" class="mt-2 flex items-center gap-2 text-xs text-slate-400">
+            <span class="w-40 h-1.5 bg-slate-900 rounded tap-bar tap-bar-indeterminate inline-block"></span>
+            <span>正在扫描服务器上的 ckpt…</span>
+          </div>
           <div v-if="ckptCands.length" class="mt-2">
             <select v-model="newCkpt.pick" @change="pickCkptCandidate"
                     class="w-full bg-slate-900 rounded px-2 py-1 text-xs font-mono">
@@ -295,6 +534,13 @@
         </div>
 
         <div class="px-4 py-2 border-b border-slate-700 flex gap-2 items-center flex-wrap">
+          <span class="text-xs text-slate-400 shrink-0">扫描根</span>
+          <input v-model="browseRoot" placeholder="留空 = 扫当前项目的 data/；也可填任意绝对路径"
+                 @keyup.enter="doBrowse"
+                 class="bg-slate-900 rounded px-2 py-1 text-xs font-mono flex-1 min-w-64">
+          <button @click="doBrowse" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">扫描</button>
+        </div>
+        <div class="px-4 py-2 border-b border-slate-700 flex gap-2 items-center flex-wrap">
           <input v-model="browseSearch" placeholder="按名称或路径过滤…"
                  class="bg-slate-900 rounded px-2 py-1 text-xs min-w-48 flex-1">
           <span class="text-xs text-slate-500">共 {{ browseFiltered.length }} / {{ browseCands.length }}</span>
@@ -306,7 +552,7 @@
             {{ browseError }}
           </div>
           <div v-else-if="!browseCands.length" class="text-center text-slate-500 text-sm py-8">
-            当前扫描根下没有匹配的候选。你也可以手动输入绝对路径（比如 /mnt/vdc1/…）。
+            当前扫描根下没有候选。默认扫描本项目的 data/ 目录——把视频或帧文件夹放进去即可；也可在上方「扫描根」改成其它路径，或直接在导入框手输绝对路径。
           </div>
           <div v-else class="space-y-0.5">
             <button v-for="c in browseFiltered" :key="c.path" @click="pickBrowse(c)"
@@ -339,12 +585,12 @@
       </div>
     </div>
 
-    <!-- ===== 页② 分割与数据准备 ===== -->
-    <div v-show="tab==='segment'" class="flex-1 overflow-y-auto bg-slate-900">
+    <!-- ===== 页② 首次分割（步 2） / 分割修正（步 3） ===== -->
+    <div v-show="tab==='segment' || tab==='refineSeg'" class="flex-1 overflow-y-auto bg-slate-900">
     <div class="p-4 space-y-4">
 
     <!-- 标注 -->
-    <section class="bg-slate-800 border border-slate-700 rounded overflow-hidden">
+    <section v-show="tab==='segment'" class="bg-slate-800 border border-slate-700 rounded overflow-hidden">
     <div class="bg-slate-800 border-b border-slate-700 px-4 py-2 flex items-center gap-3 flex-wrap">
       <span class="text-xs text-slate-400">视频</span>
       <select v-model="curVideo" @change="onVideoChange()" class="bg-slate-700 rounded px-2 py-1 text-sm">
@@ -353,18 +599,7 @@
       </select>
     </div>
     <div class="bg-slate-800 border-b border-slate-700 px-4 py-2 flex items-center gap-3 flex-wrap">
-      <span class="text-sm font-semibold text-sky-300">① 首次分割</span>
-      <button v-if="kind==='prompt_points' && videoSelected" @click="applyPromptToAnchor"
-              class="ml-2 bg-indigo-600 hover:bg-indigo-500 rounded px-3 py-1 text-sm"
-              title="把当前视频的 Prompt 点原样复制为 Anchor 点（两者使用同一套点的场景）">
-        应用到 Anchor
-      </button>
-      <button v-if="kind==='prompt_points' && videoSelected" @click="runDiscover"
-              :disabled="discoverBusy"
-              class="ml-2 bg-teal-600 hover:bg-teal-500 disabled:opacity-50 rounded px-3 py-1 text-sm"
-              title="用这一帧已标注的一只动物当样例，让 SAM3 找出这一帧所有同类个体；只给候选，采纳后自动保存">
-        {{ discoverBusy ? '正在发现…' : '自动发现同类' }}
-      </button>
+      <span class="text-sm font-semibold text-sky-300">首次分割</span>
       <button v-if="kind==='prompt_points' && videoSelected" @click="runAutoSeed"
               :disabled="discoverBusy"
               class="ml-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded px-3 py-1 text-sm"
@@ -400,6 +635,16 @@
     <div v-if="discoverCands.length || discoverMsg"
          class="bg-slate-800 border-b border-slate-700 px-3 py-1.5 flex items-center gap-3 text-xs flex-wrap">
       <span class="text-teal-300">{{ discoverMsg }}</span>
+      <span v-if="autoSeedBusy" class="flex items-center gap-2 min-w-56">
+        <span class="w-32 h-1.5 bg-slate-900 rounded tap-bar inline-block"
+              :class="autoSeedProg.pct > 0 ? '' : 'tap-bar-indeterminate'">
+          <span class="block h-full bg-indigo-500 transition-all duration-300 rounded"
+                :style="{width: (autoSeedProg.pct || 0) + '%'}"></span>
+        </span>
+        <span v-if="autoSeedProg.pct > 0" class="font-mono text-slate-400">{{ autoSeedProg.pct.toFixed(0) }}%</span>
+        <span class="font-mono text-slate-500" title="已用时">{{ Math.floor(autoSeedElapsed/60) }}:{{ String(autoSeedElapsed%60).padStart(2,'0') }}</span>
+      </span>
+      <span v-else-if="discoverBusy" class="w-32 h-1.5 bg-slate-900 rounded tap-bar tap-bar-indeterminate inline-block"></span>
       <a v-if="discoverPreview" :href="discoverPreview" target="_blank" class="text-sky-400 underline">查看叠加图</a>
       <template v-if="discoverCands.length">
         <button @click="acceptDiscover"
@@ -480,7 +725,7 @@
           </button>
           <!-- AI 推荐锚帧按钮 -->
           <div class="ml-2 relative" v-if="kind==='prompt_points' || kind==='anchor_points'">
-            <button @click="toggleAnchorSuggest"
+            <button @click="toggleAnchorSuggest($event)"
                     :class="['rounded px-3 py-1 text-sm font-medium',
                              anchorSuggestLoading ? 'bg-slate-600' : 'bg-amber-600 hover:bg-amber-500']">
               🎯 推荐锚帧
@@ -488,7 +733,8 @@
               <span v-if="anchorSuggestRows.length" class="ml-1 text-xs opacity-80">({{ anchorSuggestRows.length }})</span>
             </button>
             <div v-if="anchorSuggestShow"
-                 class="absolute right-0 bottom-full mb-2 w-72 bg-slate-800 border border-slate-600 rounded-lg shadow-xl z-50 p-2">
+                 class="fixed w-72 bg-slate-800 border border-slate-600 rounded-lg shadow-xl z-[80] p-2 overflow-y-auto"
+                 :style="anchorSuggestStyle">
               <div class="flex gap-1 mb-2">
                 <button @click="runAnchorSuggest('geom')"
                         :class="['flex-1 rounded px-2 py-1 text-xs font-medium',
@@ -582,18 +828,18 @@
           <div v-else class="text-slate-500">请先选 ID</div>
         </div>
         <div class="p-3 text-xs text-slate-400">
-          <div class="mb-2 font-semibold text-slate-300">快捷键</div>
-          <div>← / → 前后帧</div>
-          <div>左键 添加点 · 点已有点=选中</div>
-          <div>Delete 删除选中点</div>
-          <div>右键 删除最后</div>
-          <div v-if="!isSingleTemplate">1-9 切换 ID</div>
-          <div>Ctrl+S 保存</div>
-          <div>Ctrl+Z 撤销 · Ctrl+Y 重做</div>
-          <div v-if="kind==='correct_points'" class="mt-2 text-violet-300">
-            修正模式：先选正/负点，在画面上点目标（绿实心）或误检区（红叉），保存后点页面最后「Refine 分割」里的「用修正点重跑分割」。
-            重跑会在原 mask 轨迹上做修正，只影响第一个修正帧及之后的帧。
-          </div>
+          <details class="tap-help">
+            <summary>快捷键与提示</summary>
+            <div class="tap-help-body">
+              <div>← / → 前后帧 · Delete 删除选中 · 右键 删最后</div>
+              <div>左键 添加点 · 点已有点=选中</div>
+              <div v-if="!isSingleTemplate">1-9 切换 ID</div>
+              <div>Ctrl+S 保存 · Ctrl+Z 撤销 · Ctrl+Y 重做</div>
+              <div v-if="kind==='correct_points'" class="mt-2 text-violet-300">
+                修正模式：绿实心=目标，红叉=误检；保存后到下一步重跑，只影响首个修正帧及之后的帧。
+              </div>
+            </div>
+          </details>
         </div>
       </aside>
     </div>
@@ -601,11 +847,15 @@
 
 
     </div>
-    <!-- ===== Refine 分割（可选，页面最后一步） ===== -->
-    <section class="bg-slate-800 border border-slate-700 rounded overflow-hidden">
+    <!-- ===== 步 3 · Refine 分割（可选） ===== -->
+    <section v-show="tab==='refineSeg'" class="bg-slate-800 border border-slate-700 rounded overflow-hidden">
       <div class="bg-slate-800 border-b border-slate-700 px-4 py-2 flex items-center gap-3 flex-wrap">
-        <span class="text-sm font-semibold text-violet-300">Refine 分割（可选，最后一步）</span>
-        <span class="text-xs text-slate-500">先在「① 首次分割」跑出结果，再在这里加正/负点并重跑</span>
+        <span class="text-sm font-semibold text-violet-300">分割修正（可选）</span>
+        <select v-model="curVideo" @change="onVideoChange()" class="bg-slate-900 rounded px-2 py-1 text-sm">
+          <option v-for="v in videos" :key="v.name" :value="v.name">{{ v.name }}</option>
+          <option value="">—</option>
+        </select>
+        <span class="text-xs text-slate-500">先在上一步跑出分割结果，再在这里加正/负点并重跑</span>
         <button v-if="videoSelected" @click="openSegPreview()"
                 class="ml-2 bg-slate-700 hover:bg-slate-600 rounded px-3 py-1 text-sm">🔍 查看分割结果</button>
         <span class="mx-1 text-slate-600">|</span>
@@ -714,14 +964,14 @@
           </div>
         </aside>
       </div>
-      <div v-else class="p-6 text-slate-500 text-sm text-center">请先在「① 首次分割」里选择视频</div>
+      <div v-else class="p-6 text-slate-500 text-sm text-center">请先在上一步选择视频</div>
     </section><!-- /Refine 分割 -->
 
     </div><!-- /页② 分割与数据准备 -->
 
     <!-- ===== 页③ 训练 ===== -->
     <div v-show="tab==='train'" class="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-900">
-      <div class="text-xs text-slate-400">训练：数据集还没准备好时会自动先跑 prepare（已准备好则跳过）；训练曲线与产物在下方</div>
+      <div class="text-xs text-slate-400">数据集未就绪时会自动先跑 prepare；训练曲线与产物在下方</div>
 
         <div v-if="!status.stages.length" class="text-slate-500 text-sm p-6 text-center">加载中…</div>
 
@@ -756,7 +1006,7 @@
               </template>
               <span v-if="['segment','infer','cycle'].includes(s.key)"
                     class="text-[10px] text-slate-400 font-mono"
-                    :title="'运行范围跟随「标注」页当前视频'">
+                    :title="'运行范围跟随当前视频'">
                 视频 {{ curVideo || '—' }}
               </span>
               <gpu-select v-model="stageGpus[s.key]" :gpus="gpuList" :loading="gpuLoading" :error="gpuError"
@@ -801,15 +1051,13 @@
                       class="bg-red-700 hover:bg-red-600 rounded px-3 py-1 text-xs font-medium">■ 取消</button>
             </div>
           </div>
-          <div class="mt-2 text-xs text-slate-400">{{ s.hint }}</div>
+          <div v-if="s.key !== 'train'" class="mt-2 text-xs text-slate-400">{{ s.hint }}</div>
           <div v-if="s.key === 'train' && batchSuggestion" class="mt-1 text-xs text-slate-400">
-            GPU 显存建议：所选 {{ batchSuggestion.nCards }} 卡中最小可用 ~{{ batchSuggestion.minAvailGb.toFixed(0) }} GB，
             建议 <span class="text-sky-300 font-semibold">batch_size ≈ {{ batchSuggestion.suggest }}</span>
-            <span v-if="batchSuggestion.over" class="text-amber-300 font-semibold">（当前 batch_size={{ batchSuggestion.current }} 可能超显存，建议调小）</span>
-            <span v-else-if="batchSuggestion.current" class="text-slate-500">（当前 batch_size={{ batchSuggestion.current }}）</span>
-            <span class="text-slate-500">；eloftr_full 经验值 12GB/batch，稀疏/加速版可更大，最终以是否 OOM 为准</span>
+            <span v-if="batchSuggestion.over" class="text-amber-300 font-semibold">（当前 {{ batchSuggestion.current }} 可能超显存，建议调小）</span>
+            <span v-else-if="batchSuggestion.current" class="text-slate-500">（当前 {{ batchSuggestion.current }}）</span>
           </div>
-          <div class="mt-1 text-xs font-mono text-slate-500 break-all">{{ detailText(s.detail) }}</div>
+          <div v-if="s.key !== 'train'" class="mt-1 text-xs font-mono text-slate-500 break-all">{{ detailText(s.detail) }}</div>
           <div v-if="s.active_job && activeJob && activeJob.id === s.active_job" class="mt-2">
             <div class="h-1.5 bg-slate-900 rounded overflow-hidden">
               <div class="h-full transition-all duration-500" :class="barClass(activeJob.progress)"
@@ -826,7 +1074,7 @@
           <div v-if="s.blockers.some(b => b.includes('annotation'))" class="mt-2">
             <button @click="switchTab(annoPageFor(s.key))"
                     class="text-xs bg-amber-900/40 hover:bg-amber-800/50 text-amber-300 rounded px-2 py-0.5">
-              → 去「标注」页补齐
+              → 去标注步骤补齐
             </button>
           </div>
         </div>
@@ -885,32 +1133,12 @@
           数据来自 tensorboard events 文件，最多采样 1000 个点。
         </div>
       </section>
-
-      <!-- 训练产物 -->
-      <section class="bg-slate-800 border border-slate-700 rounded p-3">
-        <div class="flex items-center gap-2 mb-2">
-          <h3 class="text-sm font-semibold">产物</h3>
-          <button @click="loadResults" class="ml-auto text-xs bg-slate-700 hover:bg-slate-600 rounded px-2 py-0.5">↻ 刷新</button>
-          <span class="text-xs text-slate-500 font-mono">{{ results.artifacts ? results.artifacts.outputs_root : '' }}</span>
-        </div>
-        <div class="grid grid-cols-5 gap-2 text-xs">
-          <div v-for="(a, k) in (results.artifacts ? results.artifacts.artifacts : {})" :key="k"
-               class="bg-slate-900 rounded p-2">
-            <div class="font-medium text-slate-300">{{ k }}</div>
-            <div :class="a.exists ? 'text-emerald-400' : 'text-slate-600'">
-              {{ a.exists ? a.n_files + ' 个文件 · ' + a.size_mb + ' MB' : '未生成' }}
-            </div>
-            <button v-if="a.exists" @click="downloadZip(k)"
-                    class="mt-1 text-sky-400 hover:text-sky-300">下载 zip</button>
-          </div>
-        </div>
-      </section>
     </div><!-- /页③ 训练 -->
 
-    <!-- ===== 页④ 推理 ===== -->
-    <div v-show="tab==='infer'" class="flex-1 overflow-y-auto bg-slate-900">
+    <!-- ===== 页④ 推理（步 5） / 结果与渲染（步 6） / 预测修正（步 7） ===== -->
+    <div v-show="tab==='infer' || tab==='results' || tab==='refinePred'" class="flex-1 overflow-y-auto bg-slate-900">
     <div class="p-4 space-y-4">
-    <section class="bg-slate-800 border border-slate-700 rounded overflow-hidden">
+    <section v-show="tab==='infer'" class="bg-slate-800 border border-slate-700 rounded overflow-hidden">
     <div class="bg-slate-800 border-b border-slate-700 px-4 py-2 flex items-center gap-3 flex-wrap">
       <span class="text-xs text-slate-400">视频</span>
       <select v-model="curVideo" @change="onVideoChange()" class="bg-slate-700 rounded px-2 py-1 text-sm">
@@ -926,11 +1154,6 @@
           标注单只动物
         </button>
       </div>
-      <span v-if="annoKindActive==='shared_template_points' && videoSelected"
-            class="ml-2 text-xs text-amber-300 bg-slate-900 rounded px-2 py-1"
-            title="形态相同的动物只用这一套点；推理时逐帧与每个实例分别匹配">
-        无需选择 ID：点会自动记录为模板，推理时逐实例自适应匹配；其余 ID 的点保存时忽略
-      </span>
       <div class="ml-auto flex items-center gap-2">
         <button v-if="inferStage && !inferStage.active_job && (inferStage.done || stageHasAny(inferStage))"
                 @click="clearStage('infer', curVideo || '')"
@@ -1017,7 +1240,7 @@
             清空其它帧 ({{ multiAnnFrames.length }})
           </button>
           <div class="ml-2 relative" v-if="annoKindActive==='anchor_points' || annoKindActive==='shared_template_points'">
-            <button @click="toggleAnchorSuggest"
+            <button @click="toggleAnchorSuggest($event)"
                     :class="['rounded px-3 py-1 text-sm font-medium',
                              anchorSuggestLoading ? 'bg-slate-600' : 'bg-amber-600 hover:bg-amber-500']">
               🎯 推荐锚帧
@@ -1025,7 +1248,8 @@
               <span v-if="anchorSuggestRows.length" class="ml-1 text-xs opacity-80">({{ anchorSuggestRows.length }})</span>
             </button>
             <div v-if="anchorSuggestShow"
-                 class="absolute right-0 bottom-full mb-2 w-72 bg-slate-800 border border-slate-600 rounded-lg shadow-xl z-50 p-2">
+                 class="fixed w-72 bg-slate-800 border border-slate-600 rounded-lg shadow-xl z-[80] p-2 overflow-y-auto"
+                 :style="anchorSuggestStyle">
               <div class="flex gap-1 mb-2">
                 <button @click="runAnchorSuggest('geom')"
                         :class="['flex-1 rounded px-2 py-1 text-xs font-medium',
@@ -1118,65 +1342,36 @@
           <div v-else class="text-slate-500">请先选 ID</div>
         </div>
         <div class="p-3 text-xs text-slate-400">
-          <div class="mb-2 font-semibold text-slate-300">快捷键</div>
-          <div>← / → 前后帧</div>
-          <div>左键 添加点 · 点已有点=选中</div>
-          <div>Delete 删除选中点</div>
-          <div>右键 删除最后</div>
-          <div v-if="!isSingleTemplate">1-9 切换 ID</div>
-          <div>Ctrl+S 保存</div>
-          <div>Ctrl+Z 撤销 · Ctrl+Y 重做</div>
-          <div v-if="kind==='result_points'" class="mt-2 text-rose-300">
-            结果修正：点预测点选中，再点正确位置或拖动；保存写入预测文件。
-          </div>
-          <div v-if="kind==='shared_template_points'" class="mt-2 text-amber-300">
-            单模板：点会自动记录为模板，推理时逐个实例自适应匹配；不需要选择 ID，其他 ID 的点保存时忽略。
-          </div>
+          <details class="tap-help">
+            <summary>快捷键与提示</summary>
+            <div class="tap-help-body">
+              <div>← / → 前后帧 · Delete 删除选中 · 右键 删最后</div>
+              <div>左键 添加点 · 点已有点=选中</div>
+              <div v-if="!isSingleTemplate">1-9 切换 ID</div>
+              <div>Ctrl+S 保存 · Ctrl+Z 撤销 · Ctrl+Y 重做</div>
+              <div v-if="kind==='result_points'" class="mt-2 text-rose-300">
+                结果修正：点预测点选中，再点正确位置或拖动；保存写入预测文件。
+              </div>
+              <div v-if="kind==='shared_template_points'" class="mt-2 text-amber-300">
+                单模板：点会自动记录为模板，推理时逐个实例自适应匹配；无需选择 ID。
+              </div>
+            </div>
+          </details>
         </div>
       </aside>
     </div>
     </section><!-- /推理标注 -->
 
-    <!-- 推理阶段 + 推理结果 -->
-    <div class="space-y-4">
+    <!-- 结果与渲染 -->
+    <div v-show="tab==='results'" class="space-y-4">
       <div class="flex items-center gap-2 text-xs text-slate-400">
-        <span class="font-semibold text-slate-300">推理</span>
-        <span class="text-slate-500">「标注全部动物」对应多模板推理，「标注单只动物」对应单模板推理；推理结束后自动做遮挡检测，结果在下方</span>
-        <span class="ml-auto font-mono text-slate-500">{{ results.artifacts ? results.artifacts.outputs_root : '' }}</span>
+        <span class="ml-auto font-mono text-slate-600 truncate max-w-[45%]" :title="results.artifacts ? results.artifacts.outputs_root : ''">{{ results.artifacts ? results.artifacts.outputs_root : '' }}</span>
         <button @click="loadResults" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1">↻ 刷新结果</button>
         <button @click="runStage('smooth')" class="bg-slate-700 hover:bg-slate-600 rounded px-3 py-1"
                 title="对当前预测重做轨迹平滑（推理结束后已自动执行）；结果页优先显示平滑版，原始预测保留">↻ 重新平滑</button>
       </div>
 
       <div v-if="!status.stages.length" class="text-slate-500 text-sm p-6 text-center">加载中…</div>
-
-      <section class="bg-slate-800 border border-slate-700 rounded p-3">
-        <h3 class="text-sm font-semibold mb-2">产物</h3>
-        <div class="grid grid-cols-5 gap-2 text-xs">
-          <div v-for="(a, k) in (results.artifacts ? results.artifacts.artifacts : {})" :key="k"
-               class="bg-slate-900 rounded p-2">
-            <div class="font-medium text-slate-300">{{ k }}</div>
-            <div :class="a.exists ? 'text-emerald-400' : 'text-slate-600'">
-              {{ a.exists ? a.n_files + ' 个文件 · ' + a.size_mb + ' MB' : '未生成' }}
-            </div>
-            <button v-if="a.exists" @click="downloadZip(k)"
-                    class="mt-1 text-sky-400 hover:text-sky-300">下载 zip</button>
-          </div>
-        </div>
-      </section>
-
-      <section class="bg-slate-800 border border-slate-700 rounded p-3">
-        <h3 class="text-sm font-semibold mb-2">预测轨迹</h3>
-        <div v-if="!results.trajectories || !results.trajectories.videos.length" class="text-xs text-slate-500">暂无</div>
-        <div v-for="v in (results.trajectories ? results.trajectories.videos : [])" :key="v.video"
-             class="flex items-center gap-3 text-xs py-1 border-b border-slate-800">
-          <span class="font-medium w-24">{{ v.video }}</span>
-          <span :class="v.exists ? 'text-emerald-400' : 'text-slate-600'">
-            {{ v.exists ? v.n_pred_files + ' 个预测文件' : '未生成' }}
-          </span>
-          <span class="text-slate-500">IDs: {{ v.ids.join(', ') || '—' }}</span>
-        </div>
-      </section>
 
       <section class="bg-slate-800 border border-slate-700 rounded p-3">
         <h3 class="text-sm font-semibold mb-2">预测预览</h3>
@@ -1286,22 +1481,29 @@
       </section>
     </div>
 
-    <!-- ===== Refine 预测（可选，页面最后一步） ===== -->
-    <section class="bg-slate-800 border border-slate-700 rounded overflow-hidden">
+    <!-- ===== 步 6 · Refine 预测（可选） ===== -->
+    <section v-show="tab==='refinePred'" class="bg-slate-800 border border-slate-700 rounded overflow-hidden">
       <div class="bg-slate-800 border-b border-slate-700 px-4 py-2 flex items-center gap-3 flex-wrap">
-        <span class="text-sm font-semibold text-rose-300">Refine 预测（可选，最后一步）</span>
-        <span class="text-xs text-slate-500">使用页面顶部选择的视频；推理完成后在这里逐帧修正错点</span>
+        <span class="text-sm font-semibold text-rose-300">预测修正（可选）</span>
+        <select v-model="curVideo" @change="onVideoChange()" class="bg-slate-900 rounded px-2 py-1 text-sm">
+          <option v-for="v in videos" :key="v.name" :value="v.name">{{ v.name }}</option>
+          <option value="">—</option>
+        </select>
+        <span class="text-xs text-slate-500">推理完成后在这里逐帧修正错点</span>
         <span :class="predLoaded ? 'text-rose-300' : 'text-slate-500'">{{ predStatus }}</span>
         <div class="ml-auto flex items-center gap-2">
           <button @click="savePoints" :disabled="!predLoaded"
                   class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 rounded px-3 py-1 text-sm font-medium">💾 保存修正</button>
+          <button @click="downloadZip('infer')" :disabled="!pvVideoOptions.length"
+                  class="bg-slate-700 hover:bg-slate-600 disabled:opacity-40 rounded px-3 py-1 text-sm"
+                  title="把全部视频的预测轨迹文件打包成 zip 下载">⬇ 下载轨迹文件</button>
           <button @click="restorePredFrame" :disabled="!predLoaded || !predEdited"
                   class="bg-slate-700 hover:bg-slate-600 disabled:opacity-40 rounded px-3 py-1 text-sm"
                   title="用首次手工修改前留下的备份还原这一帧的预测">↺ 还原预测</button>
         </div>
       </div>
 
-      <div v-if="!videoSelected" class="p-6 text-slate-500 text-sm text-center">请先在页面顶部选择视频</div>
+      <div v-if="!videoSelected" class="p-6 text-slate-500 text-sm text-center">请先在上一步选择视频</div>
       <div v-else class="flex h-[60vh] min-h-[340px]">
         <div class="flex-1 flex flex-col bg-slate-950 overflow-hidden min-w-0">
           <div class="flex-1 flex items-center justify-center p-2 relative min-h-0 overflow-hidden" data-viewer>
@@ -1367,7 +1569,7 @@
             </div>
             <div v-else class="text-slate-500">没有预测点</div>
             <div class="mt-2 text-slate-500 leading-relaxed">
-              预测点只能移动、不能增删；修改后点「保存修正」写入预测文件，再用下方「生成轨迹视频」查看效果。
+              预测点只能移动、不能增删；修改后点「保存修正」写入预测文件，再回到上一步「生成视频」查看效果。
             </div>
           </div>
         </aside>
@@ -1379,6 +1581,33 @@
 
     <!-- ===== 设置 ===== -->
     <div v-show="tab==='settings'" class="flex-1 overflow-y-auto p-4 space-y-4">
+      <section class="bg-slate-800 border border-slate-700 rounded p-3">
+        <div class="flex items-center gap-2 mb-3">
+          <h3 class="text-sm font-semibold">界面配色</h3>
+          <span class="text-xs text-slate-500">只影响本机浏览器，点击立即生效</span>
+        </div>
+        <div class="grid grid-cols-2 lg:grid-cols-3 gap-2">
+          <button v-for="t in themeOptions" :key="t.key" @click="setTheme(t.key)"
+                  :class="['text-left rounded-lg border p-2.5 transition',
+                           theme===t.key ? 'border-sky-500 ring-1 ring-sky-500/40' : 'border-slate-700 hover:border-slate-600']">
+            <div class="flex items-center gap-1.5 mb-2">
+              <span v-for="(c, i) in t.sw" :key="i" class="w-5 h-5 rounded-full border border-black/30"
+                    :style="{ backgroundColor: c }"></span>
+            </div>
+            <div class="text-xs font-medium text-slate-200">{{ t.name }}</div>
+            <div class="text-[11px] text-slate-500 leading-snug mt-0.5">{{ t.desc }}</div>
+          </button>
+        </div>
+      </section>
+      <section class="bg-slate-800 border border-slate-700 rounded p-3">
+        <div class="flex items-center gap-2 mb-2">
+          <h3 class="text-sm font-semibold">界面语言</h3>
+          <span class="text-xs text-slate-500">切换后跳转到对应语言版本，只影响本机浏览器</span>
+        </div>
+        <a href="/index_en.html" onclick="try{localStorage.setItem('tap_lang','en')}catch(e){}"
+           title="Switch to the English interface"
+           class="inline-block px-3 py-1 rounded border border-slate-600 text-slate-300 hover:bg-slate-700 hover:text-slate-100 text-sm">🌐 English</a>
+      </section>
       <section class="bg-slate-800 border border-slate-700 rounded p-3">
         <h3 class="text-sm font-semibold mb-2">流水线参数</h3>
         <div v-if="curProjectCfg" class="grid grid-cols-3 gap-3 text-xs">
@@ -1402,6 +1631,29 @@
         </div>
       </section>
     </div><!-- /设置 -->
+    <!-- 步骤导航：上一步 / 下一步 -->
+    <div v-if="curProject && tab!=='settings'"
+         class="shrink-0 border-t border-slate-700/80 bg-slate-900/90 px-4 py-2.5 flex items-center gap-3">
+      <div class="flex items-center gap-1.5">
+        <span v-for="(t,i) in tabs" :key="t.key" class="h-1.5 rounded-full transition-all"
+              :style="{ width: i===stepIndex ? '1.5rem' : '0.625rem',
+                        background: i===stepIndex ? 'var(--t-accent)' : (i<stepIndex ? 'color-mix(in srgb, var(--t-accent) 45%, var(--t-bd600))' : 'var(--t-bd600)') }"></span>
+      </div>
+      <span class="text-[11px] text-slate-500">
+        步骤 {{ stepIndex + 1 }} / {{ tabs.length }}
+        <span class="text-slate-400 ml-1">{{ stepIndex >= 0 ? tabs[stepIndex].label : '' }}</span>
+      </span>
+      <div class="ml-auto flex items-center gap-2">
+        <button @click="goPrev" :disabled="stepIndex <= 0"
+                class="px-3 py-1.5 rounded-md border border-slate-600 bg-slate-800 text-sm text-slate-300 hover:bg-slate-700 disabled:opacity-35 disabled:cursor-not-allowed">
+          ← 上一步
+        </button>
+        <button @click="goNext" :disabled="stepIndex < 0 || stepIndex >= tabs.length - 1"
+                class="px-4 py-1.5 rounded-md text-sm font-medium text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-35 disabled:cursor-not-allowed">
+          下一步 →
+        </button>
+      </div>
+    </div>
     </div><!-- /页面内容 -->
 
     <!-- 全局任务日志 -->
@@ -1487,7 +1739,7 @@
               :title="'已修正帧: ' + seg.corrFrames.map(f=>f+1).join(', ')">已修正 {{ seg.corrFrames.length }} 帧</span>
         <button @click="fixFromSeg"
                 class="bg-violet-600 hover:bg-violet-500 rounded px-2 py-0.5 text-xs font-medium"
-                title="跳到标注页的「修正」模式并在当前帧加正/负点">🔧 修正此帧</button>
+                title="跳到「分割修正」步骤并在当前帧加正/负点">🔧 修正此帧</button>
         <button @click="runCorrect(seg.video)"
                 class="bg-amber-600 hover:bg-amber-500 rounded px-2 py-0.5 text-xs font-medium"
                 title="以所有修正帧为锚点双向重跑整段分割">⚡ 用修正点重跑</button>
@@ -1506,11 +1758,6 @@
     </div>
   </div>
 </div>
-
-<!-- 语言切换（右下角，固定在 Vue 应用之外） -->
-<a href="/index_en.html" onclick="try{localStorage.setItem('tap_lang','en')}catch(e){}"
-   title="Switch to the English interface"
-   style="position:fixed;right:16px;bottom:16px;z-index:80;display:inline-flex;align-items:center;gap:6px;padding:6px 13px;border-radius:9999px;background:#1e293b;color:#e2e8f0;border:1px solid #475569;font-size:12px;font-weight:600;letter-spacing:.02em;text-decoration:none;box-shadow:0 4px 14px rgba(0,0,0,.4)">🌐 EN</a>
 
 <script>
 const { createApp, ref, computed, watch, onMounted, onUnmounted, nextTick } = Vue;
@@ -1684,8 +1931,8 @@ window.__tapApp = createApp({
     const kindInf = ref('shared_template_points');
     const kind = computed({
       get() {
-        if (tab.value === 'segment') return kindSeg.value;
-        if (tab.value === 'infer') return kindInf.value;
+        if (tab.value === 'segment' || tab.value === 'refineSeg') return kindSeg.value;
+        if (tab.value === 'infer' || tab.value === 'refinePred') return kindInf.value;
         return _lastAnnoPage === 'infer' ? kindInf.value : kindSeg.value;
       },
       set(v) {
@@ -1711,6 +1958,9 @@ window.__tapApp = createApp({
 
     // AI 推荐锚帧
     const anchorSuggestShow = ref(false);
+    // 弹层改用 fixed 并夹在视口内，避免被父级 overflow-hidden 裁掉
+    const anchorSuggestPos = ref({ left: '0px', top: '0px', transform: 'none', maxHeight: '60vh' });
+    const anchorSuggestStyle = computed(() => anchorSuggestPos.value);
     const anchorSuggestLoading = ref(false);
     const anchorSuggestError = ref('');
     const anchorSuggestRows = ref([]);
@@ -1792,14 +2042,16 @@ window.__tapApp = createApp({
     async function annoDeleteSelected() { await ensureAnnoKind(); deleteSelectedPoint(); }
     async function annoClear(id) { await ensureAnnoKind(); clearId(id); }
     const cv = computed(() => {
-      if (tab.value === 'infer') return cvInf.value;
-      if (tab.value === 'segment') return cvSeg.value;
+      if (tab.value === 'infer' || tab.value === 'refinePred') return cvInf.value;
+      if (tab.value === 'segment' || tab.value === 'refineSeg') return cvSeg.value;
       return _lastAnnoPage === 'infer' ? cvInf.value : cvSeg.value;
     });
     const canvasW = ref(614), canvasH = ref(612);
     const displayW = ref(614), displayH = ref(612);
 
     const curId = ref(1);
+    // 当前视频自己的实例 ID（不同视频可以不同；空时退回项目级 dataset.ids）
+    const videoIds = ref([]);
 
     // ===== 自动发现同类（SAM3 visual prompt）：候选点，采纳前不写入标注 =====
     const discoverBusy = ref(false);
@@ -1808,6 +2060,10 @@ window.__tapApp = createApp({
     const discoverMsg = ref('');
     const discoverPreview = ref('');
     const autoSeedBusy = ref(false);
+    // 自动分割的实时进度（后端 worker 上报，前端 0.7s 轮询）
+    const autoSeedProg = ref({ pct: 0, label: '' });
+    const autoSeedElapsed = ref(0);     // 自动分割已用时（秒）；启动加载阶段也在走，避免看起来卡死
+    let autoSeedTick = null;
     const selPt = ref(null);            // 画布上选中的点 {id, idx}
     const selectMode = ref(false);      // 选择模式：只选点不改标注；关闭时点击总是新增点（允许同位置叠点）
     const discoverSelCount = computed(() => discoverSel.value.filter(Boolean).length);
@@ -2006,15 +2262,28 @@ window.__tapApp = createApp({
       _applySnap(e);
     }
 
-    // ===== 页签（四个工作页 + 右上角设置页）=====
+    // ===== 步骤（六个工作步骤 + 右上角设置）=====
     const tabs = [
-      { key: 'load', label: '① 加载视频' },
-      { key: 'segment', label: '② 分割与数据准备' },
-      { key: 'train', label: '③ 训练' },
-      { key: 'infer', label: '④ 推理' },
+      { key: 'load', label: '加载视频', desc: '从视频文件抽帧或导入图片文件夹' },
+      { key: 'segment', label: '首次分割', desc: '标注种子点并运行分割' },
+      { key: 'refineSeg', label: '分割修正', desc: '加正/负点重跑分割（可选）' },
+      { key: 'train', label: '训练匹配器', desc: '准备数据集并训练匹配模型' },
+      { key: 'infer', label: '关键点推理', desc: '标注锚点并运行推理' },
+      { key: 'results', label: '结果与渲染', desc: '查看推理结果、生成和下载轨迹视频' },
+      { key: 'refinePred', label: '预测修正', desc: '逐帧修正预测点（可选）' },
     ];
     const tab = ref('load');
     const showLog = ref(window.innerWidth >= 1536);
+    // 当前步骤序号（设置页返回 -1，不参与上下步跳转）
+    const stepIndex = computed(() => tabs.findIndex(t => t.key === tab.value));
+    async function goNext() {
+      const i = stepIndex.value;
+      if (i >= 0 && i < tabs.length - 1) await switchTab(tabs[i + 1].key);
+    }
+    async function goPrev() {
+      const i = stepIndex.value;
+      if (i > 0) await switchTab(tabs[i - 1].key);
+    }
 
     // 每个页面只展示自己负责的阶段
     // 分割 / 推理的运行入口在标注工具条里；prepare 由 train/infer 自动执行
@@ -2146,9 +2415,33 @@ window.__tapApp = createApp({
     // 循环一致性遮挡：cycle > 阈值 → 空心点
     const pvHollow = ref(true);
     const pvHideOccluded = ref(false);
-    const pvCycleThr = ref(8);
+    const pvCycleThr = ref(12);
     const pvVideoOptions = computed(() =>
       (results.value.trajectories?.videos || []).filter(v => v.exists));
+
+    // ===== 配色方案（只存本机 localStorage） =====
+    const themeOptions = [
+      { key: 'graphite', name: '石墨', desc: '冷调近黑 · 青蓝强调（默认）', sw: ['#0a0e15', '#11161f', '#38bdf8'] },
+      { key: 'obsidian', name: '黑曜', desc: '纯黑沉浸 · 薄荷绿强调', sw: ['#050507', '#0c0d10', '#2dd4bf'] },
+      { key: 'midnight', name: '午夜蓝', desc: '蓝灰底 · 靛蓝强调', sw: ['#080d1a', '#0f1729', '#7aa2ff'] },
+      { key: 'sand', name: '暖砂', desc: '暖灰褐 · 香槟金强调', sw: ['#12100d', '#1a1713', '#e2b878'] },
+      { key: 'light', name: '素白', desc: '浅色底 · 蓝强调', sw: ['#f7f9fc', '#ffffff', '#2563eb'] },
+      { key: 'fog', name: '雾灰', desc: '冷灰白 · 深青强调', sw: ['#f2f4f7', '#fbfcfd', '#0f766e'] },
+    ];
+    const theme = ref(document.documentElement.getAttribute('data-theme') || 'graphite');
+    function chartColors() {
+      const isLight = theme.value === 'light' || theme.value === 'fog';
+      return isLight
+        ? { text: '#5a6675', legend: '#1f2a39', grid: '#e8ecf2' }
+        : { text: '#8e9aa9', legend: '#d7dfe9', grid: '#1e293b' };
+    }
+    function setTheme(k) {
+      theme.value = k;
+      document.documentElement.setAttribute('data-theme', k);
+      try { localStorage.setItem('tap_theme', k); } catch (e) {}
+      // 训练曲线是 canvas 绘制，颜色不跟 CSS 走，切换后重绘一次
+      if (curveChart) { try { renderChart(); } catch (e) {} }
+    }
 
     // ===== 设置 =====
     const newVideo = ref({ role: 'train', frames: '', name: '' });
@@ -2347,7 +2640,10 @@ window.__tapApp = createApp({
       paramValues.value = o;
     }
 
-    const ids = computed(() => curProjectCfg.value?.dataset?.ids || []);
+    const ids = computed(() => {
+      if (videoIds.value.length) return videoIds.value;
+      return curProjectCfg.value?.dataset?.ids || [];
+    });
     // 统一视频列表（优先 videos；旧 yaml 只有 train+test 时自动合并）
     const videos = computed(() => {
       const ds = curProjectCfg.value?.dataset || {};
@@ -2423,6 +2719,7 @@ window.__tapApp = createApp({
       predLoaded.value = false;
       predEdited.value = false;
       predDirty.value = false;
+      videoIds.value = [];
       const idsArr = curProjectCfg.value.dataset?.ids || [];
       if (idsArr.length) curId.value = idsArr[0];
       loadParams(curProjectCfg.value);
@@ -2614,6 +2911,19 @@ window.__tapApp = createApp({
       if (frameList.value.length) goFrame(Math.max(0, Math.min(frameList.value.length - 1, targetIdx)));
     }
 
+    async function refreshVideoIds() {
+      videoIds.value = [];
+      if (!curProject.value || !videoSelected.value) return;
+      try {
+        const r = await API(`/annotate/${curProject.value}/${curRole.value}/${curVideoName.value}/ids`);
+        videoIds.value = (r.ids || []).map(Number).filter(n => Number.isFinite(n));
+      } catch (e) {
+        console.warn('读取视频 ids 失败，退回项目级 ids', e);
+      }
+      const arr = ids.value;
+      if (arr.length && !arr.includes(curId.value)) curId.value = arr[0];
+    }
+
     // ===== 统一切换：帧列表 + 标注 + 当前帧 =====
     async function loadAll() {
       frameError.value = '';
@@ -2625,6 +2935,8 @@ window.__tapApp = createApp({
       frameList.value = r1.frames || [];
       frameIdx.value = 0;
       console.log('  → frames:', frameList.value.length);
+      // 当前视频自己的 ID（不同视频个体数可以不同）
+      await refreshVideoIds();
 
       // 2. 标注（按需加载，不清空内存）
       await loadAnnotationIfNeeded();
@@ -2752,8 +3064,20 @@ window.__tapApp = createApp({
       setFrame(target);  // 不 await，点完按钮直接返回
     }
 
-    function toggleAnchorSuggest() {
-      anchorSuggestShow.value = !anchorSuggestShow.value;
+    function toggleAnchorSuggest(ev) {
+      const next = !anchorSuggestShow.value;
+      if (next && ev && ev.currentTarget) {
+        const r = ev.currentTarget.getBoundingClientRect();
+        const W = 288;                       // w-72
+        const left = Math.max(8, Math.min(r.right - W, window.innerWidth - W - 8));
+        const below = r.top < 360;           // 上方空间不足时改为向下展开
+        anchorSuggestPos.value = below
+          ? { left: left + 'px', top: (r.bottom + 8) + 'px', transform: 'none',
+              maxHeight: Math.max(160, window.innerHeight - r.bottom - 16) + 'px' }
+          : { left: left + 'px', top: (r.top - 8) + 'px', transform: 'translateY(-100%)',
+              maxHeight: Math.max(160, r.top - 16) + 'px' };
+      }
+      anchorSuggestShow.value = next;
     }
 
     // 轮询同步长任务进度（选锚 / 渲染视频 / 训练曲线解析）；返回停止函数
@@ -2857,6 +3181,16 @@ window.__tapApp = createApp({
     }
 
     // 一键自动分割：文字提示自动挑词 + 挑帧 + 生成所有动物的种子点，后端直接写入 prompt_points
+    let autoSeedTimer = null;
+    async function _pollAutoSeedProgress() {
+      if (!curProject.value) return;
+      try {
+        const p = await API(`/pipeline/${encodeURIComponent(curProject.value)}/auto_seed_progress`);
+        if (p && (p.running || p.pct)) {
+          autoSeedProg.value = { pct: Number(p.pct) || 0, label: p.label || '' };
+        }
+      } catch (e) { /* 进度轮询失败不影响主请求 */ }
+    }
     async function runAutoSeed() {
       if (!curVideoName.value || discoverBusy.value) return;
       discoverBusy.value = true;
@@ -2864,7 +3198,13 @@ window.__tapApp = createApp({
       discoverCands.value = [];
       discoverSel.value = [];
       discoverPreview.value = '';
-      discoverMsg.value = '正在自动挑选提示词与播种帧（约 30–60 秒）…';
+      autoSeedProg.value = { pct: 0, label: '' };
+      autoSeedElapsed.value = 0;
+      discoverMsg.value = '正在启动并加载模型（首次运行可能 1–2 分钟，请勿关闭页面）…';
+      if (autoSeedTimer) clearInterval(autoSeedTimer);
+      autoSeedTimer = setInterval(_pollAutoSeedProgress, 700);
+      if (autoSeedTick) clearInterval(autoSeedTick);
+      autoSeedTick = setInterval(() => { autoSeedElapsed.value += 1; }, 1000);
       try {
         const r = await API(`/pipeline/${curProject.value}/auto_seed`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -2878,10 +3218,12 @@ window.__tapApp = createApp({
           bag[id] = (pts || []).map(([x, y]) => ({ x, y }));
         });
         store.value[vk]['prompt_points'] = { [f]: bag };
-        // 后端已把 dataset.ids 同步成检出的 1..N，这里同步本地配置好让 ID 按钮立刻刷新
-        if (curProjectCfg.value?.dataset) {
-          curProjectCfg.value.dataset.ids = Array.from({ length: Number(r.n_ids) || 0 }, (_, i) => i + 1);
-        }
+        // 后端只同步「当前视频」的 ids；项目级 dataset.ids 是所有视频的并集
+        const newIds = Array.from({ length: Number(r.n_ids) || 0 }, (_, i) => i + 1);
+        videoIds.value = newIds;
+        const vv = videos.value.find(v => v.name === curVideo.value);
+        if (vv) vv.ids = newIds;
+        if (newIds.length && !newIds.includes(curId.value)) curId.value = newIds[0];
         dirty.value[akey()] = false;
         unsavedFrames.value[akey()] = [];
         await setFrame(f);
@@ -2894,6 +3236,8 @@ window.__tapApp = createApp({
         discoverMsg.value = '自动分割失败：' + (e.message || String(e));
         notify(discoverMsg.value, 'error');
       } finally {
+        if (autoSeedTimer) { clearInterval(autoSeedTimer); autoSeedTimer = null; }
+        if (autoSeedTick) { clearInterval(autoSeedTick); autoSeedTick = null; }
         discoverBusy.value = false;
         autoSeedBusy.value = false;
       }
@@ -3105,16 +3449,16 @@ window.__tapApp = createApp({
     }
 
     function redraw() {
-      if (tab.value === 'infer') {
-        // 页④ 同时画：上方标注画布（anchor / shared）与底部预测修正画布
+      if (tab.value === 'infer' || tab.value === 'refinePred') {
+        // 推理 / 预测修正：上方标注画布（anchor / shared）与底部预测修正画布
         const predOn = kind.value === 'result_points';
         const annoKind = predOn ? lastAnnoKind.value : kind.value;
         drawPoints(cvInf.value, bagForKind(annoKind), false, !predOn);
         drawPoints(cvPred.value, bagForKind('result_points'), false, predOn);
         return;
       }
-      if (tab.value !== 'segment') return;
-      // 页② 同时画：首次分割（prompt）与 Refine（correct）
+      if (tab.value !== 'segment' && tab.value !== 'refineSeg') return;
+      // 首次分割 / 分割修正：首次分割（prompt）与 Refine（correct）
       const segOn = kind.value === 'prompt_points';
       const fixOn = kind.value === 'correct_points';
       drawPoints(cvSeg.value, bagForKind('prompt_points'), true, segOn);
@@ -3380,7 +3724,7 @@ window.__tapApp = createApp({
     // 页④ 底部预测修正画布默认就载入：进入页面 / 切帧 / 换视频时自动加载当前帧预测
     // （不切换标注类型，也不自动跳到预测起始帧，避免干扰顶部标注）
     watch(() => [tab.value, frameIdx.value, vkey()], async () => {
-      if (tab.value !== 'infer' || !videoSelected.value) return;
+      if ((tab.value !== 'infer' && tab.value !== 'refinePred') || !videoSelected.value) return;
       if (kind.value === 'result_points') return;   // 该模式下 setFrame 已负责加载
       if (!predFrames.value[predKey()]) await loadResultFrame(frameIdx.value, false);
     });
@@ -3538,17 +3882,20 @@ window.__tapApp = createApp({
       switchTab('settings');     // 空项目先引导去「设置」加视频
     }
 
-    // ===== 页签切换 =====
+    // ===== 步骤切换 =====
     let runTabTimer = null;
+    const ANNO_TABS = ['segment', 'refineSeg', 'infer', 'refinePred'];
     async function switchTab(t) {
-      // 涉及标注页时先检查未保存修改（两页标记数据共用同一份存储）
-      if ((tab.value === 'segment' || tab.value === 'infer') && t !== tab.value) {
+      // 涉及标注页时先检查未保存修改（各页标记数据共用同一份存储）
+      if (ANNO_TABS.includes(tab.value) && t !== tab.value) {
         if (!(await _maybeSaveBeforeLeave())) return;
       }
       tab.value = t;
-      if (t === 'segment' || t === 'infer') _lastAnnoPage = t;
+      if (t === 'segment' || t === 'refineSeg' || t === 'infer' || t === 'refinePred') {
+        _lastAnnoPage = (t === 'infer' || t === 'refinePred') ? 'infer' : 'segment';
+      }
 
-      if (t === 'load' || t === 'segment' || t === 'train' || t === 'infer') {
+      if (t !== 'settings') {
         refreshStatus();
         loadGpus();
         if (runTabTimer) clearInterval(runTabTimer);
@@ -3559,8 +3906,8 @@ window.__tapApp = createApp({
       }
 
       if (t === 'train') { loadCurves(); loadResults(); }
-      else if (t === 'infer') { loadResults(); nextTick(redraw); }
-      else if (t === 'segment') nextTick(redraw);
+      else if (t === 'infer' || t === 'results' || t === 'refinePred') { loadResults(); nextTick(redraw); }
+      else if (t === 'segment' || t === 'refineSeg') nextTick(redraw);
       else if (t === 'settings') { loadParams(curProjectCfg.value); configSaved.value = false; }
       // 各页查看区域宽度不同，切页后按新容器重算画布显示尺寸
       nextTick(_refitActiveViewer);
@@ -4019,6 +4366,7 @@ window.__tapApp = createApp({
       });
       if (curveChart) { curveChart.destroy(); curveChart = null; }
       if (!datasets.length) return;
+      const cc = chartColors();
       curveChart = new Chart(cv.getContext('2d'), {
         type: 'line',
         data: { datasets },
@@ -4028,7 +4376,7 @@ window.__tapApp = createApp({
           animation: false,
           interaction: { mode: 'nearest', intersect: false },
           plugins: {
-            legend: { labels: { color: '#cbd5e1', font: { size: 11 } } },
+            legend: { labels: { color: cc.legend, font: { size: 11 } } },
             tooltip: {
               callbacks: {
                 label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y.toFixed(5)} @ step ${ctx.parsed.x}`,
@@ -4038,14 +4386,14 @@ window.__tapApp = createApp({
           scales: {
             x: {
               type: 'linear',
-              title: { display: true, text: 'step', color: '#94a3b8' },
-              ticks: { color: '#94a3b8' },
-              grid: { color: '#1e293b' },
+              title: { display: true, text: 'step', color: cc.text },
+              ticks: { color: cc.text },
+              grid: { color: cc.grid },
             },
             y: {
-              title: { display: true, text: tag, color: '#94a3b8' },
-              ticks: { color: '#94a3b8' },
-              grid: { color: '#1e293b' },
+              title: { display: true, text: tag, color: cc.text },
+              ticks: { color: cc.text },
+              grid: { color: cc.grid },
             },
           },
         },
@@ -4146,7 +4494,7 @@ window.__tapApp = createApp({
           const [txt, cycTxt] = await Promise.all([
             fetch(`/api/results/${curProject.value}/preview/${pv.value.video}/${en.dir_id}/${en.file}`)
               .then(r => r.ok ? r.text() : Promise.reject(new Error(r.status + ' ' + r.statusText))),
-            fetch(`/api/results/${curProject.value}/preview_cycle/${pv.value.video}/${en.dir_id}/${cycleName}`)
+            fetch(`/api/results/${curProject.value}/preview_cycle/${pv.value.video}/${en.dir_id}/${cycleName}?thr=${thr}`)
               .then(r => r.ok ? r.text() : '').catch(() => ''),
           ]);
           const cyc = cycTxt
@@ -4186,7 +4534,9 @@ window.__tapApp = createApp({
         (pv.value.pointsById || []).forEach(g => {
           const ci = (parseInt(g.id, 10) || 1) - 1;
           const color = colors[((ci % colors.length) + colors.length) % colors.length];
-          const vis = g.points.filter(p => !(p.occl && pvHideOccluded.value));
+          // 整只 ID 全被标遮挡时退回空心：整只消失通常意味着匹配/平滑失败而非真遮挡
+          const hideAll = pvHideOccluded.value && g.points.length > 0 && g.points.every(p => p.occl);
+          const vis = g.points.filter(p => !(p.occl && pvHideOccluded.value && !hideAll));
           vis.forEach(p => {
             ctx.beginPath();
             ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
@@ -4207,8 +4557,10 @@ window.__tapApp = createApp({
         });
         return;
       }
+      // 单 ID 模式下同理：全部被标时整体退回空心，不整条消失
+      const hideAll = pvHideOccluded.value && pvPoints.value.length > 0 && pvPoints.value.every(p => p.occl);
       pvPoints.value.forEach((p, i) => {
-        if (p.occl && pvHideOccluded.value) return;
+        if (p.occl && pvHideOccluded.value && !hideAll) return;
         ctx.beginPath();
         ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
         if (p.occl) {
@@ -4363,6 +4715,7 @@ window.__tapApp = createApp({
       browseError.value = '';
       try {
         const params = new URLSearchParams({ kind: browseKind.value });
+        if (curProject.value) params.set('project', curProject.value);
         if (browseRoot.value.trim()) params.set('root', browseRoot.value.trim());
         const r = await API(`/discover/browse?${params.toString()}`);
         browseCands.value = r.candidates || [];
@@ -4589,7 +4942,7 @@ window.__tapApp = createApp({
 
     // ===== 键盘 =====
     function onKey(e) {
-      if (tab.value !== 'segment' && tab.value !== 'infer') return;
+      if (!['segment', 'refineSeg', 'infer', 'refinePred'].includes(tab.value)) return;
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
       const k = e.key;
       if (k === 'ArrowLeft') { goFrame(frameIdx.value - 1); e.preventDefault(); }
@@ -4613,6 +4966,7 @@ window.__tapApp = createApp({
       window.removeEventListener('keydown', onKey);
       if (evtSource) { evtSource.close(); evtSource = null; }
       if (runTabTimer) { clearInterval(runTabTimer); runTabTimer = null; }
+      if (autoSeedTimer) { clearInterval(autoSeedTimer); autoSeedTimer = null; }
     });
 
     return {
@@ -4621,6 +4975,7 @@ window.__tapApp = createApp({
       curVideo, role, kind, annFrame, fixLabel, corrFrames, corrCountThisFrame,
       loadCorrections, delCorrection, runCorrect, fixFromSeg,
       tabs, tab, showLog, trainStages, annoPageFor,
+      stepIndex, goNext, goPrev,
       status, stageGpus, gpuList, gpuLoading, gpuError, loadGpus, batchSuggestion,
       segStage, inferStage, runStage, cancelJob,
       resumeTrain, finetuneEpochs, runFinetune, trainVideoNames,
@@ -4638,6 +4993,7 @@ window.__tapApp = createApp({
       seg, openSegPreview, closeSeg, onSegVideoChange, updateSegImg, prevSeg, nextSeg,
       toggleSegPlay, onSegImgLoad, onSegImgError, segSeek,
       paramValues, paramFields, videoGroups, allVideoNames,
+      themeOptions, theme, setTheme,
       short, shortPath, pretty, detailText,
       switchTab, refreshStatus, loadJobs, runAll, clearStage, connectJob,
       clearVideo, stageHasAny,
@@ -4658,13 +5014,13 @@ window.__tapApp = createApp({
       removeLastOf, removePointAt, clearId, switchKind, savePoints, applyPromptToAnchor,
       multiAnnFrames, clearOtherFrames,
       runDiscover, runAutoSeed, acceptDiscover, clearDiscover, toggleCand, setAllCands, discoverSelCount,
-      discoverBusy, discoverCands, discoverMsg, discoverPreview, autoSeedBusy,
+      discoverBusy, discoverCands, discoverMsg, discoverPreview, autoSeedBusy, autoSeedProg, autoSeedElapsed,
       selPt, selectPoint, isSelPt, deleteSelectedPoint,
       goFrame, retryFrame, redraw, doCreate,
       unsavedCorrCount, saveAllCorrections,
       anchorSuggestShow, anchorSuggestLoading, anchorSuggestError, anchorSuggestRows, anchorSuggestMethod,
       anchorSuggestProg,
-      toggleAnchorSuggest, runAnchorSuggest, useAnchorSuggest,
+      toggleAnchorSuggest, anchorSuggestStyle, runAnchorSuggest, useAnchorSuggest,
       onImgLoad, onImgError,
       curveCanvas, curveRuns, curveTag, curveRun, curveLogDir, curveError,
       curveLoading, curveProg,

@@ -269,6 +269,8 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
 
     # 单模板模式：所有形态相同的动物只标一只，用它的点跟每帧每个实例分别匹配
     shared_template = _use_shared_template(ic, v)
+    # 每个视频的实例数可能不同：以该视频自己的 ids 为准，项目级 dataset.ids 只兜底
+    vids = cfg.ids_for_video(v.name)
     if str(ic.get("shared_template_mode") or "").strip().lower() == "auto":
         mode = "single" if shared_template else "multi"
         gui_notice("auto_infer_mode", f"{v.name}:{mode}", video=v.name, mode=mode)
@@ -284,7 +286,7 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
             raise ValueError(f"[{v.name}] shared-template annotation must contain exactly 1 ID, "
                              f"got {len(anchor_pts)}: {sorted(anchor_pts)}")
         log("infer", f"[{v.name}] shared-template mode: template ID = {next(iter(anchor_pts))}, "
-                     f"will be matched against all {len(cfg.ids)} instances")
+                     f"will be matched against all {len(vids)} instances")
     else:
         anchor_frame, anchor_pts = validate_point_json(
             v.anchor_points, kind="anchor", n_frames=_n_frames(v.frames),
@@ -300,12 +302,12 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
     if not model_cfg_path.exists():
         raise FileNotFoundError(f"model config not found: {model_cfg_path}")
     # 非单模板模式：--ids 必须和标注里的 ID 一一对应（推理脚本要求每个 ID 都有锚点）。
-    # dataset.ids 可能是建项目时的默认值；单只动物、只标了 1 只时若仍传全部 ID，
-    # 会报 Missing explicit points for id=2。以标注为准，单模板仍用全部实例 ID。
-    ids_cmd = cfg.ids if shared_template else sorted(k for k, p in anchor_pts.items() if len(p))
-    if not shared_template and [str(x) for x in ids_cmd] != [str(x) for x in cfg.ids]:
+    # 视频自己的 ids 可能是建项目时的默认值；单只动物、只标了 1 只时若仍传全部 ID，
+    # 会报 Missing explicit points for id=2。以标注为准，单模板仍用该视频全部实例 ID。
+    ids_cmd = vids if shared_template else sorted(k for k, p in anchor_pts.items() if len(p))
+    if not shared_template and [str(x) for x in ids_cmd] != [str(x) for x in vids]:
         gui_notice("annotation_ids", f"{v.name}:annotation_ids:{','.join(map(str, ids_cmd))}",
-                   video=v.name, configured_ids=list(cfg.ids), annotation_ids=list(ids_cmd))
+                   video=v.name, configured_ids=list(vids), annotation_ids=list(ids_cmd))
     cmd = [
         sys.executable, str(INFER),
         "--frames_dir", str(v.frames),

@@ -27,13 +27,14 @@ CYCLE = REPO / "inference" / "compute_cycle_consistency.py"
 def _cycle_thr(cfg: ProjectConfig) -> float:
     """遮挡阈值（832 像素空间）：cycle 大于它就算遮挡。
 
-    插件推荐值 8；可在 project.yaml 的 inference.cycle_thr 覆盖。
+    推荐值 12（配合可视化层的 3 帧中值 + 连续 10 帧去抖）；可在 project.yaml 的
+    inference.cycle_thr 覆盖。
     """
     ic = cfg.sec("inference")
     try:
-        return float(ic.get("cycle_thr", 8))
+        return float(ic.get("cycle_thr", 12))
     except (TypeError, ValueError):
-        return 8.0
+        return 12.0
 
 
 def _cycle_masks_dir(cfg: ProjectConfig, vname: str, pred_dir: Path,
@@ -81,7 +82,15 @@ def run(cfg: ProjectConfig, gpus: str = "0", only: str | None = None) -> None:
             continue
         # 与 infer 保持一致：显式 on/off 或按该视频的标注自动判断
         shared_tmpl = _use_shared_template(ic, v)
-        pred_dir = out_root / v.name
+        raw_dir = out_root / v.name
+        smooth_dir = out_root / f"{v.name}_smooth"
+        # 反向匹配优先使用平滑后的点：与可视化/标注页看到的是同一条轨迹。
+        # 没有平滑产物时退回原始预测。
+        if smooth_dir.is_dir() and any(smooth_dir.glob("id_*/frameB_*_pred.txt")):
+            pred_dir = smooth_dir
+            log("cycle", f"[{v.name}] using smoothed predictions: {smooth_dir.name}")
+        else:
+            pred_dir = raw_dir
         if not pred_dir.is_dir() or not any(pred_dir.glob("id_*/frameB_*_pred.txt")):
             log("cycle", f"[{v.name}] no predictions found, skipping (run infer first)")
             continue
@@ -113,7 +122,8 @@ def run(cfg: ProjectConfig, gpus: str = "0", only: str | None = None) -> None:
         cmd = [
             sys.executable, str(CYCLE),
             "--frames_dir", str(v.frames),
-            "--masks_dir", str(_cycle_masks_dir(cfg, v.name, pred_dir, v.frames)),
+            # mask 版本检查仍对原始预测做：平滑产物本来就会比 mask 新
+            "--masks_dir", str(_cycle_masks_dir(cfg, v.name, raw_dir, v.frames)),
             "--pred_root", str(pred_dir),
             "--anchor_frame", str(anchor_frame),
             "--ids", ",".join(str(x) for x in ids_cmd),

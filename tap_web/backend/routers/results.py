@@ -9,13 +9,15 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import math
 import os
 import sys
 import re
 import shutil
 import threading
+import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response
@@ -314,17 +316,138 @@ def preview_pred(project: str, video: str, id: str, filename: str):
     return FileResponse(f, media_type="text/plain")
 
 
+_CYCLE_RE = re.compile(r"^frameB_(\d+)_id_(\d+)_cycle\.txt$")
+# 预览与渲染共用同一套时间去抖参数
+_CYCLE_MEDIAN = 3
+_CYCLE_MIN_RUN = 10
+
+
+def _read_cycle_values(path: Path) -> List[float]:
+    vals: List[float] = []
+    for line in path.read_text().splitlines():
+        tok = line.strip().split()[0] if line.strip() else "nan"
+        try:
+            v = float(tok)
+        except ValueError:
+            v = float("nan")
+        vals.append(v if math.isfinite(v) else float("nan"))
+    return vals
+
+
+def _median(values) -> float:
+    xs = sorted(v for v in values if math.isfinite(v))
+    n = len(xs)
+    if not n:
+        return float("nan")
+    return xs[n // 2] if n % 2 else 0.5 * (xs[n // 2 - 1] + xs[n // 2])
+
+
+# 预览端需要“整段长度”才能判定，所以按 ID 缓存整条中值序列；
+# 以加载时刻对比被请求文件的 mtime 判断是否重算过。
+_CYCLE_CACHE: Dict[str, tuple] = {}
+_CYCLE_CACHE_LOCK = threading.Lock()
+
+
+def _load_cycle_series(id_dir: Path):
+    """读入一个 ID 的全部 cycle 值并做 _CYCLE_MEDIAN 帧中值。
+
+    返回 (med, present, loaded_at)：med[f] 为第 f 帧各点中值，present 为
+    实际存在 sidecar 的帧号集合。
+    """
+    raw: Dict[int, List[float]] = {}
+    for p in id_dir.glob("frameB_*_cycle.txt"):
+        m = _CYCLE_RE.match(p.name)
+        if not m:
+            continue
+        raw[int(m.group(1))] = _read_cycle_values(p)
+    if not raw:
+        return None
+    n = max(raw) + 1
+    width = max(len(v) for v in raw.values())
+    rows = [[float("nan")] * width for _ in range(n)]
+    for fi, vals in raw.items():
+        rows[fi][:len(vals)] = vals
+    half = _CYCLE_MEDIAN // 2
+    med: List[List[float]] = [[float("nan")] * width for _ in range(n)]
+    for fi in range(n):
+        lo = max(0, fi - half)
+        hi = min(n, fi + half + 1)
+        for c in range(width):
+            med[fi][c] = _median(rows[k][c] for k in range(lo, hi))
+    return med, set(raw), time.time()
+
+
 @router.get("/{project}/preview_cycle/{video}/{id}/{filename}")
-def preview_cycle(project: str, video: str, id: str, filename: str):
+def preview_cycle(project: str, video: str, id: str, filename: str,
+                  thr: Optional[float] = None):
     """循环一致性 sidecar（每行一个回投距离，nan 允许）。
 
+    与渲染器保持一致的时间去抖：先做 _CYCLE_MEDIAN 帧中值，再按「连续段」
+    判定——一段连续超阈值的长度 >= _CYCLE_MIN_RUN 时整段都算遮挡，更短的段
+    丢弃。未判定为遮挡的点返回 nan，前端按可见处理。
     没有 cycle 产物时返回 404，前端据此退回「全部实心」。
     """
     ref = load_project(project)
-    f = ref.match_dir / video / f"id_{id}" / filename
+    # cycle 现在跟平滑点一起写在 <video>_smooth；老数据仍在原始目录，逐个兜底
+    f = ref.match_dir_for(video) / f"id_{id}" / filename
+    if not f.is_file():
+        f = ref.match_dir / video / f"id_{id}" / filename
     if not f.is_file():
         raise HTTPException(404, f"File not found: {f}")
-    return FileResponse(f, media_type="text/plain")
+
+    m = _CYCLE_RE.match(filename)
+    if not m:
+        return FileResponse(f, media_type="text/plain")
+    if thr is None:
+        infer_cfg = ref.raw.get("inference") or {}
+        try:
+            thr = float(infer_cfg.get("cycle_thr", 12))
+        except (TypeError, ValueError):
+            thr = 12.0
+
+    fr = int(m.group(1))
+    key = str(f.parent)
+    with _CYCLE_CACHE_LOCK:
+        cached = _CYCLE_CACHE.get(key)
+    if cached is not None:
+        med, present, loaded_at = cached
+        try:
+            stale = f.stat().st_mtime > loaded_at
+        except OSError:
+            stale = True
+        if stale:
+            cached = None
+    if cached is None:
+        with _CYCLE_CACHE_LOCK:
+            cached = _CYCLE_CACHE.get(key)
+            if cached is None or f.stat().st_mtime > cached[2]:
+                loaded = _load_cycle_series(f.parent)
+                if loaded is None:
+                    return FileResponse(f, media_type="text/plain")
+                if len(_CYCLE_CACHE) > 32:
+                    _CYCLE_CACHE.clear()
+                _CYCLE_CACHE[key] = loaded
+                cached = loaded
+    med, present, _ = cached
+    if fr >= len(med):
+        return FileResponse(f, media_type="text/plain")
+
+    width = len(med[fr])
+    out = []
+    for c in range(width):
+        v = med[fr][c]
+        if not (math.isfinite(v) and v > thr):
+            out.append(float("nan"))
+            continue
+        lo = fr
+        while lo - 1 >= 0 and math.isfinite(med[lo - 1][c]) and med[lo - 1][c] > thr:
+            lo -= 1
+        hi = fr
+        while hi + 1 < len(med) and math.isfinite(med[hi + 1][c]) and med[hi + 1][c] > thr:
+            hi += 1
+        out.append(v if (hi - lo + 1) >= _CYCLE_MIN_RUN else float("nan"))
+    body = "\n".join("nan" if not math.isfinite(v) else f"{v:.6f}" for v in out) + "\n"
+    return Response(body, media_type="text/plain")
 
 
 @router.get("/{project}/download")
@@ -411,7 +534,7 @@ def render_trajectory_video(project: str, body: Dict[str, Any]):
     if not frame_files:
         raise HTTPException(404, f"No PNG files in frames directory: {frames_dir}")
 
-    # 读预测文件（有平滑产物时用 <video>_smooth；cycle sidecar 仍在原目录）
+    # 读预测文件（有平滑产物时用 <video>_smooth；cycle sidecar 也优先跟着它）
     match_dir = ref.match_dir_for(vname)
     if not match_dir.is_dir():
         raise HTTPException(404, f"Prediction directory not found: {match_dir} (run infer first)")
@@ -433,9 +556,9 @@ def render_trajectory_video(project: str, body: Dict[str, Any]):
     # 遮挡空心：有 *_cycle.txt 时默认生效，阈值来自 inference.cycle_thr
     infer_cfg = ref.raw.get("inference") or {}
     try:
-        cycle_thr = float(body.get("cycle_thr", infer_cfg.get("cycle_thr", 8)))
+        cycle_thr = float(body.get("cycle_thr", infer_cfg.get("cycle_thr", 12)))
     except (TypeError, ValueError):
-        cycle_thr = 8.0
+        cycle_thr = 12.0
     hollow = bool(body.get("hollow_occluded", True))
     hide_occluded = bool(body.get("hide_occluded", False))
 
@@ -448,7 +571,8 @@ def render_trajectory_video(project: str, body: Dict[str, Any]):
         str(script_path),
         "--frames-dir", str(frames_dir),
         "--match-dir", str(match_dir),
-        "--cycle-dir", str(ref.match_dir / vname),
+        # 平滑目录里有 cycle 就用它；老数据没有时退回原始目录
+        "--cycle-dir", str(match_dir if any(match_dir.glob("id_*/*_cycle.txt")) else ref.match_dir / vname),
         "--out", str(out_path),
         "--ids", ",".join(want_ids),
         "--fps", str(fps),
@@ -464,7 +588,7 @@ def render_trajectory_video(project: str, body: Dict[str, Any]):
     cmd += ["--progress-every", str(max(1, len(frame_files) // 100))]
 
     task_key = f"{project}:render"
-    start_task(task_key, f"渲染 {vname}", video=vname, total=len(frame_files))
+    start_task(task_key, f"Rendering {vname}", video=vname, total=len(frame_files))
     try:
         rc, raw = run_with_progress(
             cmd, task_key, timeout=1800.0,

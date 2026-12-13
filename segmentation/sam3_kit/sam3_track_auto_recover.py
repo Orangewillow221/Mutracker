@@ -58,16 +58,10 @@ from sam3_overlap_recovery import (
 )
 from sam3.model_builder import build_sam3_video_model
 
-# 权重解析顺序: SAM3_CHECKPOINT 环境变量 → 项目内 checkpoints/ → modelscope 缓存
-_REPO = Path(__file__).resolve().parents[2]
-checkpoint_path = os.environ.get(
-    "SAM3_CHECKPOINT", str(_REPO / "checkpoints" / "sam3.pt")
-)
-_ckpt_local = os.path.expanduser(
-    "~/.cache/modelscope/hub/models/facebook/sam3/sam3.pt"
-)
-if not os.path.isfile(checkpoint_path) and os.path.isfile(_ckpt_local):
-    checkpoint_path = _ckpt_local
+# 权重解析：全项目统一走 checkpoint_resolver，与 GUI 共用同一套优先级
+# （SAM3_CHECKPOINT 环境变量 → <repo>/checkpoints/sam3.pt → modelscope 缓存）
+from checkpoint_resolver import resolve_sam3_ckpt
+checkpoint_path = str(resolve_sam3_ckpt()[0])
 fps = int(os.environ.get("SAM3_FPS", "50"))
 ann_frame_idx = 0
 save_per_frame_id_masks = True

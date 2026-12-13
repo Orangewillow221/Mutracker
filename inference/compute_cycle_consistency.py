@@ -294,7 +294,10 @@ def main() -> int:
             except (IndexError, ValueError):
                 continue
     todo = sorted(set(todo))
-    start_frame = args.start_frame if args.start_frame is not None else anchor_frame + 1
+    # 默认覆盖整段视频（anchor 之前的帧也要做反向匹配）。
+    # 之前默认 anchor_frame + 1，导致 anchor 之前的预测没有 cycle sidecar，
+    # 可视化时那些帧永远不会被判为遮挡。
+    start_frame = args.start_frame if args.start_frame is not None else 0
     end_frame = args.end_frame if args.end_frame is not None else (len(frame_files) - 1)
     frame_seq = [f for f in todo
                  if start_frame <= f <= end_frame and f != anchor_frame

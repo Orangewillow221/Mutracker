@@ -30,6 +30,38 @@ router = APIRouter()
 _PRED_RE = re.compile(r"^frameB_(\d+)_id_(\d+)_pred\.txt$")
 
 
+@router.get("/{project}/{role}/{video}/ids")
+def get_video_ids(project: str, role: str, video: str):
+    """当前视频自己的实例 ID。
+
+    优先读视频条目的 ids；没有就扫描该视频的分割 mask 命名；最后才用项目级 ids。
+    不同视频个体数不同时，前端按这个接口显示 ID 按钮。
+    """
+    if not video or "/" in video or "\\" in video or video in (".", ".."):
+        raise HTTPException(400, "Invalid video name")
+    ref = load_project(project)
+    ds = ref.raw.get("dataset", {}) or {}
+    videos = ds.get("videos") or (ds.get("train_videos") or []) + (ds.get("test_videos") or [])
+    for vv in videos:
+        if isinstance(vv, dict) and vv.get("name") == video and vv.get("ids"):
+            ids = sorted({int(x) for x in vv["ids"]})
+            if ids:
+                return {"ids": ids, "source": "video"}
+    for sub in ("masks_swapfix", "masks"):
+        d = ref.out / "segmentation" / video / sub
+        if not d.is_dir():
+            continue
+        found = set()
+        for p in d.glob("frame_*_id_*.png"):
+            m = re.search(r"_id_(\d+)\.png$", p.name)
+            if m:
+                found.add(int(m.group(1)))
+        if found:
+            return {"ids": sorted(found), "source": "masks"}
+    ids = sorted({int(x) for x in (ds.get("ids") or [])})
+    return {"ids": ids, "source": "project"}
+
+
 def _resolve_video_frames(project_name: str, video_name: str, role: str = "video") -> Path:
     """根据项目 config 拿到视频的 frames 目录（相对路径按配置目录/工作仓库解析）。"""
     ref = load_project(project_name)

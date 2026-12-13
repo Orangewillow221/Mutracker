@@ -63,8 +63,9 @@ inference:
   ckpt: best                     # best（自动选最低 val_loss）或 .ckpt 路径
   # 循环一致性遮挡检测（run_pipeline.py --stage cycle，或 Web「运行」页单独跑）。
   # 反向匹配回锚点，回投距离 > cycle_thr（832 像素空间）判为遮挡，可视化画空心点。
+  # 可视化层再做 3 帧中值 + 连续 10 帧去抖，避免阈值附近逐帧闪烁。
   # 耗时约等于一次推理，所以不在 --stage all 里。
-  cycle_thr: 8
+  cycle_thr: 12
   cycle_masks_dir: null          # null = 跟推理用同一版 mask；推理后重跑过分割时显式指定
   centroid_dot:
     enabled: false               # 质心点分支，发布方法默认关闭
