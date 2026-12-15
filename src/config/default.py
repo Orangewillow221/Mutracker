@@ -15,7 +15,7 @@ _CN.LOFTR.HALF = False
 # 1. LoFTR-backbone (local feature CNN) config
 _CN.LOFTR.BACKBONE = CN()
 _CN.LOFTR.BACKBONE.BLOCK_DIMS = [64, 128, 256]  # s1, s2, s3
-# HRNetPretrained 变体系列（RepVGG 不使用这两项）
+# HRNetPretrained variant series (RepVGG does not use these two entries)
 _CN.LOFTR.BACKBONE.PRETRAINED = False
 _CN.LOFTR.BACKBONE.PRETRAINED_PATH = ""
 
@@ -29,8 +29,8 @@ _CN.LOFTR.COARSE.AGG_SIZE0 = 4
 _CN.LOFTR.COARSE.AGG_SIZE1 = 4
 _CN.LOFTR.COARSE.NO_FLASH = False
 _CN.LOFTR.COARSE.ROPE = True
-# 加速开关：True = 仅计算 GT query 行的稀疏 coarse matching（快、省显存，语义与稠密 dual-softmax 等价）
-#           False = 原版稠密 [N, L, S] coarse matching
+# Speedup switch: True = sparse coarse matching over GT query rows only (faster, less memory, equivalent to dense dual-softmax)
+#                False = original dense [N, L, S] coarse matching
 _CN.LOFTR.COARSE.SPARSE_QUERY = False
 _CN.LOFTR.COARSE.NPE = None # [832, 832, long_side, long_side] Suggest setting based on the long side of the input image, especially when the long_side > 832
 

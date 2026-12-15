@@ -1,4 +1,4 @@
-"""whisker_elife 训练数据包内配置 —— 路径指向本 trainpack。"""
+"""Configuration inside the whisker_elife training data pack -- paths point to this trainpack."""
 
 from configs.data.base import cfg
 
@@ -26,7 +26,7 @@ cfg.TRAINER.N_SAMPLES_PER_SUBSET = 100
 cfg.DATASET.MGDPT_IMG_RESIZE = 832
 cfg.DATASET.NPE_NAME = "megadepth"
 
-# 固定须根增广 + 粘贴对齐固定画布点
+# Fixed whisker-root augmentation + paste aligned to a fixed canvas point
 cfg.DATASET.FIXED_BASE_AUG = True
 cfg.DATASET.FIXED_BASE_END = "bottom"
 cfg.DATASET.FIXED_BASE_ROTATE_LIMIT = 50

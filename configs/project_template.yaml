@@ -1,13 +1,13 @@
-# trackanypoint 项目配置模板 —— 复制后填空即可接入任意视频。
-# 路径规则：绝对路径直接使用；./ ../ 开头相对本 YAML 目录；其余相对仓库根。
+# mutracker project config template -- copy it and fill in the blanks to plug in any video.
+# Path rules: absolute paths are used as-is; paths starting with ./ ../ are relative to this YAML's directory; the rest are relative to the repo root.
 #
-# 标注稀疏性约定：通常只有 1 帧有关键点。
-#   训练视频：提供 prompt_points（SAM3 分割播种，含 ann_frame_idx）
-#   测试视频：提供 anchor_points（EloFTR 起始预测点）+ gt（稀疏 GT，仅评估帧）
+# Annotation sparsity convention: usually only 1 frame has keypoints.
+#   train videos: provide prompt_points (SAM3 segmentation seeds, with ann_frame_idx)
+#   test videos: provide anchor_points (EloFTR starting prediction points) + gt (sparse GT, evaluation frames only)
 
 dataset:
   name: example
-  ids: [1, 2, 3, 4, 5, 6]        # 目标 ID 列表
+  ids: [1, 2, 3, 4, 5, 6]        # target ID list
   train_videos:
     - name: train1
       frames: /data/train1/frames
@@ -21,56 +21,56 @@ dataset:
 
 segmentation:
   sam3_ckpt: checkpoints/sam3.pt
-  near_iou: 0.35                 # 播种帧近邻负点修复阈值；null 关闭
-  bidir: true                    # 播种帧双向传播
+  near_iou: 0.35                 # seed-frame neighbor negative-point repair threshold; null disables it
+  bidir: true                    # bidirectional propagation from the seed frame
 
 preparation:
-  val_pairs: 200                 # 模拟验证对数量
+  val_pairs: 200                 # number of simulated validation pairs
   val_seed: 12345
-  pad: 30                        # 方形裁剪外扩像素
+  pad: 30                        # padding pixels for the square crop
   keep_masked_only: false
-  workers: 8                     # prepare 裁剪导出的帧级并行进程数（1 = 串行）
+  workers: 8                     # frame-level parallel processes for prepare crop export (1 = serial)
 
 training:
   epochs: 600
-  batch_size: 4     # per-GPU batch；单卡 48GB 显存可跑 bs4（峰值约 42GB）
+  batch_size: 4     # per-GPU batch; bs4 fits on a single 48GB card (peak ~42GB)
   seed: 42
-  # 匹配方式（configs/loftr/ 下文件名，不含 .py）：
-  #   eloftr_full        = 原版（稠密 coarse matching）
-  #   eloftr_full_sparse = 加速版（稀疏 query，结果等价但更快）
+  # Matching variant (file name under configs/loftr/, without .py):
+  #   eloftr_full        = original (dense coarse matching)
+  #   eloftr_full_sparse = accelerated (sparse query, equivalent results but faster)
   model_config: eloftr_full
-  # backbone 变体：repvgg（默认，发布方法）| hrnet（ImageNet 预训练 HRNet-W32）
-  # 与匹配方式正交组合；变体的 ckpt 存 logs/<数据集名>_<变体名>/，推理时自动匹配同一变体。
-  # HRNet ImageNet 权重查找：环境变量 ELOFTR_HRNET_CKPT > HF 缓存 > timm 自动下载。
+  # backbone variant: repvgg (default, released method) | hrnet (ImageNet-pretrained HRNet-W32)
+  # Combined orthogonally with the matching variant; variant ckpts go to logs/<dataset>_<variant>/, and inference matches the same variant automatically.
+  # HRNet ImageNet weight lookup: env var ELOFTR_HRNET_CKPT > HF cache > timm auto-download.
   backbone: repvgg
 
 inference:
-  # 0/null = 不限制（默认，建议先用默认跑通）；auto = 相邻帧质心位移 p99.9 × search_radius_auto_multiplier
-  # （默认2，可用环境变量 TAP_AUTO_RADIUS_MULT 覆盖），换算到 832 推理空间，结果缓存于
-  # outputs/<name>/auto_search_radius.json；填数值 = 固定像素距离限制。
-  # 约束同时作用于 coarse 与 fine matching。
+  # 0/null = no limit (default; recommended to get the pipeline running first); auto = adjacent-frame centroid displacement p99.9 x search_radius_auto_multiplier
+  # (default 2, overridable with the TAP_AUTO_RADIUS_MULT env var), converted to the 832 inference space, result cached at
+  # outputs/<name>/auto_search_radius.json; a number = fixed pixel distance limit.
+  # The constraint applies to both coarse and fine matching.
   search_radius_px: 0
   search_radius_auto_multiplier: 2
-  blackout_other_ids: true       # 遮挡其他目标
-  other_id_fill: bg_image        # bg_image（纯净背景逐像素，推荐）| bg_mean | black
-  blackout_dilate_px: 2          # 填充前膨胀被抹掉 mask，消掉边界抗锯齿细线
-  draw_edge: true                # 是否绘制 mask 轮廓描边
-  edge_width: 2                  # 描边宽度 px
+  blackout_other_ids: true       # black out other targets
+  other_id_fill: bg_image        # bg_image (clean background, pixel-wise, recommended) | bg_mean | black
+  blackout_dilate_px: 2          # dilate the erased mask before filling, removing anti-aliased border lines
+  draw_edge: true                # whether to draw the mask contour edge
+  edge_width: 2                  # edge width px
   maskB_dilate: 6
   thr: 0.1
   step: 1
   always_return: true
-  ckpt: best                     # best（自动选最低 val_loss）或 .ckpt 路径
-  # 循环一致性遮挡检测（run_pipeline.py --stage cycle，或 Web「运行」页单独跑）。
-  # 反向匹配回锚点，回投距离 > cycle_thr（832 像素空间）判为遮挡，可视化画空心点。
-  # 可视化层再做 3 帧中值 + 连续 10 帧去抖，避免阈值附近逐帧闪烁。
-  # 耗时约等于一次推理，所以不在 --stage all 里。
+  ckpt: best                     # best (auto-select lowest val_loss) or a .ckpt path
+  # Cycle-consistency occlusion detection (run_pipeline.py --stage cycle, or run separately on the Web "Run" page).
+  # Reverse-match back to the anchor; back-projection distance > cycle_thr (832 pixel space) is judged occluded and drawn hollow.
+  # The visualization layer then applies a 3-frame median + 10-frame debounce to avoid flicker near the threshold.
+  # It costs about one inference pass, so it is not part of --stage all.
   cycle_thr: 12
-  cycle_masks_dir: null          # null = 跟推理用同一版 mask；推理后重跑过分割时显式指定
+  cycle_masks_dir: null          # null = use the same mask version as inference; set explicitly if segmentation was rerun after inference
   centroid_dot:
-    enabled: false               # 质心点分支，发布方法默认关闭
+    enabled: false               # centroid-point branch, off by default in the released method
 
 evaluation:
-  keypoints_per_id: 3            # 每个目标的关键点数（如线虫头/中/尾）
+  keypoints_per_id: 3            # keypoints per target (e.g. nematode head/mid/tail)
   keypoint_names: [head, mid, tail]
   metrics: [rmse_all, rmse_endpoints, hota3d]

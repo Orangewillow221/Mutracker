@@ -1,27 +1,27 @@
-"""trackanypoint 标准稀疏标注格式。
+"""mutracker standard sparse annotation format.
 
-核心约定：无论训练集还是测试集，**通常只有 1 帧带关键点**，其余帧无标注。
-因此三种输入文件全部是稀疏的：
+Core convention: for both training and test sets, **usually only 1 frame has keypoints**; the rest are unlabeled.
+So all three input file types are sparse:
 
-1) SAM3 分割播种点 prompt_points.json
+1) SAM3 segmentation seed points prompt_points.json
    {
-     "ann_frame_idx": 40,                 # 在第几帧播种
-     "id_points": {"1": [[x,y], ...], "2": [...]}   # 全部为正提示点
+     "ann_frame_idx": 40,                 # which frame to seed on
+     "id_points": {"1": [[x,y], ...], "2": [...]}   # all positive prompt points
    }
 
-2) EloFTR 预测起始点 anchor_points.json
+2) EloFTR prediction start points anchor_points.json
    {
      "frame": 0,
      "id_points": {"1": [[x,y], ...], ...}
    }
 
-3) 真值 gt.csv（仅标注帧出现；可以只覆盖部分帧/ID/关键点）
+3) Ground truth gt.csv (only appears for annotated frames; may cover only some frames/IDs/keypoints)
    frame,id,kp,x,y
    0,1,0,176.1,105.5
    ...
 
-另提供从历史格式（zzzworm 的 "1:(x,y),..;2:.." 锚点串、DLC 多动物 csv）
-转换到标准格式的函数。
+Also provides converters from legacy formats (zzzworm's "1:(x,y),..;2:.." anchor string, DLC multi-animal csv)
+to the standard format.
 """
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ _FRAME_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
 
 
 def frame_size(frames_dir: Path):
-    """读首个有效帧的 (width, height)；读不到返回 None。"""
+    """Read (width, height) from the first valid frame; returns None if nothing could be read."""
     import cv2
 
     for f in sorted(Path(frames_dir).iterdir()):
@@ -63,14 +63,14 @@ def frame_size(frames_dir: Path):
 
 def validate_point_json(p: Path, kind: str = "prompt", n_frames: int | None = None,
                         img_wh=None) -> Tuple[int, Dict[int, np.ndarray]]:
-    """严格校验 prompt / anchor 标注文件；任何异常都抛出带上下文的错误。
+    """Strictly validate a prompt / anchor annotation file; any problem raises an error with context.
 
-    规则（不做静默兜底）：
-      - 只允许单帧播种，出现 frames / frame_points 等多帧结构直接拒绝；
-      - 帧键可为 ann_frame_idx 或 frame（两者都在时数值必须一致；都缺省为第 0 帧）；
-      - id_points 非空、至少一个 ID 有点、坐标有限；
-      - 给了 n_frames / img_wh 时校验帧号与坐标范围。
-    注意：不要求每个配置 ID 都有点——部分 ID 晚出现或本次不追踪是合法用法。
+    Rules (no silent fallbacks):
+      - only single-frame seeding is allowed; multi-frame structures such as frames / frame_points are rejected outright;
+      - the frame key may be ann_frame_idx or frame (if both are present the values must agree; if neither, frame 0);
+      - id_points must be non-empty, at least one ID must have points, coordinates must be finite;
+      - when n_frames / img_wh are given, frame index and coordinate ranges are validated.
+    Note: every configured ID is not required to have points -- some IDs appear late or are simply not tracked in this run, which is legal usage.
     """
     path = Path(p)
     if not path.is_file():
@@ -90,7 +90,7 @@ def validate_point_json(p: Path, kind: str = "prompt", n_frames: int | None = No
     fkey = "ann_frame_idx" if kind == "prompt" else "frame"
     present = [k for k in ("ann_frame_idx", "frame") if k in d]
     if not present:
-        # 历史文件（如 manyfly_20seg 的 anchor）不写帧键，语义等同第 0 帧
+        # Legacy files (such as manyfly_20seg anchors) omit the frame key, which means frame 0
         frame = 0
     else:
         fkey = present[0]
@@ -160,7 +160,7 @@ def save_prompt_json(p: Path, ann_frame: int, id_points: Dict[int, np.ndarray]) 
 
 
 def points_to_anchor_spec(id_points: Dict[int, np.ndarray]) -> str:
-    """转成推理脚本 --id_points 使用的历史串: 1:(x,y),..;2:.."""
+    """Convert to the legacy string used by the inference script's --id_points: 1:(x,y),..;2:.."""
     parts = []
     for oid in sorted(id_points):
         pts = [f"({float(x):.3f},{float(y):.3f})" for x, y in np.asarray(id_points[oid]).reshape(-1, 2)]
@@ -169,7 +169,7 @@ def points_to_anchor_spec(id_points: Dict[int, np.ndarray]) -> str:
 
 
 def parse_legacy_anchor_spec(spec: str) -> Dict[int, np.ndarray]:
-    """解析历史锚点串 1:(x,y),(x,y);2:.."""
+    """Parse a legacy anchor string 1:(x,y),(x,y);2:.."""
     out: Dict[int, np.ndarray] = {}
     for chunk in spec.strip().split(";"):
         chunk = chunk.strip()
@@ -186,23 +186,23 @@ def parse_legacy_anchor_spec(spec: str) -> Dict[int, np.ndarray]:
     return out
 
 
-# ---------- GT 稀疏 CSV ----------
+# ---------- GT sparse CSV ----------
 
 def load_gt_csv(p: Path) -> Dict[int, Dict[int, Dict[int, Tuple[float, float]]]]:
-    """返回 {frame: {id: {kp_idx: (x, y)}}}。"""
+    """Return {frame: {id: {kp_idx: (x, y)}}}."""
     out: Dict[int, Dict[int, Dict[int, Tuple[float, float]]]] = {}
     with open(p, newline="", encoding="utf-8") as f:
         for row in csv.DictReader(f):
             fr, oid, kp = int(row["frame"]), int(row["id"]), int(row["kp"])
             x, y = row.get("x"), row.get("y")
             if x is None or y is None or x == "" or y == "":
-                continue  # 缺关键点直接缺席
+                continue  # a missing keypoint is simply absent
             out.setdefault(fr, {}).setdefault(oid, {})[kp] = (float(x), float(y))
     return out
 
 
 def write_gt_csv(p: Path, rows: List[Tuple[int, int, int, float, float]]) -> None:
-    """rows: [(frame, id, kp, x, y), ...]，按 frame/id/kp 排序后写出。"""
+    """rows: [(frame, id, kp, x, y), ...], written out sorted by frame/id/kp."""
     p = Path(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "w", newline="", encoding="utf-8") as f:
@@ -213,18 +213,18 @@ def write_gt_csv(p: Path, rows: List[Tuple[int, int, int, float, float]]) -> Non
 
 def convert_dlc_multianimal_csv(csv_path: Path, out_path: Path,
                                 frame_step: int = 10, seg_offset: int = 0) -> int:
-    """DLC 多动物 csv -> 标准 GT csv。
+    """DLC multi-animal csv -> standard GT csv.
 
-    适配 zzzworm 形态：第 0 行 bodyparts 形如 point{k}/{id}（成对的 x,y），
-    第 1 行 coords，首列文件名 {seg}/frame_NNNNNN.png，缺关键点为空单元。
+    Adapted to the zzzworm layout: row 0's bodyparts look like point{k}/{id} (paired x,y),
+    row 1 is coords, the first column is a file name {seg}/frame_NNNNNN.png, and missing keypoints are empty cells.
 
-    frame_step: DLC 标注帧编号 -> 视频帧号的倍率（10×采样数据集 = 10）。
-    seg_offset: 再叠加的段内/段间偏移（默认 0）。
+    frame_step: multiplier from DLC annotation frame index -> video frame index (10x-subsampled dataset = 10).
+    seg_offset: additional intra-/inter-segment offset (default 0).
     """
     lines = Path(csv_path).read_text(encoding="utf-8").splitlines()
     header = next(csv.reader([lines[0]]))
-    # bodyparts 行的 x、y 两列同名（pointK/ID 各出现两次），按【对】步进：
-    # 第 j 对（0-based）的数据位于 rec[1+2j], rec[2+2j]
+    # The x and y columns of the bodyparts row share the same name (pointK/ID appears twice), so step by 【pairs】:
+    # the data of pair j (0-based) is at rec[1+2j], rec[2+2j]
     col_map: List[Tuple[int, int]] = []
     for j in range((len(header) - 1) // 2):
         m = re.match(r"^point(\d+)/(\d+)$", header[1 + 2 * j].strip())
@@ -244,10 +244,10 @@ def convert_dlc_multianimal_csv(csv_path: Path, out_path: Path,
         for j, (kp, oid) in enumerate(col_map):
             ix, iy = 1 + 2 * j, 2 + 2 * j
             if len(rec) <= iy:
-                break  # 行尾空列被省略
+                break  # empty trailing columns are omitted
             x, y = rec[ix].strip(), rec[iy].strip()
             if not x or not y:
                 continue
-            rows.append((frame, oid, kp - 1, float(x), float(y)))  # kp 转 0-based
+            rows.append((frame, oid, kp - 1, float(x), float(y)))  # convert kp to 0-based
     write_gt_csv(out_path, rows)
     return len(rows)

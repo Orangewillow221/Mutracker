@@ -1,12 +1,12 @@
 """CoarseMatching with spatial constraint (ported from zzzfine).
 
-限制 image1 中的搜索范围：每个查询关键点的匹配结果必须落在
-constraint_keypoints0（上一帧同 ID 结果，缺省回退 keypoints0）周围
-search_radius_pixel（像素，832 空间）的方窗内。
+Restrict the search range in image1: the match of each query keypoint must lie inside
+a square window of search_radius_pixel (pixels, 832 space) around
+constraint_keypoints0 (the previous frame's result with the same ID, falling back to keypoints0 if absent).
 
 Usage (inference only, no learnable params):
-    batch['search_radius_pixel'] = 50.0          # None/<=0 -> 无约束，行为与 CoarseMatching 一致
-    batch['constraint_keypoints0'] = [Tensor(K,2)]  # 可选，缺省用 keypoints0
+    batch['search_radius_pixel'] = 50.0          # None/<=0 -> no constraint, behavior identical to CoarseMatching
+    batch['constraint_keypoints0'] = [Tensor(K,2)]  # optional, defaults to keypoints0
 """
 
 import warnings
@@ -25,12 +25,12 @@ INF = 1e9
 
 
 class CoarseMatchingWithConstraint(nn.Module):
-    """keypoint 查询式 CoarseMatching + 上一帧位置的空间约束。
+    """Keypoint-query CoarseMatching + spatial constraint from the previous frame position.
 
-    与 CoarseMatching.get_coarse_match_our 相比：
-    - 每个 keypoint 行在 image1 的候选格点被限制在约束中心附近 (2r+1)^2 窗口内
-    - 若原始全图 argmax 已在窗内则保持原结果（精度无损）；否则在窗内重选最大值
-    - 窗口被 image1 边界/border_rm 完全裁掉时，回退为无约束（保持原 argmax）
+    Compared with CoarseMatching.get_coarse_match_our:
+    - candidate grid points of each keypoint row in image1 are restricted to a (2r+1)^2 window around the constraint center
+    - if the original full-image argmax already lies inside the window, the original result is kept (no accuracy loss); otherwise the max is re-selected inside the window
+    - if the window is completely cropped away by the image1 boundary/border_rm, fall back to unconstrained (keep the original argmax)
     """
 
     def __init__(self, config):
@@ -77,8 +77,8 @@ class CoarseMatchingWithConstraint(nn.Module):
     @torch.no_grad()
     def get_coarse_match_our(self, conf_matrix, data):
         """
-        输出键与 CoarseMatching.get_coarse_match_our 完全一致。
-        batch 需含: 'keypoints0'；可选 'search_radius_pixel'、'constraint_keypoints0'。
+        Output keys are exactly the same as CoarseMatching.get_coarse_match_our.
+        batch must contain: 'keypoints0'; optional 'search_radius_pixel', 'constraint_keypoints0'.
         """
         axes_lengths = {
             'h0c': data['hw0_c'][0],
@@ -93,7 +93,7 @@ class CoarseMatchingWithConstraint(nn.Module):
         scale = data['hw0_i'][0] / data['hw0_c'][0]
         scale1 = data['hw1_i'][0] / data['hw1_c'][0]
 
-        # 1. keypoints0 -> coarse grid rows（与原版逐行一致）
+        # 1. keypoints0 -> coarse grid rows (row-by-row identical to the original)
         gt_b_ids, gt_i_ids, gt_kpt_ids = [], [], []
         kpt0 = data['keypoints0']
         for i in range(len(kpt0)):
@@ -113,14 +113,14 @@ class CoarseMatchingWithConstraint(nn.Module):
         gt_b_ids = torch.tensor(gt_b_ids, dtype=torch.long, device=_device)
         gt_kpt_ids = torch.tensor(gt_kpt_ids, dtype=torch.long, device=_device)
 
-        # 2. 候选窗 mask（在 image1 上）
+        # 2. Candidate window mask (on image1)
         mask = torch.zeros_like(conf_matrix, device=_device, dtype=torch.bool)
         search_radius_pixel = data.get('search_radius_pixel', None)
         constrained = search_radius_pixel is not None and float(search_radius_pixel) > 0
 
         if constrained and len(gt_b_ids) > 0:
             search_radius_grid = int(np.ceil(float(search_radius_pixel) / float(scale1)))
-            # 约束中心：上一帧结果；缺省回退当前关键点
+            # Constraint center: previous frame result; fall back to the current keypoint if absent
             constraint_kpt0 = data.get('constraint_keypoints0', kpt0)
 
             for b_id, i_id, kpt_idx in zip(gt_b_ids.tolist(), gt_i_ids.tolist(), gt_kpt_ids.tolist()):
@@ -137,15 +137,15 @@ class CoarseMatchingWithConstraint(nn.Module):
 
                 if y_min <= y_max and x_min <= x_max:
                     for y in range(y_min, y_max + 1):
-                        # j_id = x + y * w1c，x 连续 -> 可用切片赋值
+                        # j_id = x + y * w1c, x is contiguous -> slice assignment can be used
                         mask[b_id, i_id, y * w1c + x_min: y * w1c + x_max + 1] = True
                 else:
-                    # 窗口完全出界：该行退化为无约束
+                    # Window entirely out of bounds: this row degrades to unconstrained
                     mask[b_id, i_id, :] = True
         else:
             mask[gt_b_ids, gt_i_ids, :] = True
 
-        # 3. border removal（与原版一致）
+        # 3. border removal (identical to the original)
         mask = rearrange(mask, 'b (h0c w0c) (h1c w1c) -> b h0c w0c h1c w1c', **axes_lengths)
         if 'mask0' not in data:
             mask_border(mask, self.border_rm, False)
@@ -154,10 +154,10 @@ class CoarseMatchingWithConstraint(nn.Module):
                                      data['mask0'], data['mask1'])
         mask = rearrange(mask, 'b h0c w0c h1c w1c -> b (h0c w0c) (h1c w1c)', **axes_lengths)
 
-        # 4. 逐行选点：
-        #   约束模式：原始 argmax 在窗内 → 保留；否则在窗内取 max；窗口空 → 取行 argmax
-        #   无约束模式：与原版行为一致，但每一行至少有 1 个候选（若 mask 全 False 取行 argmax）
-        # 关键点查询：任何情况下都不要 thr / border 丢弃行，保证输出行数 == 输入关键点数
+        # 4. Per-row selection:
+        #   constrained mode: original argmax inside the window -> keep; otherwise take max inside the window; empty window -> take row argmax
+        #   unconstrained mode: identical to the original behavior, but every row has at least 1 candidate (take row argmax if the mask row is all False)
+        # Keypoint query: never drop rows via thr / border in any case, so output rows == input keypoints
         orig_vals, orig_idx = conf_matrix.max(dim=2)  # [N, L]
         b_ids, i_ids = gt_b_ids, gt_i_ids
         if len(gt_b_ids) == 0:
@@ -169,21 +169,21 @@ class CoarseMatchingWithConstraint(nn.Module):
             use_orig = row_mask.gather(1, orig_j[:, None]).squeeze(1)
             masked_conf = torch.where(row_mask, row_conf, torch.full_like(row_conf, -INF))
             new_vals, new_j = masked_conf.max(dim=1)
-            # 窗口被 border 完全裁掉（全 -inf）：回退原始行 argmax
+            # Window completely cropped away by border (all -inf): fall back to the original row argmax
             empty = new_vals <= -INF + 1.0
             j_ids = torch.where(use_orig | empty, orig_j, new_j)
         else:
             row_conf = conf_matrix[b_ids, i_ids]               # [M, S]
             row_max = row_conf.max(dim=1, keepdim=True)[0]
             sel = (row_conf == row_max) & mask[b_ids, i_ids]   # [M, S]
-            # 该 mask 行无 True 时回退到行 argmax，避免 j=0 默认值导致错配
+            # If this mask row has no True, fall back to the row argmax to avoid mismatches caused by the default j=0
             orig_j_here = orig_idx[b_ids, i_ids]
             any_sel = sel.any(dim=1)
             j_ids = torch.where(any_sel, sel.max(dim=1)[1], orig_j_here)
 
         mconf = conf_matrix[b_ids, i_ids, j_ids] if len(b_ids) > 0 else conf_matrix.new_zeros(0)
 
-        # 5. training: 混入 GT 匹配（与原版一致；仅训练路径使用）
+        # 5. training: mix in GT matches (identical to the original; used by the training path only)
         if self.training:
             num_gt_to_add = 20
             num_gt_available = len(data['spv_b_ids'])
@@ -199,7 +199,7 @@ class CoarseMatchingWithConstraint(nn.Module):
 
         coarse_matches = {'b_ids': b_ids, 'i_ids': i_ids, 'j_ids': j_ids, 'gt_kpt_ids': gt_kpt_ids}
 
-        # 6. 投回原图分辨率（与原版一致）
+        # 6. Map back to the original image resolution (identical to the original)
         scale0 = scale * data['scale0'][b_ids] if 'scale0' in data else scale
         scale1_out = scale * data['scale1'][b_ids] if 'scale1' in data else scale
         mkpts0_c = torch.stack(
@@ -208,7 +208,7 @@ class CoarseMatchingWithConstraint(nn.Module):
             [j_ids % data['hw1_c'][1], j_ids // data['hw1_c'][1]], dim=1) * scale1_out
 
         m_bids = b_ids[mconf != 0] if len(mconf) > 0 else b_ids
-        # Keypoint-query 推理路径：不丢弃 mconf==0 行，保证 fine 输出长度 == 关键点数
+        # Keypoint-query inference path: do not drop mconf==0 rows, so fine output length == number of keypoints
         if not self.training and gt_kpt_ids.numel() == len(b_ids):
             m_bids = b_ids
             _keep_all = slice(None)

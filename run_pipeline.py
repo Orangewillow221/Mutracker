@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""trackanypoint 全流程入口。
+"""mutracker full-pipeline entry point.
 
-用法:
+Usage:
   python run_pipeline.py --config configs/project_zzzworm.yaml --stage all
   python run_pipeline.py --config X.yaml --stage segment --gpus 0
   python run_pipeline.py --config X.yaml --stage infer --gpus 0,1 --only test1,test2
 
-阶段: segment -> prepare -> train -> infer -> eval
-每阶段产物在 outputs/<dataset.name>/ 下，已完成的分割/推理目录自动跳过。
-infer 结束后会自动执行一次遮挡检测（cycle）并生成 *_cycle.txt sidecar，
-随后做轨迹平滑，另写 match/<video>_smooth（原始预测不动）。
+Stages: segment -> prepare -> train -> infer -> eval
+Each stage writes under outputs/<dataset.name>/; completed segmentation/inference directories are skipped automatically.
+After infer finishes, an occlusion check (cycle) runs automatically and generates *_cycle.txt sidecars,
+then trajectory smoothing runs and writes match/<video>_smooth separately (original predictions untouched).
 """
 from __future__ import annotations
 
@@ -25,17 +25,18 @@ from tap.stages import eval as st_eval, infer as st_infer, prepare as st_prepare
 from tap.stages import correct as st_correct, cycle as st_cycle, segment as st_segment, train as st_train
 from tap.stages import smooth as st_smooth
 
-# all 阶段按这个顺序跑；cycle / smooth 已并入 infer（推理后自动遮挡检测 + 轨迹平滑）
+# all runs the stages in this order; cycle / smooth are already folded into infer (auto occlusion check + trajectory smoothing after inference)
 STAGES = ["segment", "prepare", "train", "infer", "eval"]
 OPTIONAL_STAGES = ["correct", "cycle", "smooth"]
 
 
 def prepare_ready(cfg: ProjectConfig) -> bool:
-    """prepare 是否已覆盖当前全部训练视频（与 Web 状态页口径一致）。
+    """Whether prepare already covers all current training videos (consistent with the Web status page).
 
-    新增/换了训练视频时返回 False，auto-prepare 只补导这些视频（prepare 阶段
-    自带导出清单，不会把已有视频重复追加）。老项目没有清单时按 prepare_<video>.log
-    判断，连日志都没有就保守认为已导出，避免重复 material。
+    Returns False when training videos were added/changed, and auto-prepare then exports only those videos (the
+    prepare stage carries its own export manifest, so existing videos are not appended twice). For old projects
+    without a manifest it decides by prepare_<video>.log; if there is not even a log it conservatively assumes
+    already exported, avoiding duplicate material.
     """
     from tap.stages.prepare import plan_prepare
 
@@ -52,7 +53,7 @@ def prepare_ready(cfg: ProjectConfig) -> bool:
 
 def main() -> int:
     ap = argparse.ArgumentParser(
-        description="Run the TrackAnyPoint pipeline stages (segment / prepare / train / infer / cycle / eval).",
+        description="Run the Mutracker pipeline stages (segment / prepare / train / infer / cycle / eval).",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", required=True, help="project YAML")
     ap.add_argument("--stage", default="all", choices=STAGES + OPTIONAL_STAGES + ["all"])
@@ -73,12 +74,12 @@ def main() -> int:
     args = ap.parse_args()
 
     cfg = ProjectConfig.load(args.config)
-    # 推理模式：GUI 会按标注方式显式传 on/off；未指定时按每个视频的标注自动判断
+    # Inference mode: the GUI passes on/off explicitly according to the annotation mode; when unset, decide per video from its annotation
     cfg.raw.setdefault("inference", {})["shared_template_mode"] = args.shared_template
-    # 续训：GUI 训练卡的开关显式传 auto/off，覆盖 project.yaml 里的 training.resume_from
+    # Resume: the GUI training card passes auto/off explicitly, overriding training.resume_from in project.yaml
     if args.resume is not None:
         cfg.raw.setdefault("training", {})["resume_from"] = args.resume
-    # train/infer 依赖 prepare 产物：没准备过就先补跑 prepare；已准备则完全跳过
+    # train/infer depend on prepare artifacts: run prepare first if never prepared; skip entirely if already prepared
     auto_prepare = bool(args.auto_prepare and args.stage in ("train", "infer"))
     if auto_prepare and prepare_ready(cfg):
         log("pipeline", "prepare artifacts found; skipping auto-prepare (use --stage prepare to rebuild)")
@@ -113,9 +114,9 @@ def main() -> int:
             st_train.run(cfg, gpus=args.gpus, finetune_epochs=args.finetune_epochs)
         elif stage == "infer":
             st_infer.run(cfg, gpus=args.gpus, only=args.only)
-            # 推理后先做轨迹平滑，另写 <video>_smooth，原始预测保持不动
+            # Smooth trajectories first after inference, writing <video>_smooth separately while the original predictions stay untouched
             st_smooth.run(cfg, only=args.only)
-            # 平滑完成后再做遮挡检测（反向匹配），产物为 *_cycle.txt sidecar
+            # After smoothing, run the occlusion check (reverse matching), producing *_cycle.txt sidecars
             st_cycle.run(cfg, gpus=args.gpus, only=args.only)
         elif stage == "eval":
             st_eval.run(cfg, only=args.only)

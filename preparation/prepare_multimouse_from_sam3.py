@@ -49,7 +49,7 @@ except Exception:
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
-# worker 进程内的运行参数与 per-id 序号（仅 --material_style=false 的单进程路径使用）
+# Run parameters and per-id sequence numbers inside worker processes (only used by the --material_style=false single-process path)
 _WORKER_OPTS: Dict = {}
 _SEQ: Dict[int, int] = {}
 
@@ -132,8 +132,8 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=1,
         help=(
-            "帧级并行进程数（默认 1 = 串行）。每帧只解码一次整帧图，多个 id 复用。"
-            ">1 时要求 --material_style；输出编号按帧顺序预分配，结果确定。"
+            "Number of frame-level parallel processes (default 1 = serial). Each frame decodes the full image only once, reused by several ids."
+            "When >1, --material_style is required; output numbering is pre-assigned in frame order, so results are deterministic."
         ),
     )
     parser.add_argument(
@@ -171,19 +171,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--draw_centroid_dot",
         action="store_true",
-        help="在导出的每张 ROI 图上画一个固定红色实心质心点（对应 crop_mask 的质心，默认 3px 半径）。"
-             "需与训练（ELOFTR_DRAW_CENTROID_DOT=1）和推理（--draw_centroid_dot）开关保持一致。",
+        help="Draw a fixed solid red centroid dot on every exported ROI image (at the crop_mask centroid, default 3px radius)."
+             "Must stay consistent with the training (ELOFTR_DRAW_CENTROID_DOT=1) and inference (--draw_centroid_dot) switches.",
     )
     parser.add_argument(
         "--centroid_dot_radius_px",
         type=int,
         default=_DOT_RADIUS,
-        help="质心点半径 px（默认 3）；train / val / inference 必须相同。",
+        help="Centroid dot radius in px (default 3); train / val / inference must use the same value.",
     )
     parser.add_argument(
         "--centroid_dot_marker",
         default="circle",
-        help="质心点标记样式（circle）；仅记录到 summary。",
+        help="Centroid dot marker style (circle); only recorded into the summary.",
     )
     return parser.parse_args()
 
@@ -369,7 +369,7 @@ def suppress_other_id_regions(
 
 
 def _init_worker(opts: Dict) -> None:
-    """进程池初始化：注入本次运行的固定参数，避免逐帧重复 pickle。"""
+    """Process pool initializer: inject this run's fixed parameters to avoid pickling them per frame."""
     global _WORKER_OPTS, _SEQ
     _WORKER_OPTS = opts
     _SEQ = {}
@@ -380,7 +380,7 @@ def _init_worker(opts: Dict) -> None:
 
 
 def _process_frame(job: Tuple[int, Path, Dict[int, Path], int]) -> List[Dict]:
-    """处理一帧的所有 id：整帧只解码一次，按 id 升序导出。"""
+    """Process all ids of one frame: the full frame is decoded only once, exported in ascending id order."""
     frame_idx, frame_path, frame_masks, block_start = job
     opts = _WORKER_OPTS
     output_dir = Path(opts["output_dir"])
@@ -423,7 +423,7 @@ def _process_frame(job: Tuple[int, Path, Dict[int, Path], int]) -> List[Dict]:
             crop_img = img_used[y0p:y1p, x0p:x1p].copy()
             crop_mask = mask_bin[y0p:y1p, x0p:x1p].copy()
 
-        # 与旧版一致：meta 里记录的是未加 pad 的 mask bbox
+        # Same as the previous version: meta records the mask bbox without padding
         bbox = bbox_raw
 
         if opts["keep_masked_only"]:
@@ -437,7 +437,7 @@ def _process_frame(job: Tuple[int, Path, Dict[int, Path], int]) -> List[Dict]:
             draw_centroid_dot(crop_img, crop_mask, radius_px=opts["centroid_dot_radius_px"])
 
         if opts["material_style"]:
-            # 每帧预留 len(frame_masks) 个槽位，无效 mask 留空号，编号不冲突
+            # Reserve len(frame_masks) slots per frame; invalid masks keep their slot empty so numbering never collides
             out_name = f"{block_start + pos:06d}"
             out_img = output_dir / f"{out_name}.jpg"
             out_mask = output_dir / f"{out_name}_mask.png"
@@ -470,7 +470,7 @@ def _process_chunk(chunk: List[Tuple[int, Path, Dict[int, Path], int]]) -> List[
 
 
 def _run_jobs(jobs: List[Tuple[int, Path, Dict[int, Path], int]], opts: Dict, n_workers: int):
-    """按帧顺序产出结果；多进程时分块并行、按块顺序回收，保证输出确定。"""
+    """Yield results in frame order; with multiple processes, work in chunks in parallel and collect chunks in order so output is deterministic."""
     if n_workers <= 1:
         _init_worker(opts)
         for job in jobs:
@@ -563,7 +563,7 @@ def main() -> None:
         "suppress_fill": args.suppress_fill if args.suppress_other_ids else None,
         "ids": {},
     }
-    # ---- 2) 逐帧导出：整帧只解码一次，多个 id 复用；--workers > 1 时帧级并行 ----
+    # ---- 2) Per-frame export: the full frame is decoded once and reused by several ids; frame-level parallelism when --workers > 1 ----
     if not args.material_style:
         for obj_id in all_ids:
             (output_dir / f"id_{obj_id:02d}" / "images").mkdir(parents=True, exist_ok=True)
@@ -579,7 +579,7 @@ def main() -> None:
         frame_masks = {i: p for i, p in mask_index.get(frame_idx, {}).items() if i in keep_ids}
         if not frame_masks:
             continue
-        # material_style：每帧预留 len(frame_masks) 个槽位，无效 mask 只留空号，编号不冲突
+        # material_style: reserve len(frame_masks) slots per frame; invalid masks only leave an empty slot, so numbering never collides
         jobs.append((frame_idx, frame_path, frame_masks, next_material_idx))
         next_material_idx += len(frame_masks)
 
@@ -599,7 +599,7 @@ def main() -> None:
 
     n_workers = max(1, int(args.workers))
     if n_workers > 1 and not args.material_style:
-        print("[warn] --workers > 1 仅支持 --material_style，已回退为单进程", flush=True)
+        print("[warn] --workers > 1 only supports --material_style; falling back to a single process", flush=True)
         n_workers = 1
     if n_workers > 1:
         print(f"[parallel] frame-level workers={n_workers}, frames={len(jobs)}", flush=True)
@@ -638,7 +638,7 @@ def main() -> None:
         if manifest_file is not None:
             manifest_file.close()
 
-    # ---- 3) 汇总：过滤过短的 track、写 meta/pairs ----
+    # ---- 3) Summary: drop too-short tracks, write meta/pairs ----
     for obj_id in all_ids:
         id_root = output_dir / f"id_{obj_id:02d}"
         id_img_dir = id_root / "images"

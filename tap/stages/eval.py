@@ -1,8 +1,8 @@
-"""Stage 5: 指标计算。
+"""Stage 5: metric computation.
 
-评估依赖 sleap_io/sleap_nn（与训练/推理不同的 conda 环境），因此以子进程方式
-调用 evaluation/run_eval.py。解释器由环境变量 TAP_PYTHON_SLEAP 指定，
-默认就是当前 python（若已装 sleap 依赖）。
+Evaluation depends on sleap_io/sleap_nn (a different conda environment from training/inference), so
+evaluation/run_eval.py is invoked as a subprocess. The interpreter is given by the TAP_PYTHON_SLEAP env var,
+defaulting to the current python (if the sleap dependencies are installed).
 """
 from __future__ import annotations
 

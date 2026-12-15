@@ -1,22 +1,22 @@
-"""推理之后的轨迹平滑（合作者给出的 despike + 自适应高斯，原样接入）。
+"""Post-inference trajectory smoothing (the collaborator's despike + adaptive Gaussian, integrated as-is).
 
-算法与合作者脚本完全一致，不改原始预测，另写一份目录：
+The algorithm is identical to the collaborator's script; the original predictions are not modified, a separate directory is written:
 
-1. ``despike1``：前后各 5 帧取中位数，偏离超过 10 像素的点换成中位数。
-2. ``gauss1``：零相位高斯，缺帧不参与（归一化卷积）。
-3. ``adaptive``：慢速（<4 px/帧）用 σ=s_slow 的高斯；快速（>14 px/帧）
-   保留去尖峰后的点；中间按速度线性混合，权重再用 σ=1 的高斯平滑。
-4. ``smooth_all``：所有点用同一套规则，身体点（ki<8）σ=5.0，
-   尾部点（ki>=8）σ=2.5。
+1. ``despike1``: take the median over 5 frames before and after; points deviating by more than 10 pixels are replaced by the median.
+2. ``gauss1``: zero-phase Gaussian; missing frames do not participate (normalized convolution).
+3. ``adaptive``: slow (<4 px/frame) uses a Gaussian with σ=s_slow; fast (>14 px/frame)
+   keeps the despiked points; in between it blends linearly by speed, and the weights are smoothed again with a σ=1 Gaussian.
+4. ``smooth_all``: all points follow the same rules, body points (ki<8) σ=5.0,
+   tail points (ki>=8) σ=2.5.
 
-注意：``max_dev`` / ``v0`` / ``v1`` 都是像素/（帧·像素）单位，输入必须
-是原始图像坐标。
+Note: ``max_dev`` / ``v0`` / ``v1`` are in pixels / (frame·pixels) units, and the input must
+be in original image coordinates.
 
-命令行::
+Command line::
 
     python -m tap.postproc.smooth --match-dir outputs/<name>/match/<video>
 
-默认写到同级的 ``<video>_smooth``。
+Writes to ``<video>_smooth`` next to it by default.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
-# 合作者脚本的默认参数（保持完全一致）
+# The collaborator script's default parameters (kept exactly identical)
 DESPIKE_HALF = 5
 DESPIKE_MAX_DEV = 10.0
 BODY_SLOW = 5.0
@@ -40,12 +40,12 @@ PRED_RE = re.compile(r"frameB_(\d+)_id_(\d+)_pred\.txt$")
 
 
 def _linear_pad(x, r):
-    """两端按最近有限样本的斜率线性外推 r 行，供边界窗口使用。
+    """Linearly extrapolate r rows at both ends using the slope of the nearest finite samples, for the boundary windows.
 
-    原实现两端只用到单侧窗口（等价于滞后平均）：序列末尾的高斯/中值
-    估计会落后约 ``sigma × 速度`` 像素（3_part01 末尾实测 50 px），把
-    快速移动的尾尖拉回身体附近，还会让 cycle 一致性整段误判为遮挡。
-    外推补齐后两端不再滞后，中间段数值与原实现完全一致（逐位相同）。
+    The original implementation uses a one-sided window at both ends (equivalent to a lagging average): a Gaussian/median
+    estimate at the end of the series lags by about ``sigma x speed`` pixels (50 px measured at the end of 3_part01), pulling
+    a fast-moving tail tip back toward the body and making the whole cycle-consistency segment be misjudged as occluded.
+    With extrapolated padding the two ends no longer lag, and the middle section matches the original implementation exactly (bit for bit).
     """
     x = np.asarray(x, dtype=np.float64)
     n, d = x.shape
@@ -71,7 +71,7 @@ def _linear_pad(x, r):
 
 
 def despike1(x, half=DESPIKE_HALF, max_dev=DESPIKE_MAX_DEV):
-    # 前后各 5 帧取中位数，偏离超过 10 像素的点换成中位数
+    # Take the median over 5 frames before and after; points deviating by more than 10 pixels are replaced by the median
     out = x.copy(); n = len(x)
     pad = _linear_pad(x, half)
     for t in np.flatnonzero(np.isfinite(x).all(-1)):
@@ -86,11 +86,11 @@ def despike1(x, half=DESPIKE_HALF, max_dev=DESPIKE_MAX_DEV):
 
 
 def gauss1(x, s):
-    # 零相位高斯，缺帧不参与
+    # Zero-phase Gaussian; missing frames do not participate
     if len(x) < 3:
         return np.array(x, dtype=np.float64, copy=True)
     r = max(1, int(np.ceil(3 * s)))
-    # mode="same" 只在核不长于信号时保持长度；短序列（< 2r+1 帧）自动收窄
+    # mode="same" only preserves length when the kernel is no longer than the signal; short series (< 2r+1 frames) narrow automatically
     r = min(r, (len(x) - 1) // 2)
     pad = _linear_pad(x, r)
     tt = np.arange(-r, r + 1)
@@ -106,14 +106,14 @@ def gauss1(x, s):
 
 
 def adaptive(x, s_slow, v0=V0, v1=V1):
-    # 慢：去尖峰后再做 σ=s_slow 的高斯；快（> v1 像素/帧）：去尖峰后的点
+    # Slow: despike then a Gaussian with σ=s_slow; fast (> v1 pixels/frame): the despiked points
     ds = despike1(x)
     sm = gauss1(ds, s_slow)
     spd = np.zeros(len(x))
     spd[1:] = np.linalg.norm(np.diff(gauss1(ds, 1.5), axis=0), axis=1)
     spd = np.nan_to_num(spd)
     w = np.clip((spd - v0) / (v1 - v0), 0.0, 1.0)
-    # 边界线性外推后加权值可能略超出 [0,1]，再夹一次，避免混合权重越界
+    # After boundary linear extrapolation the weighted values may slightly exceed [0,1]; clamp again to keep blend weights in range
     w = np.clip(np.nan_to_num(gauss1(w[:, None], 1.0)[:, 0]), 0.0, 1.0)
     out = w[:, None] * ds + (1.0 - w[:, None]) * sm
     bad = ~np.isfinite(out).all(1)
@@ -122,7 +122,7 @@ def adaptive(x, s_slow, v0=V0, v1=V1):
 
 
 def smooth_all(track, body_slow=BODY_SLOW, tail_slow=TAIL_SLOW, tail_from=TAIL_FROM):
-    # track: [N 只, T 帧, K 点, 2]，所有点用同一套规则
+    # track: [N animals, T frames, K points, 2], all points follow the same rules
     out = track.astype(np.float64).copy()
     for i in range(track.shape[0]):
         for ki in range(track.shape[2]):
@@ -132,7 +132,7 @@ def smooth_all(track, body_slow=BODY_SLOW, tail_slow=TAIL_SLOW, tail_from=TAIL_F
 
 
 def _count_spikes(points: np.ndarray) -> int:
-    """统计被 despike1 替换掉的帧×点（用于 meta 展示）。points: (T, K, 2)。"""
+    """Count the frame x point entries replaced by despike1 (for meta display). points: (T, K, 2)."""
     total = 0
     for ki in range(points.shape[1]):
         series = points[:, ki]
@@ -142,7 +142,7 @@ def _count_spikes(points: np.ndarray) -> int:
 
 
 def smooth_predictions(preds: dict, ids: list[str], n_frames: int) -> tuple[dict, int]:
-    """平滑渲染器读入的预测。结构不变，缺测仍是 None。"""
+    """Smooth the predictions read by the renderer. The structure is unchanged; missing measurements are still None."""
     out = {fi: dict(by_id) for fi, by_id in preds.items()}
     n_fix = 0
     for id_str in ids:
@@ -202,7 +202,7 @@ def _write_xy(path: Path, pts: np.ndarray) -> None:
 
 
 def smooth_match_dir(match_dir: Path, out_dir: Path) -> dict:
-    """读 ``id_XX/frameB_*_pred.txt``，按帧号时间轴平滑后写入 out_dir。"""
+    """Read ``id_XX/frameB_*_pred.txt``, smooth along the frame-number time axis, and write into out_dir."""
     match_dir = Path(match_dir)
     out_dir = Path(out_dir)
     if match_dir.resolve() == out_dir.resolve():
@@ -232,7 +232,7 @@ def smooth_match_dir(match_dir: Path, out_dir: Path) -> dict:
         if k == 0:
             continue
         arr = np.full((span, k, 2), np.nan, np.float64)
-        present = []            # (frame, 该帧原始行数)：写出时不能补成 k 行
+        present = []            # (frame, original row count of that frame): must not be padded to k rows when writing
         for fi, pts in frames.items():
             n = min(k, pts.shape[0])
             arr[fi - origin, :n] = pts[:n]
@@ -273,11 +273,11 @@ def smooth_match_dir(match_dir: Path, out_dir: Path) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="后处理平滑：despike + 自适应高斯。不改原始预测。")
+    ap = argparse.ArgumentParser(description="Post-process smoothing: despike + adaptive Gaussian. Original predictions are not modified.")
     ap.add_argument("--match-dir", required=True, type=Path,
-                    help="推理输出目录，里面是 id_XX/frameB_*_pred.txt")
+                    help="inference output directory containing id_XX/frameB_*_pred.txt")
     ap.add_argument("--out", type=Path, default=None,
-                    help="平滑结果目录，默认 <match-dir>_smooth")
+                    help="smoothed output directory, defaults to <match-dir>_smooth")
     args = ap.parse_args(argv)
     match_dir = args.match_dir.expanduser().resolve()
     out_dir = args.out.expanduser().resolve() if args.out else match_dir.parent / f"{match_dir.name}_smooth"

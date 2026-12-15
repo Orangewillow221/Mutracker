@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""一键在本地预览 μTracker 介绍网站。
+"""One-command local preview of the μTracker intro site.
 
-用法：
-    python devdocs/preview.py                 # 构建并启动，默认 http://127.0.0.1:8900/
-    python devdocs/preview.py --port 9000     # 指定端口（被占用会自动顺延）
-    python devdocs/preview.py --no-open       # 只启动服务，不自动打开浏览器
-    python devdocs/preview.py --build-only    # 只构建，不启动服务
+Usage:
+    python devdocs/preview.py                 # build and serve, default http://127.0.0.1:8900/
+    python devdocs/preview.py --port 9000     # pick a port (falls through automatically if busy)
+    python devdocs/preview.py --no-open       # start the server without opening a browser
+    python devdocs/preview.py --build-only    # build only, do not start the server
 
-依赖（一次性安装，用运行本脚本的 python）：
+Dependencies (one-time install, with the python running this script):
     python -m pip install libsass python-liquid markdown pyyaml
 
-说明：本机没有 Ruby/Jekyll，这里用 Python 复刻 GitHub Pages 的渲染流程
-（Liquid + kramdown 子集 + SCSS），把 docs/ 构建到临时目录后起一个静态服务器。
-仅用于本地预览，不修改 docs/ 下的任何文件，产物也不会进仓库。
+Note: this machine has no Ruby/Jekyll, so the GitHub Pages rendering pipeline
+(Liquid + a kramdown subset + SCSS) is reproduced in Python: docs/ is built into a
+temporary directory and then served statically.
+Local preview only: no file under docs/ is modified and the build output never enters the repo.
 """
 import argparse
 import functools
@@ -30,7 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "docs"
 DEFAULT_OUT = Path(os.environ.get("MUTRACKER_PREVIEW_DIR", Path.home() / ".cache" / "mutracker-preview"))
 
-# 构建产物目录（不放进仓库），页面清单与 GitHub Pages 的路径保持一致
+# Build output directory (not committed); the page list mirrors GitHub Pages' paths
 PAGES = {
     "index.html": ("index.html", "/"),
     "Tutorial.md": ("Tutorial/index.html", "/Tutorial/"),
@@ -51,7 +52,7 @@ def require_deps():
             missing.append(pkg)
     if missing:
         sys.exit(
-            "缺少依赖：%s\n请先安装：\n  %s -m pip install %s"
+            "Missing dependencies: %s\nInstall them first:\n  %s -m pip install %s"
             % (", ".join(missing), sys.executable, " ".join(missing))
         )
 
@@ -73,14 +74,14 @@ def build(out_dir):
 
     cfg = yaml.safe_load(open(SRC / "_config.yml"))
     site = dict(cfg)
-    # 本地预览挂在服务器根路径，清掉 GitHub Pages 的 /TrackAnypoint 前缀
+    # Local preview is served from the server root, so strip GitHub Pages' /Mutracker prefix
     site["baseurl"] = ""
     site["url"] = ""
 
     env = Environment(loader=FileSystemLoader([str(SRC / "_includes"), str(SRC / "_layouts")]))
 
     def render(text, ctx):
-        # Jekyll 允许 include 名不加引号，python-liquid 需要引号
+        # Jekyll allows unquoted include names; python-liquid requires quotes
         text = re.sub(r"{%\s*include\s+([\w./-]+)\s*%}", r'{% include "\1" %}', text)
         return env.parse(text).render(dict(ctx))
 
@@ -121,7 +122,7 @@ def build(out_dir):
         print(f"  {src_name:14s} -> {dst:22s} {len(html):6d} bytes")
         if leftovers:
             print("    UNRESOLVED:", leftovers[:5])
-    print(f"构建完成：{out_dir}")
+    print(f"Build complete: {out_dir}")
 
 
 def pick_port(start):
@@ -133,39 +134,39 @@ def pick_port(start):
                 return port
             except OSError:
                 continue
-    sys.exit(f"{start}–{start + 49} 端口都被占用，请用 --port 指定其他端口")
+    sys.exit(f"Ports {start}-{start + 49} are all in use; pick another one with --port")
 
 
 def serve(out_dir, port, open_browser):
     class QuietHandler(SimpleHTTPRequestHandler):
-        def log_message(self, fmt, *args):  # 保持控制台干净
+        def log_message(self, fmt, *args):  # keep the console clean
             pass
 
     handler = functools.partial(QuietHandler, directory=str(out_dir))
     httpd = ThreadingHTTPServer(("127.0.0.1", port), handler)
     url = f"http://127.0.0.1:{port}/"
-    print(f"预览地址：{url}")
-    print("按 Ctrl+C 停止服务。")
+    print(f"Preview URL: {url}")
+    print("Press Ctrl+C to stop the server.")
     if open_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
-        print("\n已停止。")
+        print("\nStopped.")
     finally:
         httpd.server_close()
 
 
 def main():
-    parser = argparse.ArgumentParser(description="本地构建并预览 μTracker 介绍网站")
-    parser.add_argument("--port", type=int, default=8900, help="监听端口（默认 8900，被占用自动顺延）")
-    parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="构建输出目录")
-    parser.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
-    parser.add_argument("--build-only", action="store_true", help="只构建，不启动服务")
+    parser = argparse.ArgumentParser(description="Build and preview the μTracker intro site locally")
+    parser.add_argument("--port", type=int, default=8900, help="Listen port (default 8900; auto-increments when busy)")
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="Build output directory")
+    parser.add_argument("--no-open", action="store_true", help="Do not open the browser automatically")
+    parser.add_argument("--build-only", action="store_true", help="Build only, do not start the server")
     args = parser.parse_args()
 
     if not SRC.is_dir():
-        sys.exit(f"找不到站点源码目录：{SRC}")
+        sys.exit(f"Site source directory not found: {SRC}")
 
     build(args.out)
     if args.build_only:

@@ -1,14 +1,14 @@
-"""FineMatching + 832 空间距离约束（推理专用）。
+"""FineMatching + 832 spatial distance constraint (inference only).
 
-与 CoarseMatchingWithConstraint 协同：
-- coarse 阶段限制粗匹配格点在上一帧位置 ±R 方窗内
-- fine 阶段限制精细匹配点（sub-pixel 精度）同样不得超出该范围
+Works together with CoarseMatchingWithConstraint:
+- the coarse stage restricts coarse match grid points to a ±R square window around the previous frame position
+- the fine stage restricts fine match points (sub-pixel precision) to the same range as well
 
-约束在 softmax 前施加（引导概率归一化），并辅以最终 hard clamp 兜底。
-训练时自动退化为标准 FineMatching（无约束，与原行为一致）。
+The constraint is applied before softmax (guiding the probability normalization), backed by a final hard clamp fallback.
+During training it automatically degrades to the standard FineMatching (no constraint, unchanged behavior).
 
-实现上只覆盖 FineMatching 的两个空钩子，不复制 forward，保证 kpt_f 的
-向量化路径只有一份。
+The implementation only overrides the two empty hooks of FineMatching and does not copy forward, so the vectorized
+kpt_f path exists in a single place.
 """
 import torch
 
@@ -16,13 +16,13 @@ from .fine_matching_sparse import FineMatching
 
 
 class FineMatchingWithConstraint(FineMatching):
-    """推理时：在一级 8×8 heatmap 和二级 3×3 regression 施加距离 mask。
-    训练时：退化为父类标准行为。"""
+    """At inference: apply a distance mask on the first-level 8×8 heatmap and the second-level 3×3 regression.
+    During training: degrade to the parent class standard behavior."""
 
     def _gather_centers(self, data, M):
-        """每个 query point 的约束中心 [M,2]（832 空间），向量化 gather。
+        """Constraint center of each query point [M,2] (832 space), vectorized gather.
 
-        constraint_keypoints0 缺省回退 keypoints0；索引越界时回退 mkpts1_c_all。
+        constraint_keypoints0 falls back to keypoints0 if absent; out-of-range indices fall back to mkpts1_c_all.
         """
         constraint_kpt0 = data.get('constraint_keypoints0', data['keypoints0'])
         b_ids = data['b_ids'][:M]
@@ -44,12 +44,12 @@ class FineMatchingWithConstraint(FineMatching):
         return torch.where(valid[:, None], centers, fallback)
 
     def _apply_constraint_pre_softmax(self, conf_matrix_f, conf_matrix_ff, kpt_f, data):
-        """softmax 前的距离 / mask 约束（推理专用）。
+        """Distance / mask constraint before softmax (inference only).
 
-        - 距离：候选点必须落在上一帧同关键点位置 ±search_radius_pixel
-        - mask：候选点必须落在当前实例 mask 内（由外部按 maskB_dilate 膨胀后传入）
-        两者同时开启时取交集；某行没有任何合法候选则回退为无约束（避免整行 -inf）。
-        第二级 3×3 细化不额外约束：它只在 ±1 px 内微调，外层还有 mask 门控兜底。
+        - distance: candidate points must lie within ±search_radius_pixel of the same keypoint's position in the previous frame
+        - mask: candidate points must lie inside the current instance mask (passed in by the caller after dilating with maskB_dilate)
+        When both are enabled their intersection is used; if a row has no valid candidate at all it falls back to unconstrained (avoiding an all -inf row).
+        The second-level 3×3 refinement is not additionally constrained: it only fine-tunes within ±1 px, and the outer mask gating already guards it.
         """
         if self.training:
             return
@@ -64,13 +64,13 @@ class FineMatchingWithConstraint(FineMatching):
             return
 
         device = conf_matrix_f.device
-        R = conf_matrix_f.shape[2]                 # (W+2)^2 个候选
-        Rw = int(round(R ** 0.5))                  # 候选窗边长（通常 10）
+        R = conf_matrix_f.shape[2]                 # (W+2)^2 candidates
+        Rw = int(round(R ** 0.5))                  # candidate window side length (usually 10)
         r_idx = torch.arange(R, device=device, dtype=torch.float32)
         offsets = torch.stack(
             [(r_idx % Rw) - (Rw - 1) / 2.0, (r_idx // Rw) - (Rw - 1) / 2.0], dim=1)  # [R,2] fine-cell
 
-        # fine cell -> 832 像素；mkpts1_c_all 已在 832 空间
+        # fine cell -> 832 pixels; mkpts1_c_all is already in 832 space
         scale = float(data['hw0_i'][0]) / float(data['hw0_f'][0])
         mkpts1_c_all = data['mkpts1_c_all'][:M].to(device)
         abs_coords = mkpts1_c_all[:, None, :] + offsets[None, :, :] * scale  # [M,R,2]
@@ -88,8 +88,8 @@ class FineMatchingWithConstraint(FineMatching):
             xi = abs_coords[..., 0].round().long().clamp_(0, w - 1)
             yi = abs_coords[..., 1].round().long().clamp_(0, h - 1)
             in_mask = m1[yi, xi]  # [M,R]
-            # softmax 后外圈 1 个 fine cell 会被裁掉；这里把外圈也判为非法，
-            # 避免概率质量落在随后会被裁掉的候选上。
+            # After softmax the outer ring of 1 fine cell is cropped away; mark the outer ring as invalid here too,
+            # so that probability mass does not land on candidates that will be cropped afterwards.
             idx = torch.arange(R, device=device)
             inner = ((idx % Rw > 0) & (idx % Rw < Rw - 1) &
                      (idx // Rw > 0) & (idx // Rw < Rw - 1))
@@ -97,7 +97,7 @@ class FineMatchingWithConstraint(FineMatching):
             bad |= ~in_mask
 
         good = ~bad
-        row_ok = good.any(dim=1)  # 整行无合法候选时保持原样（无约束）
+        row_ok = good.any(dim=1)  # keep a row unchanged when it has no valid candidate (unconstrained)
         if row_ok.any():
             rows, bad_cols = torch.where(bad & row_ok[:, None])
             conf_matrix_f[rows, kpt_f[rows], bad_cols] = -float('inf')

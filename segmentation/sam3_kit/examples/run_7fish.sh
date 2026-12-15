@@ -1,17 +1,17 @@
 #!/bin/bash
-# 示例: 7fish-1min (7 ID, 1812 帧) — SAM3 自动标定分割 + 离线 ID 交换修复
-# 用法: nohup bash run_7fish.sh > run_7fish.log 2>&1 &
+# Example: 7fish-1min (7 IDs, 1812 frames) -- SAM3 auto-calibrated segmentation + offline ID swap repair
+# Usage: nohup bash run_7fish.sh > run_7fish.log 2>&1 &
 
-# ===== 变量区（按实际环境修改）=====
+# ===== Variables (adjust to your environment) =====
 GPU_ID=0
-PYTHON=python                                  # 含 torch/cv2/sam3 依赖的解释器
-export SAM3_CHECKPOINT=/path/to/sam3.pt        # SAM3 权重 (约 3.4GB)
-KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)      # 工具包目录 (自动定位, 一般不用改)
-DATA_ROOT=$KIT_DIR/data                        # 数据根目录
-FRAMES_DIR=$DATA_ROOT/7fish-1min               # 帧图目录 (*.jpg)
-POINTS_JSON=$FRAMES_DIR/initial_points.json    # 首帧播种点
-MASKS_DIR=$FRAMES_DIR/sam3_masks_out           # mask 输出目录
-RECOVER_COOLDOWN=5                             # 恢复冷却(帧); 预算自动 clip(n//(2*cd),6,120)
+PYTHON=python                                  # interpreter with torch/cv2/sam3 dependencies
+export SAM3_CHECKPOINT=/path/to/sam3.pt        # SAM3 checkpoint (about 3.4GB)
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)      # kit directory (auto-located, usually no need to change)
+DATA_ROOT=$KIT_DIR/data                        # data root directory
+FRAMES_DIR=$DATA_ROOT/7fish-1min               # frame images directory (*.jpg)
+POINTS_JSON=$FRAMES_DIR/initial_points.json    # first-frame seed points
+MASKS_DIR=$FRAMES_DIR/sam3_masks_out           # mask output directory
+RECOVER_COOLDOWN=5                             # recovery cooldown (frames); budget auto clip(n//(2*cd),6,120)
 # ==================================
 
 export SAM3_GPU_ID=$GPU_ID
@@ -19,10 +19,10 @@ export SAM3_RECOVER_COOLDOWN=$RECOVER_COOLDOWN
 
 cd "$KIT_DIR" || exit 1
 
-echo "=== [1/2] SAM3 跟踪分割 ==="
+echo "=== [1/2] SAM3 tracking segmentation ==="
 $PYTHON sam3_track_fused_v3.py "$FRAMES_DIR" "$MASKS_DIR" "$POINTS_JSON" || {
-    echo "分割失败，不执行 ID 修复"; exit 1;
+    echo "Segmentation failed; skipping ID repair"; exit 1;
 }
 
-echo "=== [2/2] 离线 ID 交换检测与修复 -> ${MASKS_DIR}_swapfix ==="
+echo "=== [2/2] Offline ID swap detection and repair -> ${MASKS_DIR}_swapfix ==="
 $PYTHON fix_id_swaps.py "$MASKS_DIR"

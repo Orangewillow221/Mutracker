@@ -603,10 +603,12 @@ class Sam3TrackerPredictor(Sam3TrackerBase):
                 "object_score_logits"
             ]
             if self.use_memory_selection:
-                # NOTE: out 可能来自 `add_new_mask` 等 run_mem_encoder=False
-                # 分支，此时字典里不含 iou_score（memory encoder 没跑）。
-                # 这种对象我们保守地给 0.0——表示 "不参与 memory 冗余过滤"，
-                # 等同于强保留在 memory 里——对 prompt/手动干预帧反而是正确语义。
+                # NOTE: `out` may come from branches such as `add_new_mask` where
+                # run_mem_encoder=False, in which case the dict has no iou_score (the
+                # memory encoder did not run). We conservatively give such objects 0.0 --
+                # meaning "not subject to memory redundancy filtering", i.e. effectively
+                # force-kept in memory -- which is actually the right semantics for
+                # prompt / manual-intervention frames.
                 if "iou_score" in out:
                     consolidated_out["iou_score"][obj_idx : obj_idx + 1] = out["iou_score"]
         # Optionally, apply non-overlapping constraints on the consolidated scores

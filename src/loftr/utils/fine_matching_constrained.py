@@ -1,11 +1,11 @@
-"""FineMatching + 832 空间距离约束（推理专用）。
+"""FineMatching + 832 spatial distance constraint (inference only).
 
-与 CoarseMatchingWithConstraint 协同：
-- coarse 阶段限制粗匹配格点在上一帧位置 ±R 方窗内
-- fine 阶段限制精细匹配点（sub-pixel 精度）同样不得超出该范围
+Works together with CoarseMatchingWithConstraint:
+- the coarse stage restricts coarse match grid points to a ±R square window around the previous frame position
+- the fine stage restricts fine match points (sub-pixel precision) to the same range as well
 
-约束在 softmax 前施加（引导概率归一化），并辅以最终 hard clamp 兜底。
-训练时自动退化为标准 FineMatching（无约束，与原行为一致）。
+The constraint is applied before softmax (guiding the probability normalization), backed by a final hard clamp fallback.
+During training it automatically degrades to the standard FineMatching (no constraint, unchanged behavior).
 """
 import math
 import torch
@@ -19,11 +19,11 @@ from .fine_matching import FineMatching, traditional_round
 
 
 class FineMatchingWithConstraint(FineMatching):
-    """推理时：在一级 8×8 heatmap 和二级 3×3 regression 施加距离 mask。
-    训练时：退化为父类标准行为。"""
+    """At inference: apply a distance mask on the first-level 8×8 heatmap and the second-level 3×3 regression.
+    During training: degrade to the parent class standard behavior."""
 
     def _get_centers(self, data, M):
-        """每个 query point 的约束中心 [M,2]（832 空间）。"""
+        """Constraint center of each query point [M,2] (832 space)."""
         constraint_kpt0 = data.get('constraint_keypoints0', data['keypoints0'])
         b_ids = data['b_ids'][:M]
         gt_kpt_ids = data['gt_kpt_ids'][:M]
@@ -38,7 +38,7 @@ class FineMatchingWithConstraint(FineMatching):
         return torch.stack(centers)
 
     def forward(self, feat_0, feat_1, data):
-        # ===== 1. 标准前段：shape + 相似度矩阵 =====
+        # ===== 1. Standard front part: shape + similarity matrix =====
         M, WW, C = feat_0.shape
         W = int(math.sqrt(WW))
         scale = data['hw0_i'][0] / data['hw0_f'][0]
@@ -62,7 +62,7 @@ class FineMatchingWithConstraint(FineMatching):
             conf_matrix_ff = torch.einsum('mlc,mrc->mlr',
                                           feat_ff0, feat_ff1 / sd**.5)
 
-        # ===== 2. kpt_f 计算（与父类完全一致，提前到这里）=====
+        # ===== 2. kpt_f computation (exactly the same as the parent class, moved up here) =====
         kpt0 = data['keypoints0']
         kpt_ids = data['gt_kpt_ids']
         b_ids = data['b_ids']
@@ -84,7 +84,7 @@ class FineMatchingWithConstraint(FineMatching):
             kpt_f.append((rel_pt0_f_round[0] + rel_pt0_f_round[1] * W).item())
         kpt_f = torch.tensor(kpt_f, dtype=torch.long, device=conf_matrix_f.device)
 
-        # ===== 3. 距离约束（推理专用，在 softmax 之前）=====
+        # ===== 3. Distance constraint (inference only, before softmax) =====
         sr = data.get('search_radius_pixel', None)
         constrained = (sr is not None and float(sr) > 0 and not self.training)
         if constrained:
@@ -92,24 +92,24 @@ class FineMatchingWithConstraint(FineMatching):
             centers = self._get_centers(data, M).to(conf_matrix_f.device)
             mkpts1_c_all = data['mkpts1_c_all'][:M].to(conf_matrix_f.device)
 
-            # 10×10 候选窗的像素偏移（代码约定 t-4.5, t=0..9；与一级 grid ±3.5、二级 ±1 一致）
+            # Pixel offsets of the 10×10 candidate window (code convention t-4.5, t=0..9; consistent with first-level grid ±3.5 and second-level ±1)
             r100 = torch.arange(100, device=conf_matrix_f.device, dtype=torch.float32)
             offsets = torch.stack([(r100 % 10) - 4.5, (r100 // 10) - 4.5], dim=1)  # [100,2]
 
-            # 候选绝对坐标 [M,100,2] -> L∞ 距离（与 coarse 方窗、最终 clamp 语义一致）
+            # Candidate absolute coordinates [M,100,2] -> L∞ distance (semantics consistent with the coarse square window and the final clamp)
             abs_coords = mkpts1_c_all[:, None, :] + offsets[None, :, :]
             diff = (abs_coords - centers[:, None, :]).abs()
             out_of_bounds = diff.max(dim=2).values > radius  # [M,100]
 
             for m in range(M):
                 bad = out_of_bounds[m]
-                # 全部出界时该行退化为无约束（整行 -inf 会使 softmax 产生 NaN），
-                # 交由最终 hard clamp 兜底
+                # If all entries are out of bounds, this row degrades to unconstrained (an all -inf row makes softmax produce NaN),
+                # and is left to the final hard clamp fallback
                 if bad.any() and not bad.all():
                     conf_matrix_f[m, kpt_f[m], bad] = -float('inf')
                     conf_matrix_ff[m, kpt_f[m], bad] = -float('inf')
 
-        # ===== 4. mask + softmax + crop border（标准流程）=====
+        # ===== 4. mask + softmax + crop border (standard pipeline) =====
         match_indices = torch.arange(len(kpt_f), device=kpt_f.device)
         mask = torch.zeros_like(conf_matrix_f, dtype=torch.bool)
         mask[match_indices, kpt_f, :] = True
@@ -123,10 +123,10 @@ class FineMatchingWithConstraint(FineMatching):
         if self.training or self.validate:
             data.update({'sim_matrix_ff': conf_matrix_ff, 'conf_matrix_f': softmax_matrix_f})
 
-        # ===== 5. argmax + subpixel（标准 get_fine_ds_match）=====
+        # ===== 5. argmax + subpixel (standard get_fine_ds_match) =====
         self.get_fine_ds_match(softmax_matrix_f, data)
 
-        # ===== 6. 二级 3×3 grid =====
+        # ===== 6. Second-level 3×3 grid =====
         idx_l, idx_r = data['idx_l'], data['idx_r']
         m_ids = torch.arange(M, device=idx_l.device, dtype=torch.long).unsqueeze(-1)
         m_ids = m_ids[:len(data['mconf'])]
@@ -164,7 +164,7 @@ class FineMatchingWithConstraint(FineMatching):
 
         self.get_fine_match_local(coords_normalized, data, scale1)
 
-        # ===== 7. 最终 hard clamp（推理专用兜底）=====
+        # ===== 7. Final hard clamp (inference-only fallback) =====
         if constrained:
             M_out = data['mkpts1_f'].shape[0]
             if M_out > 0:

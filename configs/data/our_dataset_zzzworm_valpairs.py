@@ -1,7 +1,7 @@
-"""zzzworm material + simulated val pairs (val_loss selects ckpt) — 无质心黑点版本。
+"""zzzworm material + simulated val pairs (val_loss selects ckpt) -- version without centroid dots.
 
-不画 centroid dot：训练增广与 val 对均不添加质心红点，
-与 reproduce_train/eloftr_zzzworm_valpairs.sh 中 ELOFTR_DRAW_CENTROID_DOT=0 一致。
+No centroid dot is drawn: neither the training augmentation nor the val pairs add a centroid dot,
+consistent with ELOFTR_DRAW_CENTROID_DOT=0 in reproduce_train/eloftr_zzzworm_valpairs.sh.
 """
 
 from configs.data.base import cfg

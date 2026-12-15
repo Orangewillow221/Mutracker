@@ -1,10 +1,13 @@
-"""任务子进程包装器：把退出码落盘，供 Web 服务重启后判定任务结果。
+"""Job subprocess wrapper: persists the exit code so the web service can
+determine job results after a restart.
 
-Web 服务重启后，旧任务进程已经不是新进程的子进程，拿不到 exit code；
-任务进程自己把退出码写进 sidecar（路径由 TAP_JOB_RC_FILE 指定）后，
-恢复认领的监视协程就能据此区分 done / failed，而不是「PID 消失即成功」。
+After the web service restarts, an old job process is no longer a child of the
+new process, so its exit code is unavailable. The job process writes its own
+exit code into a sidecar file (path given by TAP_JOB_RC_FILE), which lets the
+monitor coroutine that re-adopts it distinguish done / failed instead of
+treating "PID disappeared" as success.
 
-用法：job_runner.py <解释器> <run_pipeline.py> [参数...]
+Usage: job_runner.py <interpreter> <run_pipeline.py> [args...]
 """
 from __future__ import annotations
 

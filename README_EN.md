@@ -1,4 +1,4 @@
-# TrackAnyPoint
+# Mutracker
 
 Configuration-driven multi-target keypoint tracking for arbitrary videos: SAM3 segmentation → EloFTR training → propagation inference → RMSE/HOTA metrics.
 A single project YAML fully describes a dataset; all five stages can run sequentially or independently.
@@ -64,7 +64,7 @@ Activate the `eloftr_web` environment first, then start the web service (an envi
 Do **not** launch with an absolute python path: the service relies on conda-injected variables to discover the pipeline env `eloftr_sam3`:
 
 ```bash
-cd /path/to/trackanypoint
+cd /path/to/Mutracker
 conda activate eloftr_web
 python -m tap_web --host 0.0.0.0 --port 8899
 ```

@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""6worm：一个 seed 上扫 N=10..100，统一口径比较 DLC plain / SLEAP GUI / EloFTR。
+"""6worm: sweep N=10..100 on one seed, comparing DLC plain / SLEAP GUI / EloFTR under unified definitions.
 
-主指标：
+Main metrics:
 1. RMSE_oks_match / RMSE_oks_match_wframe
-   逐帧 OKS 匈牙利 rematch → 按 GT 身份对齐 pred → 沿时间插值 → RMSE
-   - mean5：五段算术平均
-   - wframe：按各段测试帧数（31/段）对 RMSE² 加权后开方
-2. HOTA_direct / HOTA_direct_wframe：逐关键点 OKS-HOTA；未匹配 pred 计 FP
-3. HOTA_ignore / HOTA_ignore_wframe：未匹配 pred 不计 FP
+   per-frame OKS Hungarian rematch -> align pred by GT identity -> interpolate along time -> RMSE
+   - mean5: arithmetic mean of the five sequences
+   - wframe: sqrt of RMSE^2 weighted by each sequence's test frame count (31/sequence)
+2. HOTA_direct / HOTA_direct_wframe: per-keypoint OKS-HOTA; unmatched preds count as FP
+3. HOTA_ignore / HOTA_ignore_wframe: unmatched preds do not count as FP
 
-示例
-----
+Example
+-------
 python python/eval_rmse_hota_n_sweep.py --seed 42
 python python/eval_rmse_hota_n_sweep.py --methods eloftr_r16 --n-list 100
 """
@@ -56,7 +56,7 @@ from eval_per_kp_hota_oks import (  # noqa: E402
     mean_over_alphas,
 )
 
-# 6worm 偶测帧数：每段 31（0,2,...,60）
+# 6worm even test frame count: 31 per sequence (0,2,...,60)
 SEG_N_FRAMES: Dict[str, int] = {seg: 42 for seg in SEGS}
 
 DEFAULT_OUT = METRICS_OUT
@@ -146,7 +146,7 @@ def rematch_rmse(gt_labels: Labels, pred_labels: Labels, stddev: float = 0.1) ->
 def rematch_then_interp_rmse(
     gt_labels: Labels, pred_labels: Labels, stddev: float = 0.1
 ) -> float:
-    """逐帧 OKS Hungarian rematch → 按 GT track 对齐 → 沿时间插值 → RMSE。"""
+    """Per-frame OKS Hungarian rematch -> align by GT track -> interpolate along time -> RMSE."""
     gt_lfs = sorted(gt_labels.labeled_frames, key=lambda lf: lf.frame_idx)
     if not gt_lfs:
         return float("nan")
@@ -221,7 +221,7 @@ def mean5(vals: List[float]) -> float:
 
 
 def rmse_wframe(seg_rmses: Sequence[float], seg_weights: Sequence[float]) -> float:
-    """按帧数对 RMSE² 加权再开方（不能对 RMSE 直接线性平均）。"""
+    """Weight RMSE^2 by frame count, then take the square root (RMSE must not be linearly averaged)."""
     wacc = wsum = 0.0
     for v, w in zip(seg_rmses, seg_weights):
         if not np.isfinite(v) or w <= 0:
@@ -232,7 +232,7 @@ def rmse_wframe(seg_rmses: Sequence[float], seg_weights: Sequence[float]) -> flo
 
 
 def hota_wframe(seg_hotas: Sequence[float], seg_weights: Sequence[float]) -> float:
-    """各段 HOTA 按帧数线性加权。"""
+    """Linearly weight each sequence's HOTA by frame count."""
     acc = wsum = 0.0
     for v, w in zip(seg_hotas, seg_weights):
         if not np.isfinite(v) or w <= 0:
@@ -251,7 +251,7 @@ def hota_eval_sequence_ignore_fp(
     tracker_ids: Sequence[np.ndarray],
     similarity_scores: Sequence[np.ndarray],
 ) -> dict:
-    """与 hota_eval_sequence 相同，但未匹配的 pred 不计 FP（ignore）。"""
+    """Same as hota_eval_sequence, but unmatched preds do not count as FP (ignore)."""
     res = hota_eval_sequence(gt_ids, tracker_ids, similarity_scores)
     # Recompute Det* with FP forced to 0; AssA/LocA keep TrackEval values from matches.
     res = dict(res)
@@ -357,12 +357,12 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument(
         "--eloftr-tag",
         default=None,
-        help="EloFTR match 目录时间戳；默认取每段最新",
+        help="EloFTR match directory timestamp; defaults to the latest per sequence",
     )
     ap.add_argument(
         "--full",
         action="store_true",
-        help="额外报 RMSE_direct / RMSE_interp_then_rematch",
+        help="Also report RMSE_direct / RMSE_interp_then_rematch",
     )
     return ap.parse_args()
 
@@ -421,14 +421,14 @@ def main() -> int:
                     skipped += 1
                     continue
 
-                # 固定表：每段 31 偶测帧
+                # Fixed table: 31 even test frames per sequence
                 w_frames = float(
                     SEG_N_FRAMES.get(seg, len(gt.labeled_frames) or 0)
                 )
                 weights.append(w_frames)
                 segs_ok.append(seg)
 
-                # RMSE: 逐帧 OKS rematch → 对齐到 GT → 再插值
+                # RMSE: per-frame OKS rematch -> align to GT -> then interpolate
                 rmse_seg = rematch_then_interp_rmse(gt, pred_raw, ns.oks_stddev)
                 rmse_o.append(rmse_seg)
 
@@ -438,7 +438,7 @@ def main() -> int:
                     rmse_d.append(identity_rmse(gt, pred_fill, name_map))
                     rmse_i2r.append(rematch_rmse(gt, pred_fill, ns.oks_stddev))
 
-                # 每段 HOTA（供 wframe）；跨段 combine 仍用 TrackEval
+                # Per-sequence HOTA (for wframe); cross-sequence combine still uses TrackEval
                 hd = mean_kp_hota(gt, pred_raw, ns.oks_stddev, ignore_fp=False)
                 hi = mean_kp_hota(gt, pred_raw, ns.oks_stddev, ignore_fp=True)
                 hota_dir_segs.append(hd)
@@ -483,7 +483,7 @@ def main() -> int:
                 "HOTA_ignore": hota_ign,
                 "HOTA_ignore_wframe": hota_wframe(hota_ign_segs, weights),
             }
-            # 宽表：每段一列，便于对照
+            # Wide table: one column per sequence, easy to compare
             for seg, rv, hd, hi, wf in zip(
                 segs_ok, rmse_o, hota_dir_segs, hota_ign_segs, weights
             ):

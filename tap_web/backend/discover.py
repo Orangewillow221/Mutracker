@@ -1,8 +1,9 @@
-"""单帧"自动发现同类实例"的 GPU worker 管理。
+"""GPU worker management for single-frame "automatic discovery of similar instances".
 
-Web 服务跑在 eloftr_web（无 torch），SAM3 只能跑在 eloftr_sam3 里，所以这里
-用常驻子进程：启动一次加载 SAM3，之后每个请求只走一行 JSON，避免每次点击
-都等几十秒的模型加载。
+The web service runs in eloftr_web (without torch), and SAM3 can only run in
+eloftr_sam3, so a long-lived subprocess is used here: SAM3 is loaded once at
+startup, and each request only exchanges one line of JSON, avoiding tens of
+seconds of model loading on every click.
 """
 from __future__ import annotations
 
@@ -20,8 +21,9 @@ from typing import Any, Dict, Optional
 REPO = Path(__file__).resolve().parents[2]
 WORKER = REPO / "inference" / "discover_instances.py"
 LOG = Path(tempfile.gettempdir()) / "tap_discover_worker.log"
-# 权重路径不再用模块级全局常量：改由调用方（pipeline router）按当前项目设置
-# 解析后传入 get_worker，确保每个项目用自己配置的 sam3 权重。
+# The weight path is no longer a module-level global constant: the caller (pipeline
+# router) resolves it from the current project settings and passes it to
+# get_worker, ensuring each project uses its own configured sam3 weights.
 
 # Worker is killed after this many seconds without a request, to free GPU memory.
 IDLE_TIMEOUT = 15 * 60
@@ -29,7 +31,7 @@ _SWEEP_INTERVAL = 60
 
 
 def _tail_log(n: int = 12) -> str:
-    """从 worker 日志文件末尾读 n 行（用于崩溃时带上下文）。"""
+    """Read the last n lines of the worker log file (for context when it crashes)."""
     try:
         if not LOG.is_file():
             return ""
@@ -40,17 +42,18 @@ def _tail_log(n: int = 12) -> str:
 
 
 def _preflight(python: str, gpu: str, ckpt_path: str) -> Optional[str]:
-    """worker 启动前的 sanity check，失败时返回错误描述（None = 没问题）。"""
+    """Sanity check before starting the worker; returns an error description on failure (None = all good)."""
     if not Path(WORKER).is_file():
-        return f"worker 脚本不存在: {WORKER}（仓库可能没拉全）"
+        return f"Worker script not found: {WORKER} (the repository may be incomplete)"
     p = Path(ckpt_path)
     if not p.is_file():
-        return (f"SAM3 权重不存在: {p}\n"
-                f"  下载命令: hf download facebook/sam3 sam3.pt --local-dir checkpoints\n"
-                f"  或在项目设置页「分割 SAM3 权重」里填入正确路径")
+        return (f"SAM3 checkpoint not found: {p}\n"
+                f"  Download: hf download facebook/sam3 sam3.pt --local-dir checkpoints\n"
+                f"  Or set the correct path in the project settings ('Segment: SAM3 weights')")
     if not Path(python).is_file():
-        return f"解释器不存在: {python}（pipeline_python() 探测结果）"
-    # 只检查 torch 能 import（不 import sam3，sam3 依赖 CUDA 初始化太慢）
+        return f"Interpreter not found: {python} (from pipeline_python() detection)"
+    # Only check that torch can be imported (do not import sam3; sam3 needs CUDA
+    # initialization, which is too slow)
     try:
         env = os.environ.copy()
         env["CUDA_VISIBLE_DEVICES"] = gpu
@@ -60,13 +63,13 @@ def _preflight(python: str, gpu: str, ckpt_path: str) -> Optional[str]:
         )
         if r.returncode != 0:
             last = (r.stderr or r.stdout or "").strip()
-            return (f"解释器 {python} 不能 import torch+sam3\n"
+            return (f"Interpreter {python} cannot import torch+sam3\n"
                     f"  stderr/tail: {last[-400:]}\n"
-                    f"  请确认 eloftr_sam3 conda env 已安装: conda env create -f environments/eloftr_sam3.yml")
+                    f"  Make sure the eloftr_sam3 conda env is installed: conda env create -f environments/eloftr_sam3.yml")
     except subprocess.TimeoutExpired:
-        return f"torch+sam3 import 超时（30s），可能 CUDA 初始化卡住"
+        return "torch+sam3 import timed out (30s); CUDA initialization may be stuck"
     except Exception as e:
-        return f"解释器预检查异常: {e}"
+        return f"Interpreter preflight error: {e}"
     return None
 
 
@@ -80,10 +83,10 @@ class _Worker:
         self.last_used = 0.0
 
     def _spawn(self, on_progress=None) -> None:
-        # 启动前先做 sanity check，避免 worker 崩了只给个空泛的 "failed to start"
+        # Run a sanity check first so a crashed worker does not just produce a vague "failed to start"
         pre = _preflight(self.python, self.gpu, self.ckpt_path)
         if pre:
-            raise RuntimeError("Auto-discovery worker 启动前检查失败:\n  " + pre)
+            raise RuntimeError("Auto-discovery worker failed preflight check:\n  " + pre)
 
         LOG.parent.mkdir(parents=True, exist_ok=True)
         self._log = open(LOG, "a", encoding="utf-8")
@@ -94,8 +97,10 @@ class _Worker:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log,
             text=True, bufsize=1, env=env,
         )
-        # 等模型加载完（SAM3 会先打几行日志），避免请求排在建模型之前超时
-        # 给 90s 宽限期（冷启动加载 SAM3 权重较慢），期间任何 EOF 都立即报崩溃
+        # Wait for the model to finish loading (SAM3 prints a few log lines first), so
+        # the request does not time out before the model is built
+        # Allow a 90s grace period (cold-start loading of SAM3 weights is slow); any
+        # EOF during this window is reported immediately as a crash
         lines_seen = []
         deadline = time.time() + 180.0
         while time.time() < deadline:
@@ -113,7 +118,8 @@ class _Worker:
                 )
             s = line.strip()
             lines_seen.append(s)
-            # 模型加载期 worker 会吐 {"_progress":{...}}：转发给前端，避免 0% 看起来卡死
+            # While the model loads, the worker emits {"_progress":{...}}: forward it to
+            # the frontend so 0% does not look like a hang
             if s.startswith("{") and on_progress is not None:
                 try:
                     obj = json.loads(s)
@@ -125,7 +131,7 @@ class _Worker:
             if "SAM3 ready" in line:
                 break
         else:
-            # 超期：还没看到 SAM3 ready，杀进程、报错
+            # Timed out: "SAM3 ready" never appeared; kill the process and report an error
             rc = self.proc.poll()
             self._kill()
             raise RuntimeError(
@@ -146,10 +152,11 @@ class _Worker:
             self.proc = None
 
     def _read_json(self, timeout: float, on_progress=None) -> Dict[str, Any]:
-        """读到第一个 JSON 行为止，跳过模型自身的日志行。
+        """Read until the first JSON line, skipping the model's own log lines.
 
-        worker 在长任务中会先输出 {"_progress": {...}} 行；这类行不结束请求，
-        交给 on_progress 回调后继续等最终结果。
+        During long tasks the worker first emits {"_progress": {...}} lines; those do
+        not end the request: they are handed to the on_progress callback and waiting
+        for the final result continues.
         """
         import time
         end = time.time() + timeout
@@ -171,7 +178,7 @@ class _Worker:
                         on_progress(obj["_progress"])
                     except Exception:
                         pass
-                    end = time.time() + timeout   # 有进度说明仍活着，重新计时
+                    end = time.time() + timeout   # progress means it is still alive, restart the timer
                     continue
                 return obj
 
@@ -189,7 +196,8 @@ class _Worker:
                 self.last_used = time.time()
                 return res
             except Exception:
-                # 进程可能已崩：杀掉，下次请求重建（同一个请求不重试，避免卡双倍时间）
+                # The process may have crashed: kill it and rebuild on the next request
+                # (do not retry the same request, to avoid waiting twice as long)
                 self._kill()
                 raise
 
@@ -224,11 +232,13 @@ def _ensure_sweeper() -> None:
 
 
 def get_worker(python: str, gpu: str, ckpt_path: str) -> _Worker:
-    """获取（或新建）常驻 worker。
+    """Get (or create) the long-lived worker.
 
-    缓存 key 含 ckpt_path：不同项目配不同权重时各自起 worker，
-    同一项目同一权重复用；在设置页改了权重路径后，下次请求自然用新路径起新 worker，
-    旧 worker 会被空闲回收线程（IDLE_TIMEOUT）杀掉。
+    The cache key includes ckpt_path: different projects with different weights each
+    get their own worker, while the same project with the same weights reuses one.
+    After changing the weight path on the settings page, the next request naturally
+    starts a new worker with the new path, and the old worker is killed by the idle
+    reclamation thread (IDLE_TIMEOUT).
     """
     _ensure_sweeper()
     key = f"{python}|{gpu}|{ckpt_path}"

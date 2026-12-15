@@ -108,7 +108,7 @@ class OurDataModule(pl.LightningDataModule):
 
         self.fp16 = config.DATASET.FP16
 
-        # 3.loader parameters（num_workers>0 时开 persistent_workers / prefetch，对齐 mouse_fast 加速习惯）
+        # 3.loader parameters (enable persistent_workers / prefetch when num_workers>0, matching the mouse_fast speedup habit)
         _nw = int(args.num_workers)
         _loader_extra = {}
         if _nw > 0:
@@ -167,7 +167,7 @@ class OurDataModule(pl.LightningDataModule):
         if stage == 'fit':
             self.train_dataset = self._setup_dataset(
                 self.train_data_root,
-                mode='train')#进行简化，现在我们只需要root
+                mode='train')#simplified; now we only need root
             # setup multiple (optional) validation subsets
             self.val_dataset = self._setup_dataset(
                 self.val_data_root,
@@ -212,7 +212,7 @@ class OurDataModule(pl.LightningDataModule):
 
         fixed_base = bool(getattr(self.cfg.DATASET, 'FIXED_BASE_AUG', False))
         if fixed_base:
-            # 固定须根：小角度旋转 + 弯曲；关闭会大幅挪动须根的 grid/radial
+            # Fixed root: small-angle rotation + bending; disabling it would displace the root a lot via grid/radial
             rot_lim = int(getattr(self.cfg.DATASET, 'FIXED_BASE_ROTATE_LIMIT', 50))
             bend = float(getattr(self.cfg.DATASET, 'FIXED_BASE_BEND_FACTOR', 0.3))
             aug_config = {
@@ -238,29 +238,29 @@ class OurDataModule(pl.LightningDataModule):
                 'bend_type': 'quadratic',
             }
         else:
-            # 与以往 multimouse 增广一致：全角度旋转 + 随机粘贴 + grid/radial/bend
+            # Consistent with the previous multimouse augmentation: full-angle rotation + random paste + grid/radial/bend
             aug_config = {
-                'rotate_limit': 360,  # 旋转角度限制
-                'scale_limit': 0,   # 缩放限制
-                'shear_limit': 0.0,    # 剪切限制
-                'shift_limit': 0,   # 平移限制
+                'rotate_limit': 360,  # rotation limit
+                'scale_limit': 0,   # scaling limit
+                'shear_limit': 0.0,    # shear limit
+                'shift_limit': 0,   # translation limit
                 'radial_distortion': True,
-                'radial_distortion_p': 0.5,  # 总是应用径向畸变
-                'radial_distortion_k1': 0.5,  # 径向畸变强度
-                'radial_distortion_k2': 0.25,  # 切向畸变强度
-                'brightness_contrast': False,  # 是否调整亮度和对比度
-                'blur_limit': 0,      # 模糊限制
-                'grid_distortion': True,  # 是否启用网格扭曲
-                'grid_distortion_steps': 5,  # 网格扭曲步数
-                'grid_distortion_limit': 0.3,  # 网格扭曲限制
-                'color_jitter': True,  # 是否启用颜色抖动
-                'color_jitter_brightness': 0.3,  # 亮度抖动范围
-                'color_jitter_contrast': 0.3,    # 对比度抖动范围
-                'color_jitter_saturation': 0.4,  # 饱和度抖动范围
-                'color_jitter_hue': 0.3,         # 色调抖动范围
-                'noise_limit': 0.02,  # 噪声限制
-                'cutout': False,       # 使用CutOut增强
-                'cutout_max_holes': 8,  # CutOut最大孔洞数
+                'radial_distortion_p': 0.5,  # always apply radial distortion
+                'radial_distortion_k1': 0.5,  # radial distortion strength
+                'radial_distortion_k2': 0.25,  # tangential distortion strength
+                'brightness_contrast': False,  # whether to adjust brightness and contrast
+                'blur_limit': 0,      # blur limit
+                'grid_distortion': True,  # whether to enable grid distortion
+                'grid_distortion_steps': 5,  # grid distortion steps
+                'grid_distortion_limit': 0.3,  # grid distortion limit
+                'color_jitter': True,  # whether to enable color jitter
+                'color_jitter_brightness': 0.3,  # brightness jitter range
+                'color_jitter_contrast': 0.3,    # contrast jitter range
+                'color_jitter_saturation': 0.4,  # saturation jitter range
+                'color_jitter_hue': 0.3,         # hue jitter range
+                'noise_limit': 0.02,  # noise limit
+                'cutout': False,       # use CutOut augmentation
+                'cutout_max_holes': 8,  # maximum number of CutOut holes
                 'uniform_bend':True,
             }
         
@@ -269,13 +269,13 @@ class OurDataModule(pl.LightningDataModule):
             sub_seed = getattr(self.cfg.DATASET, 'TRAIN_SUBSAMPLE_SEED', 66)
             sub_per_epoch = getattr(self.cfg.DATASET, 'TRAIN_SUBSAMPLE_PER_EPOCH', False)
             return AugmentedObjectDataset(
-                obj_mask_dir=data_root,  # 修改为你的数据目录
-                target_size=(832, 832),  # 目标尺寸
-                num_keypoints=200,        # 每个物体采样10个关键点
-                aug_config=aug_config,   # 增强配置
-                min_keypoints=6,         # 最小关键点数量
-                use_background=True,    # 是否使用背景（将物体粘贴到背景上）
-                num_views=2,             # pair 模式：每个样本只产生两张增强图
+                obj_mask_dir=data_root,  # change this to your data directory
+                target_size=(832, 832),  # target size
+                num_keypoints=200,        # sample 10 keypoints per object
+                aug_config=aug_config,   # augmentation config
+                min_keypoints=6,         # minimum number of keypoints
+                use_background=True,    # whether to use a background (paste the object onto the background)
+                num_views=2,             # pair mode: each sample produces only two augmented images
                 subsample_size=sub_n,
                 subsample_seed=sub_seed,
                 subsample_per_epoch=sub_per_epoch,
@@ -286,8 +286,8 @@ class OurDataModule(pl.LightningDataModule):
                 fixed_base_anchor_jitter=float(getattr(self.cfg.DATASET, 'FIXED_BASE_ANCHOR_JITTER', 0.04)),
             )
         elif mode == 'val':
-            # val 集由 scripts/generate_val_set.py 离线生成。
-            # 期望 data_root 下包含若干形如 000000/{img0.png,img1.png,keypoints.txt} 的子目录。
+            # The val set is generated offline by scripts/generate_val_set.py.
+            # data_root is expected to contain subdirectories like 000000/{img0.png,img1.png,keypoints.txt}.
             return PairAugValDataset(data_dir=data_root, target_size=(832, 832))
         else:
             ds, split = build_test_anchor_dataset(data_root, target_size=(832, 832))
@@ -332,8 +332,8 @@ class OurDataModule(pl.LightningDataModule):
             if self.world_size > 1
             else None
         )
-        # 每 epoch 重新抽样依赖 worker 在 epoch 间重新 fork：persistent_workers 会让
-        # worker 一直持有首次 fork 时的 obj_files 副本，主进程 resample() 对它无效。
+        # Re-sampling every epoch relies on workers being re-forked between epochs: persistent_workers would
+        # keep holding the obj_files copy from the first fork, making the main process resample() ineffective.
         _train_params = dict(self.train_loader_params)
         if getattr(self.train_dataset, '_subsample_per_epoch', False):
             _train_params.pop('persistent_workers', None)

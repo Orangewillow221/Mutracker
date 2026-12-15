@@ -16,7 +16,7 @@ from src.config.default import get_cfg_defaults
 from src.utils.misc import get_rank_zero_only_logger, setup_gpus
 from src.utils.profiler import build_profiler
 from src.lightning.data_ours import OurDataModule
-from src.lightning.lightning_loftr_rmse import PL_LoFTR#这里这里这里这里
+from src.lightning.lightning_loftr_rmse import PL_LoFTR#note: here
 import torch
 
 loguru_logger = get_rank_zero_only_logger(loguru_logger)
@@ -124,8 +124,8 @@ def main():
     config.TRAINER.SCALING = _scaling
     config.TRAINER.TRUE_LR = config.TRAINER.CANONICAL_LR * _scaling
     config.TRAINER.WARMUP_STEP = math.floor(config.TRAINER.WARMUP_STEP / _scaling)
-    # 微调：比例缩放学习率、可选关闭 warmup（weights-only 加载时 global_step=0，
-    # 否则会从 0.1×LR 重新升温，20 轮根本升不满）
+    # Finetune: scale the learning rate and optionally disable warmup (with weights-only loading global_step=0,
+    # otherwise LR re-warms from 0.1x and 20 epochs are far from enough to ramp up)
     if args.lr_scale is not None:
         if args.lr_scale <= 0:
             raise ValueError(f'--lr_scale must be > 0, got {args.lr_scale}')
@@ -219,7 +219,7 @@ def main():
                     raise RuntimeError('ModelCheckpoint API missing every_n_epochs / every_n_val_epochs')
                 callbacks.append(ModelCheckpoint(**_pkw))
 
-    # Lightning Trainer (PL>=1.5 用 DDPStrategy；PL 1.3.x 用 DDPPlugin)
+    # Lightning Trainer (PL>=1.5 uses DDPStrategy; PL 1.3.x uses DDPPlugin)
     try:
         from pytorch_lightning.strategies import DDPStrategy
         _ddp_kw = {'strategy': DDPStrategy(find_unused_parameters=False)}
@@ -231,7 +231,7 @@ def main():
     if 'reload_dataloaders_every_n_epochs' in _tparams:
         _reload_kw['reload_dataloaders_every_n_epochs'] = 0
     elif 'reload_dataloaders_every_epoch' in _tparams:
-        # PL 1.3.x: bool，False 表示不要每个 epoch 重载 dataloader
+        # PL 1.3.x: bool; False means do not reload the dataloader every epoch
         _reload_kw['reload_dataloaders_every_epoch'] = False
 
     trainer = pl.Trainer.from_argparse_args(

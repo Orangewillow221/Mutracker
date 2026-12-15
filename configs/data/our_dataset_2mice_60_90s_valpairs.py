@@ -1,4 +1,4 @@
-"""2mice 子段 60_90s（需先 materialize；见 scripts/materialize_2mice_seg_from_manifest.py）。"""
+"""2mice sub-segment 60_90s (must be materialized first; see scripts/materialize_2mice_seg_from_manifest.py)."""
 
 from configs.data.base import cfg
 

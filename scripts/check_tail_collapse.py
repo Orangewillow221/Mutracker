@@ -1,17 +1,17 @@
-"""尾部塌陷检测（独立实验脚本，不接入流水线）。
+"""Tail collapse detection (standalone experiment script, not wired into the pipeline).
 
-思路：尾部关键点应始终位于 mask 的远端；当尾巴被遮挡、匹配被迫落到身体上时，
-它到 mask 质心的归一化半径会明显变小。这里只用预测点和每帧 mask，不依赖 cycle。
+Idea: tail keypoints should always sit at the far end of the mask; when the tail is occluded and the match is forced onto the body,
+its normalized radius to the mask centroid shrinks markedly. This only uses the predicted points and the per-frame mask, not cycle.
 
-归一化半径：
-    c = mask 前景质心
-    s = sqrt(前景面积)          # 用面积做尺度，尾巴被遮挡时比“最大半径”稳定
+Normalized radius:
+    c = mask foreground centroid
+    s = sqrt(foreground area)   # use area as the scale; more stable than "max radius" when the tail is occluded
     r_i = ||p_i - c|| / s
 
-参考半径取每个关键点 r 的 90 分位（尾巴通常伸展），只在 r 明显低于参考时报警。
-报警需连续 >= min_run 帧，避免单帧噪声。
+The reference radius is the 90th percentile of each keypoint's r (the tail is usually extended); an alarm fires only when r is clearly below the reference.
+An alarm requires >= min_run consecutive frames, to avoid single-frame noise.
 
-用法：
+Usage:
     python scripts/check_tail_collapse.py \
         --match-dir outputs/3mouse/match_eloftr_full_sparse/4_10-30s_smooth \
         --masks-dir outputs/3mouse/segmentation/4_10-30s/masks_swapfix \
@@ -51,7 +51,7 @@ def _mask_path(masks_dir: Path, frame: int, id_num: int) -> Path | None:
 
 
 def _mask_geom(path: Path) -> tuple[np.ndarray, float] | None:
-    """返回 (质心[x,y], sqrt(面积))；空 mask 返回 None。"""
+    """Return (centroid [x,y], sqrt(area)); returns None for an empty mask."""
     m = cv2.imread(str(path), 0)
     if m is None:
         return None
@@ -88,19 +88,19 @@ def _filter_min_run(flags: list[bool], min_run: int) -> list[bool]:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--match-dir", required=True, help="逐视频预测目录（建议用 *_smooth）")
+    ap.add_argument("--match-dir", required=True, help="Per-video prediction directory (prefer *_smooth)")
     ap.add_argument("--masks-dir", required=True)
-    ap.add_argument("--tail-count", type=int, default=3, help="末尾连续尾部关键点数量（9 号常是尾根，默认只取 10-12）")
+    ap.add_argument("--tail-count", type=int, default=3, help="Number of consecutive tail keypoints at the end (index 9 is often the tail base; default takes only 10-12)")
     ap.add_argument("--tau-r", type=float, default=0.6,
-                    help="归一化半径低于参考值多少才报警（面积尺度单位，仅逐点诊断）")
+                    help="How far the normalized radius must fall below the reference to alarm (area-scale units, per-point diagnosis only)")
     ap.add_argument("--tau-ratio", type=float, default=0.3,
-                    help="尾部各点 r/ref 的中位数低于 1-tau_ratio 时报警（联合判据）")
-    ap.add_argument("--ref-pct", type=float, default=90.0, help="参考半径/尾链长度分位数")
+                    help="Alarm when the median of the tail points' r/ref falls below 1-tau_ratio (joint criterion)")
+    ap.add_argument("--ref-pct", type=float, default=90.0, help="Percentile for the reference radius / tail chain length")
     ap.add_argument("--min-run", type=int, default=2)
     ap.add_argument("--chain-ratio", type=float, default=0.6,
-                    help="尾链长度低于参考的该比例时也记为塌陷（仅统计，不参与半径报警）")
+                    help="Also count as collapse when the tail chain length is below this fraction of the reference (statistics only, not used for the radius alarm)")
     ap.add_argument("--tau-thick", type=float, default=0.45,
-                    help="点到 mask 边界的距离 / 该帧身体厚度，超过该值视为落在身体内部")
+                    help="Distance from the point to the mask boundary divided by that frame's body thickness; above this is treated as inside the body")
     ap.add_argument("--out-csv", default=None)
     a = ap.parse_args()
 
@@ -120,7 +120,7 @@ def main() -> None:
         frames = _pred_frames(id_dir)
         if not frames:
             continue
-        # 载入全部半径 + mask 厚度（距离变换）
+        # Load all radii + mask thickness (distance transform)
         radii, thicks, tail_frames = [], [], []
         for fr, p in frames:
             mp = _mask_path(masks_dir, fr, id_num)
@@ -143,8 +143,8 @@ def main() -> None:
             h, w = m.shape
             xi = np.clip(pts[:, 0].round().astype(int), 0, w - 1)
             yi = np.clip(pts[:, 1].round().astype(int), 0, h - 1)
-            # 用“该帧身体厚度”归一化：尾巴是细的（~0.1），身体内部接近 0.5-1.0。
-            # 尾巴卷曲时仍然细，不会误报；被迫落到身体上时才会变大。
+            # Normalize by "that frame's body thickness": the tail is thin (~0.1) and the body interior is near 0.5-1.0.
+            # A curled tail stays thin and does not cause a false alarm; the value only rises when the point is forced onto the body.
             thick = dt[yi, xi].astype(np.float64) / max(body_thick, 1e-3)
             radii.append(r)
             thicks.append(thick)
@@ -157,8 +157,8 @@ def main() -> None:
         finite = np.isfinite(R)
         med = np.array([np.nanmedian(R[finite[:, k], k]) if finite[:, k].any() else -1
                         for k in range(K)])
-        # 关键点按身体→尾尖顺序排列，尾部取末尾连续的一段；不能按半径挑，
-        # 否则鼻子/头部的大半径点也会被选进来，破坏尾链。
+        # Keypoints are ordered body -> tail tip, so the tail is the consecutive run at the end; it cannot be picked by radius,
+        # otherwise large-radius points on the nose/head would also be selected and break the tail chain.
         n_tail = max(1, min(a.tail_count, K))
         tail_k = list(range(K - n_tail, K))
         ref = {}
@@ -166,7 +166,7 @@ def main() -> None:
             v = R[finite[:, k], k]
             ref[k] = float(np.percentile(v, a.ref_pct)) if len(v) else float("nan")
 
-        # 半径报警 + 连续帧过滤
+        # Radius alarm + consecutive-frame filtering
         T = R.shape[0]
         flags = {k: [False] * T for k in tail_k}
         for k in tail_k:
@@ -175,8 +175,8 @@ def main() -> None:
                         for v in rk]
         flags = {k: _filter_min_run(v, a.min_run) for k, v in flags.items()}
 
-        # 厚度判据：尾点应贴近 mask 边界（薄）；被迫落到身体内部时距离变换会明显变大。
-        # 这个量对“尾巴卷曲”不敏感——卷曲的尾巴仍然是薄的。
+        # Thickness criterion: tail points should hug the mask boundary (thin); when forced into the body the distance transform rises markedly.
+        # This quantity is insensitive to "a curled tail" -- a curled tail is still thin.
         tref = {}
         for k in tail_k:
             v = TH[finite[:, k], k]
@@ -189,7 +189,7 @@ def main() -> None:
         joint_th = [bool(np.isfinite(v) and v > a.tau_thick) for v in med_th]
         joint_th = _filter_min_run(joint_th, a.min_run)
 
-        # 联合判据：尾部各点 r/ref 的中位数明显下降（单点卷曲不会触发）
+        # Joint criterion: the median r/ref over the tail points drops clearly (a single curled point does not trigger it)
         ratio = np.full((T, len(tail_k)), np.nan)
         for j, k in enumerate(tail_k):
             if np.isfinite(ref[k]) and ref[k] > 0:
@@ -198,7 +198,7 @@ def main() -> None:
         joint = [bool(np.isfinite(v) and v < 1.0 - a.tau_ratio) for v in med_ratio]
         joint = _filter_min_run(joint, a.min_run)
 
-        # 尾链长度（按关键点顺序），仅作对照
+        # Tail chain length (in keypoint order), for reference only
         order = sorted(tail_k)
         pts_by_t = []
         for fr, p in frames:

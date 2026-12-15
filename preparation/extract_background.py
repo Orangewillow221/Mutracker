@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""从一组同背景训练视频中提取一张纯净背景图。
+"""Extract one clean background image from a set of training videos sharing the same background.
 
-规则（不做任何额外图像处理）：
-1. union mask 膨胀 mask_dilate 像素（默认 20），排除目标及其边缘。
-2. 按视频/帧顺序扫描，每个像素取它第一次"未被任何目标 mask 覆盖"时的原始像素值。
-3. 全部帧扫完仍未被观测到的像素，用邻近已填充像素做 inpaint（cv2.INPAINT_TELEA）。
+Rules (no extra image processing is done):
+1. Dilate the union mask by mask_dilate pixels (default 20) to exclude the targets and their edges.
+2. Scan in video/frame order; each pixel takes its original value the first time it is "not covered by any target mask".
+3. Pixels still unobserved after all frames are inpainted from neighboring filled pixels (cv2.INPAINT_TELEA).
 
-用法（可重复 --source 以池化多个同背景视频）：
+Usage (repeat --source to pool several videos with the same background):
   python extract_background.py \
     --source seq1_frames seq1_masks \
     --source seq2_frames seq2_masks \
@@ -38,31 +38,31 @@ def parse_args() -> argparse.Namespace:
         action="append",
         metavar=("FRAMES_DIR", "MASKS_DIR"),
         required=True,
-        help="一组同背景视频的帧目录与 mask 目录，可重复指定以池化多个视频。",
+        help="Frame directory and mask directory of one same-background video; repeat to pool several videos.",
     )
-    p.add_argument("--output", type=str, required=True, help="输出背景图路径（jpg/png）。")
+    p.add_argument("--output", type=str, required=True, help="Output background image path (jpg/png).")
     p.add_argument("--mask_regex", type=str,
                    default=r"(?P<frame>\d+).*?(?:id|obj)[_\-]?(?P<id>\d+)")
     p.add_argument("--mask_dilate", type=int, default=20,
-                   help="union mask 外扩像素数（默认 20）。")
+                   help="Dilation in pixels applied to the union mask (default 20).")
     p.add_argument("--max_frames", type=int, default=300,
-                   help="每个视频均匀抽帧上限；0 表示使用全部帧。")
+                   help="Upper bound on frames sampled evenly per video; 0 means use all frames.")
     p.add_argument("--seed", type=int, default=12345)
     p.add_argument("--inpaint_radius", type=int, default=8,
-                   help="从未暴露像素的 inpaint 邻域半径（像素）。")
+                   help="Inpaint neighborhood radius (pixels) for never-exposed pixels.")
     p.add_argument("--mask_threshold", type=int, default=127)
     return p.parse_args()
 
 
 def align_frames(frames_dir: Path, masks_dir: Path, mask_regex: str
                  ) -> Tuple[List[Path], Dict[int, Dict[int, Path]], int]:
-    """返回 (帧路径列表, {mask_frame_idx: {id: path}}, mask_idx->帧偏移)。"""
+    """Return (frame path list, {mask_frame_idx: {id: path}}, mask_idx -> frame offset)."""
     frames = list_frames(frames_dir)
     if not frames:
-        raise RuntimeError(f"帧目录为空: {frames_dir}")
+        raise RuntimeError(f"frames directory is empty: {frames_dir}")
     mask_index = build_mask_index(masks_dir, mask_regex)
     if not mask_index:
-        raise RuntimeError(f"mask 目录未解析到 mask: {masks_dir}")
+        raise RuntimeError(f"no masks parsed from mask directory: {masks_dir}")
     frame_numbers = [_extract_number(p.stem) for p in frames]
     min_frame_num = min(n for n in frame_numbers if n >= 0)
     min_mask_idx = min(mask_index.keys())
@@ -82,7 +82,7 @@ def main() -> None:
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # 1) 按视频顺序构建扫描任务 (frame_path, {id: mask_path})，保留时间顺序
+    # 1) Build the scan jobs in video order (frame_path, {id: mask_path}), preserving temporal order
     jobs: List[Tuple[Path, Dict[int, Path]]] = []
     frame_h = frame_w = None
     for vi, (fdir, mdir) in enumerate(args.source):
@@ -99,18 +99,18 @@ def main() -> None:
                 n_used += 1
         probe = cv2.imread(str(frames[0]))
         frame_h, frame_w = probe.shape[:2]
-        print(f"[bg] video{vi}: {fdir} 选用 {n_used} 帧", flush=True)
-    print(f"[bg] 扫描总帧数 = {len(jobs)}，尺寸 {frame_h}x{frame_w}", flush=True)
+        print(f"[bg] video{vi}: {fdir} using {n_used} frames", flush=True)
+    print(f"[bg] total frames to scan = {len(jobs)}, size {frame_h}x{frame_w}", flush=True)
     if not jobs:
-        raise RuntimeError("没有可用的对齐帧/mask。")
+        raise RuntimeError("no usable aligned frames/masks.")
 
-    # 2) 膨胀核（20px -> 41x41 椭圆）
+    # 2) Dilation kernel (20px -> 41x41 ellipse)
     kernel = None
     if args.mask_dilate > 0:
         k = args.mask_dilate * 2 + 1
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
 
-    # 3) 逐帧扫描：每个像素取第一次可见时的原始值
+    # 3) Frame-by-frame scan: each pixel takes its original value the first time it is visible
     bg = np.zeros((frame_h, frame_w, 3), dtype=np.float32)
     filled = np.zeros((frame_h, frame_w), dtype=bool)
 
@@ -136,29 +136,29 @@ def main() -> None:
             filled |= visible
 
         if (fi + 1) % 100 == 0 or filled.all():
-            print(f"[bg] 扫描 {fi+1}/{len(jobs)} 帧，已填充 "
+            print(f"[bg] scanned {fi+1}/{len(jobs)} frames, filled "
                   f"{100.0*filled.mean():.2f}%", flush=True)
         if filled.all():
-            print(f"[bg] 第 {fi+1} 帧后全部像素已填充，提前结束", flush=True)
+            print(f"[bg] all pixels filled after frame {fi+1}; stopping early", flush=True)
             break
 
-    # 4) 始终被遮挡的像素 -> 用邻近已填充像素 inpaint（TELEA，从空洞边界向内插值）
+    # 4) Pixels always occluded -> inpaint from neighboring filled pixels (TELEA, interpolating inward from the hole boundary)
     bad = (~filled).astype(np.uint8) * 255
     n_bad = int((bad > 0).sum())
     if n_bad:
         pct = 100.0 * n_bad / (frame_h * frame_w)
-        print(f"[bg] 从未暴露像素 {n_bad} ({pct:.3f}%)，"
-              f"用邻近像素 inpaint 填充 (radius={args.inpaint_radius})", flush=True)
+        print(f"[bg] never-exposed pixels {n_bad} ({pct:.3f}%), "
+              f"filling by inpainting from neighbors (radius={args.inpaint_radius})", flush=True)
         bg_u8 = bg.astype(np.uint8)
         bg_u8 = cv2.inpaint(bg_u8, bad, inpaintRadius=args.inpaint_radius,
                             flags=cv2.INPAINT_TELEA)
         bg = bg_u8
     else:
         bg = bg.astype(np.uint8)
-        print("[bg] 全部像素均在某帧暴露，无需填充", flush=True)
+        print("[bg] every pixel was exposed in some frame; no filling needed", flush=True)
 
     cv2.imwrite(str(out_path), bg, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
-    print(f"[bg] 已写出 {out_path}", flush=True)
+    print(f"[bg] wrote {out_path}", flush=True)
 
 
 if __name__ == "__main__":

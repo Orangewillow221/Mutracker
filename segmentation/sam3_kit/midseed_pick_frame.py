@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""为"中间帧播种"挑选最佳播种帧。
+"""Pick the best seeding frame for "mid-frame seeding".
 
-评分依据（基于一版已有的全视频 mask，例如 fused 或 frame0fix 产物）：
-  - 所有 ID 对的最大 IoU 越小越好（首要：6 条虫完全分开）；
-  - 所有 ID 都存在且面积健康（无 tiny/塌缩）；
-  - 质心两两间距越大越好（次排序， tie-break）。
+Scoring (based on an existing full-video mask set, e.g. fused or frame0fix output):
+  - the smaller the max IoU across all ID pairs the better (primary: 6 worms fully separated);
+  - all IDs are present and their areas are healthy (no tiny/collapsed ones);
+  - the larger the pairwise centroid distances the better (secondary sort, tie-break).
 
-输出：
-  1. 排名 JSON / CSV；
-  2. top-K 帧的拼图 JPG（6 色轮廓 + ID 质心 + 帧号/maxIoU 标注）。
+Output:
+  1. ranking JSON / CSV;
+  2. a montage JPG of the top-K frames (6 colored contours + ID centroids + frame/maxIoU labels).
 
 Usage:
   python midseed_pick_frame.py \
@@ -47,7 +47,7 @@ def centroid(m: np.ndarray):
 
 def iou(a: np.ndarray | None, b: np.ndarray | None) -> float:
     if a is None or b is None:
-        return 1.0  # 缺失视为最差，避免选到塌缩帧
+        return 1.0  # treat missing as worst, so collapsed frames are not picked
     inter = float(np.logical_and(a, b).sum())
     if inter == 0.0:
         return 0.0
@@ -93,14 +93,14 @@ def main():
     ap.add_argument("--frames-dir", required=True)
     ap.add_argument("--masks-dir", required=True)
     ap.add_argument("--out-prefix", required=True,
-                    help="输出前缀：<prefix>_rank.json/.csv 与 <prefix>_topK.jpg")
+                    help="Output prefix: <prefix>_rank.json/.csv and <prefix>_topK.jpg")
     ap.add_argument("--ids", default="1,2,3,4,5,6")
-    ap.add_argument("--stride", type=int, default=5, help="扫描步长（帧）")
+    ap.add_argument("--stride", type=int, default=5, help="Scan step (frames)")
     ap.add_argument("--top-k", type=int, default=12)
     ap.add_argument("--fmin", type=int, default=0)
     ap.add_argument("--fmax", type=int, required=True)
     ap.add_argument("--min-area", type=int, default=200,
-                    help="小于该面积的 ID 视为不健康，降权排序")
+                    help="IDs smaller than this area are treated as unhealthy and ranked lower")
     args = ap.parse_args()
 
     frames_dir = Path(args.frames_dir)
@@ -147,7 +147,7 @@ def main():
     if not rows:
         raise SystemExit("no frames scanned (check masks-dir / fmin / fmax)")
 
-    # 排序：健康优先 → maxIoU 升 → 质心间距降
+    # Sort: healthy first -> ascending maxIoU -> descending centroid spacing
     rows.sort(key=lambda r: (not r["healthy"], r["max_iou"], -r["min_gap"]))
     top = rows[: args.top_k]
 
@@ -169,7 +169,7 @@ def main():
     tiles = [render(frames_dir, r["frame"],
                     {oid: load_mask(masks_dir, r["frame"], oid) for oid in ids}, r)
              for r in top]
-    # 统一高度后每行 3 张拼图
+    # Pad to a uniform height, then lay out 3 tiles per row
     h = max(t.shape[0] for t in tiles)
     wmax = max(t.shape[1] for t in tiles)
     tiles = [cv2.copyMakeBorder(t, 0, h - t.shape[0], 0, wmax - t.shape[1],

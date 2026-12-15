@@ -1,16 +1,19 @@
-"""任务进度估算。
+"""Job progress estimation.
 
-流水线脚本不打桩，用「磁盘产物计数 + 日志解析」估算：
-  - segment：mask 覆盖帧数 / 总帧数（mask 命名 frame_000123_id_3.png）
-  - prepare：material 素材对数 / (总帧数 × ID 数)
-  - train  ：日志 Epoch N（或已有 ckpt 的 epoch）/ training.epochs
-  - infer  ：预测文件数 / 总帧数
-  - cycle  ：*_cycle.txt 覆盖帧数 / 预测帧数
-  - smooth ：<video>_smooth 下的预测帧数 / 原始预测帧数
-  - eval   ：日志里已打印 RMSE 的视频数 / 带 gt 的测试视频数
-stage=all 时按日志里最后一个 "===== stage: X =====" 判断当前子阶段。
+Pipeline scripts are not instrumented, so progress is estimated from "disk
+artifact counts + log parsing":
+  - segment: masked frames / total frames (masks named frame_000123_id_3.png)
+  - prepare: material pair count / (total frames x number of IDs)
+  - train  : log Epoch N (or the epoch of existing ckpts) / training.epochs
+  - infer  : prediction file count / total frames
+  - cycle  : frames covered by *_cycle.txt / predicted frames
+  - smooth : predicted frames under <video>_smooth / raw predicted frames
+  - eval   : videos whose RMSE has been printed in the log / test videos with gt
+For stage=all, the current sub-stage is taken from the last "===== stage: X ====="
+in the log.
 
-计数一律带 2 秒缓存，SSE 每 0.5 秒刷新也不会反复扫盘。
+All counts are cached for 2 seconds, so an SSE refresh every 0.5s does not rescan
+the disk repeatedly.
 """
 from __future__ import annotations
 
@@ -27,10 +30,10 @@ _MASK_RE = re.compile(r"frame_(\d+)_id_\d+\.png$")
 _PRED_RE = re.compile(r"frameB_(\d+)_id_\d+_pred\.txt$")
 _CYCLE_RE = re.compile(r"frameB_(\d+)_id_\d+_cycle\.txt$")
 _STAGE_RE = re.compile(r"=====\s*stage:\s*(\w+)\s*=====")
-# 只匹配独立的 "Epoch N"（tqdm 进度条 / epoch 结束提示）。
-# 必须排除 "<xxx>_epoch 1" 这类参数名：训练日志开头会回显整条命令，
-# 其中 --check_val_every_n_epoch 1 会被误当成已完成 1 个 epoch，
-# 导致进度条一上来就显示 epoch 2。
+# Match only standalone "Epoch N" (tqdm progress bars / epoch end notices).
+# Must exclude argument names like "<xxx>_epoch 1": the start of the training log
+# echoes the whole command, where --check_val_every_n_epoch 1 would be mistaken for
+# one completed epoch, making the progress bar show epoch 2 right away.
 _EPOCH_RE = re.compile(r"(?<![A-Za-z0-9_])[Ee]poch\s+(\d+)")
 _STAGES = ["segment", "prepare", "train", "infer", "cycle", "smooth", "eval", "correct"]
 
@@ -77,8 +80,9 @@ def _n_glob(d: Path, pattern: str) -> int:
 
 
 def _pred_frames(d: Path) -> int:
-    """已推理帧数：每帧每个 ID 各写一个 *_pred.txt，必须按帧号去重，
-    否则 n_ids（默认 5）倍的重复计数会让进度条快 5 倍。"""
+    """Inferred frame count: each frame writes one *_pred.txt per ID, so counting must
+    be deduplicated by frame number, otherwise the n_ids (default 5) duplicate count
+    makes the progress bar 5x too fast."""
     if not d.is_dir():
         return 0
 
@@ -94,7 +98,7 @@ def _pred_frames(d: Path) -> int:
 
 
 def _cycle_frames(d: Path) -> int:
-    """已算完循环一致性的帧数（每个 ID 每帧一个 *_cycle.txt）。"""
+    """Number of frames whose cycle consistency has been computed (one *_cycle.txt per ID per frame)."""
     if not d.is_dir():
         return 0
 
@@ -110,11 +114,13 @@ def _cycle_frames(d: Path) -> int:
 
 
 def _current_stage(stage: str, lines: List[str]) -> str:
-    """日志里最后一个 stage 标记优先。
+    """The last stage marker in the log takes precedence.
 
-    单阶段任务也会打标记（run_pipeline 每个阶段都打 "===== stage: X ====="）；
-    train/infer 自动补跑 prepare 时，job.stage 仍是 train，但日志里会先出现
-    prepare，必须跟着切到 prepare 的进度口径，否则进度条会显示上一次训练的 epoch。
+    Single-stage jobs also print the marker (run_pipeline prints
+    "===== stage: X =====" for every stage); when train/infer auto-runs prepare,
+    job.stage is still train, but prepare appears first in the log, so the progress
+    basis must switch to prepare, otherwise the bar would show the previous
+    training's epoch.
     """
     cur = None
     for ln in lines:
@@ -138,7 +144,7 @@ def _max_epoch(lines: List[str], log_dir: Path) -> int:
 
 
 def _first_correction_frame(cfg_path: Path, video_name: str) -> Optional[int]:
-    """首个修正帧：correct 只重写这一帧到片尾，之前的帧保持原 mask。"""
+    """First correction frame: correct only rewrites from this frame to the end; earlier frames keep their original masks."""
     p = cfg_path.parent / "annotations" / f"video_{video_name}_correct_points.json"
     if not p.is_file():
         return None
@@ -197,8 +203,8 @@ def compute_progress(project: str, stage: str, only: Optional[str],
     elif cur_stage == "train":
         epochs = int((raw.get("training") or {}).get("epochs") or 0)
         ep = _max_epoch(lines, ref.log_dir)
-        # Lightning 的 epoch 是 0 起编号，显示改 1 起；train 阶段至少算第 1 轮，
-        # 避免第一个进度条出现前显示 "epoch 0"。
+        # Lightning epochs are 0-based, so display them 1-based; the train stage counts
+        # at least round 1 so "epoch 0" is not shown before the first progress update.
         done = max(ep + 1, 1)
         cur, total = done, epochs
         label = f"epoch {done}/{epochs}"
@@ -207,23 +213,27 @@ def compute_progress(project: str, stage: str, only: Optional[str],
         total = n_frames
         label = f"Inferred {cur}/{total} frames"
     elif cur_stage == "cycle":
-        # 反向匹配为每帧每 ID 写一个 *_cycle.txt，按帧去重
+        # Reverse matching writes one *_cycle.txt per ID per frame, deduplicated by frame
         cur = sum(_cycle_frames(ref.match_dir / (v.get("name") or "")) for v in videos)
         total = sum(_pred_frames(ref.match_dir / (v.get("name") or "")) for v in videos) or n_frames
         label = f"Cycle checked {cur}/{total} frames"
     elif cur_stage == "eval":
-        # 每个视频评估完打印一行 "... RMSE(all)=..."；总数取带 gt 的测试视频数。
-        # eval 不接 --only（stage=all 时也会评估所有 gt 视频），所以不按 only 过滤。
+        # Each evaluated video prints one line "... RMSE(all)=..."; the total is the
+        # number of test videos with gt.
+        # eval does not accept --only (with stage=all it evaluates all gt videos), so
+        # it is not filtered by only.
         total = sum(1 for v in vids if v.get("gt"))
         cur = min(sum(1 for ln in lines if "RMSE(all)=" in ln), total)
         label = f"Evaluated {cur}/{total} videos"
     elif cur_stage == "smooth":
-        # 平滑产物另写在 <video>_smooth，进度按已平滑帧数 / 原始预测帧数
+        # Smoothed output is written separately to <video>_smooth, so progress is
+        # smoothed frames / raw predicted frames
         cur = sum(_pred_frames(ref.match_dir / f"{v.get('name')}_smooth") for v in videos)
         total = sum(_pred_frames(ref.match_dir / (v.get("name") or "")) for v in videos) or n_frames
         label = f"Smoothed {cur}/{total} frames"
     elif cur_stage == "correct":
-        # 修正只重写「首个修正帧 → 片尾」，进度条按这一段计，而不是整段视频
+        # Correction only rewrites "first correction frame -> end of clip", so the
+        # progress bar counts that span instead of the whole video
         fixed = 0
         total = 0
         for v in videos:
@@ -236,7 +246,7 @@ def compute_progress(project: str, stage: str, only: Optional[str],
             done = _mask_frames(ref.out / "segmentation" / name / "masks_corrected")
             fixed += min(done, span)
             total += span
-        if total <= 0:  # 拿不到修正帧信息时退回整段
+        if total <= 0:  # fall back to the whole clip when correction frame info is unavailable
             fixed = sum(_mask_frames(ref.out / "segmentation" / (v.get("name") or "") / "masks_corrected")
                         for v in videos)
             total = n_frames
@@ -246,8 +256,9 @@ def compute_progress(project: str, stage: str, only: Optional[str],
     if total <= 0:
         return None
 
-    # 运行中最多显示 99%：分割多 pass、末尾落盘都还没真正结束，
-    # 100% 留给任务状态变 done 时由 jobs.refresh_progress 补上。
+    # Show at most 99% while running: multi-pass segmentation and the final flush to
+    # disk are not really finished, so 100% is left to jobs.refresh_progress when the
+    # job state becomes done.
     pct = min(round(min(cur / total, 1.0) * 100, 1), 99.0)
     return {
         "stage": cur_stage,

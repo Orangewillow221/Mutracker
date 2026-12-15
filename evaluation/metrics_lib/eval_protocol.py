@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""按 SLEAP 官方评估协议（sleap_nn.evaluation）统一评估 6worm 的 DLC / SLEAP / EloFTR 预测。
+"""Uniformly evaluate DLC / SLEAP / EloFTR predictions on 6worm following the official SLEAP evaluation protocol (sleap_nn.evaluation).
 
-6worm (zzzworm)：5 段 seq1..seq5，6 条虫 worm1..worm6，每条 3 个关键点 point1..point3。
-GT 来自原始 {DATA_WORM}/{1..5}/1.csv（DLC 多动物格式，列名 point{1-3}/{1-6}），
-测试帧取每段偶数帧（0,2,...,60，共 31 帧/段），帧图在同目录 frame_XXXXXX.png。
+6worm (zzzworm): 5 sequences seq1..seq5, 6 worms worm1..worm6, 3 keypoints point1..point3 each.
+GT comes from the original {DATA_WORM}/{1..5}/1.csv (DLC multi-animal format, column names point{1-3}/{1-6});
+test frames are the even frames of each sequence (0,2,...,60, 31 frames per sequence), frame images are frame_XXXXXX.png in the same directory.
 
-与项目原有 rmse_matched_visible 的区别：
-  - 实例配对用 OKS 贪心匹配（预测按 score 降序，贪心占用 GT），而非 MSE 匈牙利；
-  - 主指标是匹配对上的关键点欧氏距离分位数（p50/p90/...）与 mAP/mAR/PCK。
+Differences from the project's original rmse_matched_visible:
+  - Instance pairing uses OKS greedy matching (predictions sorted by descending score, greedily claiming GT) instead of MSE Hungarian;
+  - The main metrics are keypoint Euclidean distance quantiles over matched pairs (p50/p90/...) plus mAP/mAR/PCK.
 
-GT 缺标关键点（csv 空单元格）默认按身份用前后最近有效帧线性插值后再算指标。
-插值只改 GT，预测原样保留。
+GT keypoints missing annotation (empty csv cells) are linearly interpolated per identity from the nearest valid frames before computing metrics.
+Interpolation only changes GT; predictions are kept as-is.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ EDGES = [
 TRACK_NAMES = ["worm1", "worm2", "worm3", "worm4", "worm5", "worm6"]
 N_INDIV = 6
 SEGS = ["seq1", "seq2", "seq3", "seq4", "seq5"]
-# 原始帧目录是数字 1..5（{DATA_WORM}/{i}/1/），与段名 seq{i} 对应
+# The original frame directories are numbered 1..5 ({DATA_WORM}/{i}/1/), corresponding to sequence name seq{i}
 RAW_DIR = {f"seq{i}": str(i) for i in range(1, 6)}
 
 
@@ -50,10 +50,10 @@ def build_skeleton() -> Skeleton:
 
 
 def parse_gt_csv(path: Path) -> Dict[str, np.ndarray]:
-    """DLC-style 多动物 csv -> {filename: (6, 3, 2) array with NaN for missing}。
+    """DLC-style multi-animal csv -> {filename: (6, 3, 2) array with NaN for missing}.
 
-    兼容两种列名：原始 1.csv 的 ``point1/1``（斜杠）与 pooled train_labels.csv
-    的 ``point1-1``（连字符）。
+    Supports two column naming styles: the original 1.csv uses ``point1/1`` (slash) while the
+    pooled train_labels.csv uses ``point1-1`` (hyphen).
     """
     with path.open(encoding="utf-8-sig") as f:
         rows = list(csv.reader(f))
@@ -95,7 +95,7 @@ def parse_gt_csv(path: Path) -> Dict[str, np.ndarray]:
 
 
 def _time_from_name(name: str) -> float:
-    """文件名零填充帧号 -> 时间（兼容 frame_000000.png 与 000000.png）。"""
+    """Zero-padded frame number in the file name -> time (works with both frame_000000.png and 000000.png)."""
     stem = Path(name).stem
     token = stem.rsplit("_", 1)[-1] if "_" in stem else stem
     try:
@@ -109,11 +109,11 @@ def interpolate_one_track(
     times: np.ndarray,
     max_gap: Optional[float] = None,
 ) -> Tuple[np.ndarray, int]:
-    """单只动物 (T, K, 2)：缺测关键点按时间补全。
+    """Single animal (T, K, 2): fill in missing keypoints along time.
 
-    两侧都有有效帧：线性插值。只有一侧（段首/段尾）：抄最近那一帧的坐标。
-    一个点只要 x 或 y 非有限就整点当作缺失，x/y 共用同一对支撑，避免只补了一维。
-    max_gap 限制支撑跨度（与 times 同一单位）；单侧抄近邻时看 |t-t_near|。
+    Valid frames on both sides: linear interpolation. Only one side (start/end of the sequence): copy the nearest frame's coordinates.
+    A point counts as missing as soon as x or y is non-finite, and x/y share the same support pair so only one dimension is never filled.
+    max_gap limits the support span (same unit as times); for single-sided nearest copying it checks |t-t_near|.
     """
     out = np.array(pts, dtype=np.float64, copy=True)
     n_filled = 0
@@ -156,7 +156,7 @@ def interpolate_instance_tensor(
     times: np.ndarray,
     max_gap: Optional[float] = None,
 ) -> Tuple[np.ndarray, dict]:
-    """pts (T, N, K, 2) 逐个体插值。返回补后的数组和计数。"""
+    """pts (T, N, K, 2) interpolated per individual. Returns the filled array and the counts."""
     if pts.ndim != 4:
         raise ValueError(f"expected (T, N, K, 2), got {pts.shape}")
     out = pts.copy()
@@ -202,7 +202,7 @@ def build_gt_labels(
             raise FileNotFoundError(f"No test_frames for {seg} under {split_root}")
         frames_file = cands[0]
 
-    # 原始布局：{DATA_WORM}/{数字目录}/1.csv 标注；{数字目录}/1/frame_XXXXXX.png 帧
+    # Original layout: {DATA_WORM}/{numeric dir}/1.csv annotations; {numeric dir}/1/frame_XXXXXX.png frames
     seg_root = data_worm / RAW_DIR[seg]
     frame_dir = seg_root / "1"
     gt_map = parse_gt_csv(seg_root / "1.csv")
@@ -454,10 +454,13 @@ def interpolate_pred_tracks(
     pred_labels: Labels,
     max_gap: Optional[float] = None,
 ) -> Tuple[Labels, dict]:
-    """只在 SLEAP 预测上、沿预测自己的 track 补已有实例上的缺失关键点。不用 GT。
+    """Fill missing keypoints on existing instances of SLEAP predictions only, along each
+    prediction's own track. Does not use GT.
 
-    每条 track 的每个部位：中间缺的线性插值，端点抄近邻。没有 track 的实例原样保留。
-    某条 track 在该帧没有实例时不补，避免把短轨迹刷到整段测试集。
+    For every body part of every track: interior gaps are linearly interpolated, endpoints copy
+    the nearest neighbor. Instances without a track are kept as-is.
+    Nothing is filled when a track has no instance on that frame, so short tracks are not
+    stretched across the whole test set.
     """
     lfs_in = sorted(pred_labels.labeled_frames, key=lambda lf: lf.frame_idx)
     if not lfs_in:
@@ -506,8 +509,8 @@ def interpolate_pred_tracks(
 
     times = np.asarray(frame_idxs, dtype=np.float64)
     filled, _ = interpolate_instance_tensor(pred_pts, times, max_gap=max_gap)
-    # 只补「这一帧这条 track 已经有实例、但某个部位是 NaN」的点。
-    # 某条 track 没出现的帧保持空，不整段造出新实例。
+    # Only fill points where "this track already has an instance on this frame but some body part is NaN".
+    # Frames where a track is absent stay empty; no new instances are fabricated for the whole sequence.
     inst_exists = np.isfinite(pred_pts).all(axis=-1).any(axis=-1)
     was_nan = ~np.isfinite(pred_pts).all(axis=-1)
     now_ok = np.isfinite(filled).all(axis=-1)
@@ -559,21 +562,13 @@ IMAGE_WH = (614, 612)
 def hungarian_rmse(
     gt_labels: Labels, pred_labels: Labels, image_wh: Tuple[int, int] = IMAGE_WH
 ) -> dict:
-    """项目原有 DLC 口径：逐帧做匈牙利一一匹配，统计所有共同可见关键点的平方误差。
+    """The project's original DLC definition: per-frame Hungarian one-to-one matching, accumulating the squared error of all jointly visible keypoints.
 
-    与 OKS 贪心匹配的区别是不设相似度阈值——只要该帧有预测，每个真值实例都会被配到
-    一个预测实例上。OKS 贪心会把相似度过低的配对判为漏检并整个丢弃，等于把最难的
-    样本从 RMSE 里摘掉，导致定位越差的方法分母越小。这里保留这些配对，让 RMSE 覆盖
-    全部真值可见点，代价是身份错配会以两鼠间距的量级计入误差（这正是它应有的惩罚）。
+    The difference from OKS greedy matching is that no similarity threshold is applied -- as long as the frame has predictions, every GT instance is paired with a predicted instance. OKS greedy matching treats pairs with low similarity as misses and drops them entirely, effectively removing the hardest samples from RMSE, so the worse the localization the smaller the denominator. Here those pairs are kept so RMSE covers all GT-visible points; the price is that identity mismatches count at the scale of the inter-animal distance (which is exactly the penalty they deserve).
 
-    分母口径统一为「真值可见点」：GT 有标注但预测缺失的点计入 n_gt_visible_points
-    却无法贡献距离，因此 coverage 会低于 100%，需一并报告。
+    The denominator is unified as "GT-visible points": points that GT annotated but the prediction missed count into n_gt_visible_points while contributing no distance, so coverage will be below 100% and must be reported alongside.
 
-    预测坐标先裁剪到图像范围。SLEAP 在 centroid 阈值为 0 时会被迫为画面中并不存在的
-    第三只鼠输出一个噪声峰，积分细化在近乎全零的热图上做加权质心会数值发散，坐标可达
-    图像外数倍远（实测 -1961..2335），单点误差 2850px 远超对角线 1120px。裁剪后误差
-    仍然很大，如实反映这次检测失败，但不会让一个数值发散的点主导整段的 RMSE。
-    DLC 的框由 RPN 生成，本就落在图像内，裁剪对它无影响。
+    Prediction coordinates are clipped to the image range first. When the centroid threshold is 0, SLEAP is forced to output a noise peak for a non-existent third mouse in the frame; integral refinement taking a weighted centroid over a nearly all-zero heatmap diverges numerically, with coordinates reaching several times beyond the image (measured -1961..2335), a single-point error of 2850px far exceeding the 1120px diagonal. Clipping keeps the error large, faithfully reflecting this detection failure, without letting one diverging point dominate the whole sequence's RMSE. DLC boxes are generated by the RPN and already lie inside the image, so clipping does not affect them.
     """
     w, h = image_wh
     lo = np.array([0.0, 0.0])
@@ -651,11 +646,12 @@ def evaluate(gt_labels: Labels, pred_labels: Labels, oks_stddev: float) -> dict:
     finite = dists[~np.isnan(dists)]
     voc = metrics["voc_metrics"]
 
-    # RMSE 只在 OKS 匹配成功的实例对上计算，漏检实例的关键点根本不进入 dists。
-    # 漏检率高的方法等于把最难的样本排除在外，RMSE 反而可能好看，所以必须同时
-    # 报告覆盖率：参与 RMSE 的点数 / 真值可见点总数。
+    # RMSE is computed only over instance pairs that OKS matched successfully; keypoints of
+    # missed instances never enter dists. A method with a high miss rate effectively excludes the
+    # hardest samples and may look better on RMSE, so coverage must be reported too: points used
+    # in RMSE / total GT-visible points.
     def _visible(match_inst) -> int:
-        # Evaluator 把 sio.Instance 包在 MatchInstance 里。
+        # The Evaluator wraps sio.Instance in MatchInstance.
         inst = getattr(match_inst, "instance", match_inst)
         pts = inst.numpy()[:, :2]
         return int(np.sum(~np.isnan(pts).any(axis=1)))
@@ -714,10 +710,10 @@ def main() -> None:
     p.add_argument(
         "--no-interpolate-missing",
         action="store_true",
-        help="不补 GT 缺标点（默认补；RMSE/HOTA 主链路本身用原始可见点）",
+        help="Do not fill GT missing points (filling is the default; the RMSE/HOTA main path itself uses raw visible points)",
     )
     p.add_argument("--interp-max-gap", type=float, default=None)
-    p.add_argument("--eloftr-tag", default=None, help="EloFTR match 目录时间戳（默认取最新）")
+    p.add_argument("--eloftr-tag", default=None, help="EloFTR match directory timestamp (default: latest)")
     p.add_argument("--out-csv", type=Path, required=True)
     args = p.parse_args()
 
@@ -785,7 +781,7 @@ def main() -> None:
                     "n_gt_instances": sum(r["n_gt_instances"] for r in per_seg.values()),
                     "n_matched": sum(r["n_matched"] for r in per_seg.values()),
                     "n_missed": sum(r["n_missed"] for r in per_seg.values()),
-                    # 合并各段的匈牙利 RMSE 时按点数加权平方，不能直接平均。
+                    # When merging the Hungarian RMSE of each sequence, weight the squares by point count; a plain average is not valid.
                     "hung_rmse": float(
                         np.sqrt(
                             sum(

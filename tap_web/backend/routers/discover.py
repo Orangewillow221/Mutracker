@@ -1,7 +1,9 @@
-"""浏览服务器上的视频文件 / 帧目录候选。
+"""Browse video files / frame directory candidates on the server.
 
-Web 服务跑在服务器上、浏览器在用户本地，没法用 HTML <input type=file> 把几十 GB 的视频
-或几十万张图片 POST 过来。让后端"扫描一组白名单根目录"，前端把候选做成下拉选择器。
+The web service runs on the server while the browser is local to the user, so an HTML
+<input type=file> cannot POST tens of GB of video or hundreds of thousands of images.
+Instead the backend "scans a set of whitelisted root directories" and the frontend
+turns the candidates into dropdown selectors.
 """
 from __future__ import annotations
 
@@ -15,20 +17,22 @@ from .. import configs as _cfg
 
 router = APIRouter()
 
-# 扩展名白名单（小写匹配）
+# Extension whitelist (matched lowercase)
 _FRAME_EXTS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
 _VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v", ".mpg", ".mpeg", ".ts"}
 
-# 允许用户传的根目录（绝对路径）；没传 root 时用默认集合。
-# 系统根 / /etc /usr /proc /sys 等一律禁止——防止意外扫几十万文件卡住服务。
+# Root directories the user is allowed to pass (absolute paths); the default set is
+# used when no root is given.
+# System roots such as / /etc /usr /proc /sys are always forbidden, to prevent an
+# accidental scan of hundreds of thousands of files from stalling the service.
 _FORBIDDEN_ROOTS = {"/", "/etc", "/usr", "/usr/local", "/var", "/proc", "/sys", "/run",
                     "/boot", "/dev", "/srv", "/mnt"}
 
-# 允许的白名单前缀：root 必须是其中之一或其子路径
+# Allowed whitelist prefixes: root must be one of them or a path beneath it
 _ALLOWED_PREFIXES = [
-    str(_cfg.DEFAULT_WORKSPACE.parent),   # 仓库根（workspace 和 outputs 都在这）
-    "/mnt/vdc1",                           # 服务器上最常放数据的位置
-    str(Path.home()),                      # 用户 home
+    str(_cfg.DEFAULT_WORKSPACE.parent),   # repo root (both workspace and outputs live here)
+    "/mnt/vdc1",                           # the most common data location on the server
+    str(Path.home()),                      # user home
 ]
 
 
@@ -37,7 +41,7 @@ def _is_root_allowed(root: Path) -> bool:
     s = str(root)
     if s in _FORBIDDEN_ROOTS:
         return False
-    # 必须以某个白名单前缀开头
+    # Must start with one of the whitelist prefixes
     for pref in _ALLOWED_PREFIXES:
         if s == pref or s.startswith(pref + "/"):
             return True
@@ -45,22 +49,23 @@ def _is_root_allowed(root: Path) -> bool:
 
 
 def _default_roots() -> List[str]:
-    """默认扫描的根目录列表（必须是真实存在且可访问的）。
+    """Default list of root directories to scan (must really exist and be accessible).
 
-    候选扫描只递归一层子目录，所以把真正会放数据的目录列出来，
-    而不是扫 `/mnt/vdc1` 这样的大根——否则第一层子目录里只有用户 home，
-    里面再深层的帧/视频都被漏掉。
+    Candidate scanning only recurses one subdirectory level, so the directories that
+    actually hold data are listed rather than a big root like `/mnt/vdc1` -- otherwise
+    the first level only contains user homes, and the frames/videos deeper inside them
+    would be missed.
     """
     roots: List[str] = []
-    # 1. 仓库 workspace 下各项目的 data/（项目自带的导入）
+    # 1. Each project's data/ under the repo workspace (project-imported data)
     roots.append(str(_cfg.DEFAULT_WORKSPACE))
-    # 2. 仓库 outputs 下各项目的 segmentation/（分割产物里就有帧）
+    # 2. Each project's segmentation/ under the repo outputs (segmentation artifacts contain frames)
     roots.append(str(_cfg.DEFAULT_WORKSPACE.parent / "outputs"))
-    # 3. 用户 home + 其下常见数据目录
+    # 3. User home + common data directories under it
     for extra in [str(Path.home()), str(Path.home() / "data"),
                   str(Path.home() / "datasets")]:
         roots.append(extra)
-    # 4. /mnt/vdc1 下一级（服务器上最常放数据的位置）
+    # 4. One level under /mnt/vdc1 (the most common data location on the server)
     if Path("/mnt/vdc1").is_dir():
         try:
             for e in os.listdir("/mnt/vdc1"):
@@ -75,11 +80,11 @@ def _default_roots() -> List[str]:
 
 
 def _scan(root: Path, kind: str) -> List[Dict[str, Any]]:
-    """扫一个根目录下的候选。
+    """Scan one root directory for candidates.
 
-    递归一层子目录：
-      - 子目录内含图片后缀 → kind='frames'
-      - 根目录直接含视频文件 → kind='video'
+    Recurses one subdirectory level:
+      - subdirectory containing image suffixes -> kind='frames'
+      - root directory directly containing video files -> kind='video'
     """
     out: List[Dict[str, Any]] = []
     root = Path(root)
@@ -118,16 +123,17 @@ def _scan(root: Path, kind: str) -> List[Dict[str, Any]]:
                     })
         except OSError:
             continue
-    # 帧目录在前、视频在后；同名按 mtime 降序（最近用过的排前面）
+    # Frame directories first, videos after; within each, descending mtime (most recently used first)
     out.sort(key=lambda x: (0 if x["kind"] == "frames" else 1, -x["mtime"], x["name"]))
     return out
 
 
 def _dir_has_frames(d: Path, max_probe: int = 32) -> tuple[bool, int]:
-    """判断一个目录里是否有图片文件。
+    """Check whether a directory contains image files.
 
-    为了不被超大目录（几十万帧）卡主：只扫 max_probe 个条目。
-    返回 (有图片, 粗略计数——实际文件数，扫不全就返回 'large')。
+    To avoid being blocked by huge directories (hundreds of thousands of frames), only
+    max_probe entries are scanned.
+    Returns (has images, rough count -- the actual file count, or 'large' when the scan was incomplete).
     """
     try:
         it = os.scandir(d)
@@ -138,7 +144,7 @@ def _dir_has_frames(d: Path, max_probe: int = 32) -> tuple[bool, int]:
     with it:
         for i, e in enumerate(it):
             if i >= max_probe:
-                return found, -1      # 太多了，够了
+                return found, -1      # too many, that is enough
             if e.is_file(follow_symlinks=False) and Path(e.name).suffix.lower() in _FRAME_EXTS:
                 found = True
             try:
@@ -151,17 +157,17 @@ def _dir_has_frames(d: Path, max_probe: int = 32) -> tuple[bool, int]:
 
 @router.get("/browse")
 def browse(root: Optional[str] = None, kind: str = "all", project: Optional[str] = None):
-    """列出某根目录下的视频文件 / 帧目录候选。
+    """List video files / frame directory candidates under a root directory.
 
     Query params:
-      root:    绝对路径。可选；传了就只扫这个根（需在白名单前缀下）。
-      project: 项目名。可选；未传 root 时默认扫该项目的 data/ 目录
-               （约定放视频 / 帧文件夹的位置，不存在会自动创建）。
-      kind:    all | frames | video。默认 all。
+      root:    absolute path. Optional; when given only this root is scanned (must be under a whitelist prefix).
+      project: project name. Optional; when root is not given, that project's data/ directory is scanned by default
+               (the conventional place for videos / frame folders; created automatically if missing).
+      kind:    all | frames | video. Default all.
 
-      root 和 project 都没传时，回退到默认集合（工作区 + /mnt/vdc1 等）。
+      When neither root nor project is given, it falls back to the default set (workspace + /mnt/vdc1, etc.).
 
-    返回：{ roots: [str], candidates: [{path, name, kind, n_items, mtime}] }
+    Returns: { roots: [str], candidates: [{path, name, kind, n_items, mtime}] }
     """
     if kind not in ("all", "frames", "video"):
         raise HTTPException(400, f"kind must be all | frames | video, got {kind!r}")
@@ -178,8 +184,9 @@ def browse(root: Optional[str] = None, kind: str = "all", project: Optional[str]
             )
         roots = [r]
     elif project:
-        # 默认扫当前项目的 data/ 目录（放视频 / 帧文件夹的约定位置），
-        # 避免扫整个 workspace 或 /mnt 这种大根。不存在就先建好，给用户一个明确落点。
+        # Scan the current project's data/ directory by default (the conventional place
+        # for videos / frame folders), avoiding scanning the whole workspace or a big root
+        # like /mnt. Create it first if missing to give the user a clear landing spot.
         proj = _cfg.Workspace().get_project(project)
         if proj is not None:
             proj.data.mkdir(parents=True, exist_ok=True)
@@ -200,7 +207,7 @@ def browse(root: Optional[str] = None, kind: str = "all", project: Optional[str]
             skipped.append(f"{r}: {e.detail}")
         except Exception as e:
             skipped.append(f"{r}: {e}")
-    # 去重（不同根下重复条目罕见，但保险）
+    # Deduplicate (duplicate entries across roots are rare, but be safe)
     seen = set()
     cands = []
     for c in all_cands:

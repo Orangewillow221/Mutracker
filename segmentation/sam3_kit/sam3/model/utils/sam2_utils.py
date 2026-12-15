@@ -42,7 +42,7 @@ class AsyncVideoFrameLoader:
         self.img_paths = img_paths
         self.image_size = image_size
         self.offload_video_to_cpu = offload_video_to_cpu
-        # 以 fp16 存储帧（每帧 ~6.1MB，而非 fp32 的 12.2MB / float64 的 24.4MB）
+        # Store frames as fp16 (~6.1MB per frame instead of 12.2MB for fp32 / 24.4MB for float64)
         self.img_mean = img_mean.half() if torch.is_tensor(img_mean) else img_mean
         self.img_std = img_std.half() if torch.is_tensor(img_std) else img_std
         # items in `self.images` will be loaded asynchronously

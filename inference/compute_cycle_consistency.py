@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
-"""循环一致性后处理：给已有预测生成 *_cycle.txt 遮挡标记 sidecar。
+"""Cycle-consistency post-processing: generate *_cycle.txt occlusion sidecars for
+existing predictions.
 
-对每个帧 B、每个 ID：
-  1) 读已有 frameB_<L>_id_XX_pred.txt（原分辨率坐标，可能含 nan）
-  2) 用与推理完全相同的方式构造输入（blackout 其他 ID + 背景填充 + 描边 → resize 832）
-  3) 反向匹配：image0=B（keypoints0 = pred_B@832）、image1=anchor
-  4) cycle[k] = ||anchor_kpt[k]@832 - back_projection[k]||（832 像素空间）
+For every frame B and every ID:
+  1) read the existing frameB_<L>_id_XX_pred.txt (original-resolution coordinates, may contain nan)
+  2) build the input exactly the same way as inference (black out other IDs + background fill + edge -> resize 832)
+  3) backward matching: image0=B (keypoints0 = pred_B@832), image1=anchor
+  4) cycle[k] = ||anchor_kpt[k]@832 - back_projection[k]|| (832 pixel space)
 
-cycle 越大表示回投没有回到锚点位置 —— 典型原因是被遮挡或匹配到了错误的个体。
-输出 <pred_root>/id_XX/frameB_<L>_id_XX_cycle.txt（每行一个浮点，行序与 pred.txt 一致；
-nan 表示该点本来就是 nan 或反向匹配未返回）。
+A larger cycle means the back-projection did not return to the anchor position -- typically
+because the point is occluded or matched to the wrong individual.
+Outputs <pred_root>/id_XX/frameB_<L>_id_XX_cycle.txt (one float per line, line order matches
+pred.txt; nan means the point was already nan or the backward match returned nothing).
 
-**不修改任何已有 pred/mconf 文件**，只新增 sidecar，可随时删除重算。
+**Does not modify any existing pred/mconf file**, it only adds sidecars, which can be deleted
+and recomputed at any time.
 
-帧号约定与推理一致：pred 文件名里的 L 是 0 起逻辑帧号，按【排序位置】对应帧文件与
-mask（SAM3 生成的 mask frame_idx = 帧文件排序位置），不依赖文件名里的数字。
+Frame numbering matches inference: the L in the pred filename is a 0-based logical frame
+index, mapped by [sorted position] to frame files and masks (SAM3 mask frame_idx = frame file
+sort position), independent of the numbers in the file names.
 
-来源：cycle_consist_postprocess_pack
-      scripts/compute_cycle_consistency.py（已适配本仓库目录结构与参数）
+Origin: cycle_consist_postprocess_pack
+        scripts/compute_cycle_consistency.py (adapted to this repo's layout and arguments)
 """
 from __future__ import annotations
 
@@ -34,7 +38,8 @@ import torch
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
-# 复用推理脚本里的预处理 helper，保证反向匹配输入与正向完全一致
+# Reuse the preprocessing helpers from the inference script so backward-matching inputs are
+# exactly identical to the forward ones
 _INF_DIR = Path(__file__).resolve().parent
 if str(_INF_DIR) not in sys.path:
     sys.path.insert(0, str(_INF_DIR))
@@ -59,7 +64,7 @@ _FRAME_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
 
 
 def list_frame_files(frames_dir: Path) -> List[Path]:
-    """帧文件按文件名排序；mask frame_idx / pred 逻辑帧号都等于这里的下标。"""
+    """Frame files are sorted by file name; mask frame_idx / pred logical frame index equal that index here."""
     return sorted(p for p in frames_dir.iterdir()
                   if p.is_file() and p.suffix.lower() in _FRAME_EXTS)
 
@@ -124,9 +129,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--blackout_other_ids", action="store_true")
     p.add_argument("--other_id_fill", choices=["black", "bg_mean", "bg_image"], default="black")
     p.add_argument("--background_path", default=None,
-                   help="other_id_fill=bg_image 时使用的纯净背景（与推理一致），缺失回退 bg_mean")
+                   help="Clean background used when other_id_fill=bg_image (same as inference); falls back to bg_mean if missing")
     p.add_argument("--blackout_dilate_px", type=int, default=2,
-                   help="填充前被抹掉 mask 的膨胀像素（与推理一致，默认 2）")
+                   help="Dilation in pixels applied to erased masks before filling (same as inference, default 2)")
     p.add_argument("--no_draw_edge_input", action="store_true")
     p.add_argument("--edge_value", type=int, default=0)
     p.add_argument("--edge_width", type=int, default=2)
@@ -137,7 +142,7 @@ def build_input(gray: np.ndarray, mask: np.ndarray, masks_dir: Path, mask_idx: i
                 obj_id: int, ids: List[int], args, fill: float,
                 target_size: Tuple[int, int],
                 fill_img: Optional[np.ndarray] = None) -> np.ndarray:
-    """构造单只个体的模型输入（与推理脚本逐行同构）。"""
+    """Build the model input for a single individual (line-by-line isomorphic to the inference script)."""
     img = gray.copy()
     if args.blackout_other_ids:
         for oid in ids:
@@ -154,7 +159,7 @@ def build_input(gray: np.ndarray, mask: np.ndarray, masks_dir: Path, mask_idx: i
         mask_r = cv2.resize((mask > 0).astype(np.uint8), target_size,
                             interpolation=cv2.INTER_NEAREST)
     if not args.no_draw_edge_input:
-        # 与训练一致：描边在 832 空间做，宽度由同一个 edge_width 控制
+        # Same as training: edges are drawn in 832 space, width controlled by the same edge_width
         img_r = draw_edge_on_gray(img_r, mask_r, edge_value=int(args.edge_value),
                                   edge_width=int(args.edge_width))
     if args.masked_only:
@@ -181,13 +186,14 @@ def main() -> int:
     ids: List[int] = [int(x.strip()) for x in args.ids.split(",") if x.strip()]
     kpts_by_id = parse_id_points(args.id_points)
     try:
-        # 模板标注更新时间：比它旧的 cycle 文件一律视为过期（改了模板/ID 后必须重算）
+        # Template annotation mtime: any cycle file older than this is considered stale
+        # (changing the template/IDs requires a recompute)
         tpl_mtime = Path(args.id_points).stat().st_mtime
     except OSError:
         tpl_mtime = 0.0
     shared_template = bool(args.shared_template)
 
-    # ── 模型 ──
+    # ── Model ──
     from src.config.default import get_cfg_defaults
     from src.lightning.lightning_loftr_rmse import PL_LoFTR
 
@@ -211,12 +217,15 @@ def main() -> int:
     imgA_orig = read_gray(frame_files[anchor_frame])
     original_size = (imgA_orig.shape[1], imgA_orig.shape[0])
 
-    # 与推理完全一致：pred 文件按 mask ID 命名，锚点按标注 ID 命名，两者可能对不上。
-    # 推理侧靠 align_ids_to_mask_ids 重映射；这里必须做同样的对齐，否则会把
-    # "正常的 ID 重映射" 误判成遮挡（回投距离会大几百像素）。
+    # Exactly like inference: pred files are named by mask ID while anchors are named by
+    # annotation ID, so the two may not line up. The inference side remaps via
+    # align_ids_to_mask_ids; the same alignment must be done here, otherwise a
+    # "normal ID remap" would be misjudged as occlusion (the back-projection distance
+    # would be hundreds of pixels off).
     if int(args.auto_align_ids):
         if shared_template:
-            # 单模板只有一份点，未标注 ID 默认映射自己会与对齐结果撞车
+            # A single template has only one set of points; unannotated IDs mapping to
+            # themselves would collide with the alignment result
             _template_src_id = next(iter(kpts_by_id)) if len(kpts_by_id) == 1 else None
             kpts_by_id = align_shared_template_id(
                 kpts_by_id, ids, masks_dir, anchor_mask_idx)
@@ -234,14 +243,15 @@ def main() -> int:
                 gui_notice("id_auto_align", f"{pred_root.name}:multi:{mapping}",
                            video=pred_root.name, mode="multi", mapping=mapping)
 
-    # 单模板模式：只用那一只的图/点做基准，逐实例比较
+    # Single-template mode: use only that animal's image/points as reference, comparing instance by instance
     if shared_template:
         if len(kpts_by_id) != 1:
             raise SystemExit(f"--shared_template requires exactly 1 ID in --id_points, got {len(kpts_by_id)}")
         anchor_ids: List[int] = [next(iter(kpts_by_id))]
     else:
-        # ids 是预测目录里的实例 ID（可能已被推理侧 auto-align 从标注 ID 重映射过），
-        # 只有拿得到锚点的实例才能算回投距离
+        # ids are the instance IDs in the prediction directory (possibly already remapped
+        # from annotation IDs by the inference-side auto-align); only instances that have
+        # anchor points can have a back-projection distance
         anchor_ids = [i for i in ids if i in kpts_by_id]
         missing = [i for i in ids if i not in kpts_by_id]
         if missing:
@@ -252,7 +262,7 @@ def main() -> int:
                 f"(anchor annotation IDs: {sorted(kpts_by_id)})")
     tmpl_of: Dict[int, int] = {i: (anchor_ids[0] if shared_template else i) for i in ids}
 
-    # ── 锚点图输入（每个 ID 一张 832 输入 + 832 空间锚点坐标）──
+    # ── Anchor image inputs (one 832 input per ID + anchor coordinates in 832 space) ──
     fill_anchor = 0.0
     bg_anchor: Optional[np.ndarray] = None
     if args.blackout_other_ids and args.other_id_fill in ("bg_mean", "bg_image"):
@@ -282,7 +292,7 @@ def main() -> int:
         anchor_kpts_832[oid] = resize_points(
             kpts_by_id[oid], original_size, target_size).astype(np.float64)
 
-    # ── 待处理帧：直接扫 pred 文件，按逻辑帧号排序 ──
+    # ── Frames to process: scan the pred files directly, sorted by logical frame index ──
     todo: List[int] = []
     for oid in ids:
         d = pred_root / f"id_{oid:02d}"
@@ -294,9 +304,9 @@ def main() -> int:
             except (IndexError, ValueError):
                 continue
     todo = sorted(set(todo))
-    # 默认覆盖整段视频（anchor 之前的帧也要做反向匹配）。
-    # 之前默认 anchor_frame + 1，导致 anchor 之前的预测没有 cycle sidecar，
-    # 可视化时那些帧永远不会被判为遮挡。
+    # Cover the whole clip by default (frames before the anchor also need backward matching).
+    # The old default was anchor_frame + 1, which left predictions before the anchor without
+    # a cycle sidecar, so those frames could never be flagged as occluded during visualization.
     start_frame = args.start_frame if args.start_frame is not None else 0
     end_frame = args.end_frame if args.end_frame is not None else (len(frame_files) - 1)
     frame_seq = [f for f in todo
@@ -315,8 +325,9 @@ def main() -> int:
             oid: pred_root / f"id_{oid:02d}" / f"frameB_{logical:06d}_id_{oid:02d}_cycle.txt"
             for oid in ids
         }
-        # 断点续跑：只有 cycle 文件比本帧 pred 和模板标注都新才跳过，
-        # 否则重跑推理/改模板后旧结果会被静默沿用（曾表现为"重跑一次结果没变"）
+        # Resume support: skip only if the cycle file is newer than both this frame's pred
+        # and the template annotation; otherwise stale results would be silently reused after
+        # re-running inference or changing the template (once seen as "re-running changed nothing")
         ref_mtime = tpl_mtime
         for oid in ids:
             pp = pred_root / f"id_{oid:02d}" / f"frameB_{logical:06d}_id_{oid:02d}_pred.txt"
@@ -351,7 +362,8 @@ def main() -> int:
                 bg_b = background_fill_for(imgB_orig, args.background_path)
 
         for oid in ids:
-            # 帧侧按实例 ID 取 pred/mask；模板侧（anchor 图与基准点）按 tmpl_of 映射
+            # Frame side takes pred/mask by instance ID; template side (anchor image and
+            # reference points) is looked up through the tmpl_of mapping
             tpl = tmpl_of[oid]
             if tpl not in anchor_inputs:
                 continue

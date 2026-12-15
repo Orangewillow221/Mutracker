@@ -398,12 +398,12 @@ def compute_supervision_fine_ours(data, config, logger=None):
     device = data['image0'].device
     N, _, H0, W0 = data['image0'].shape
 
-    # 获取 coarse-level 匹配
+    # Get coarse-level matches
     b_ids, i_ids, j_ids = data['b_ids'], data['i_ids'], data['j_ids']
     m = b_ids.shape[0]
 
     if m == 0:
-          # 没有 coarse 匹配
+          # No coarse matches
         data.update({
           'conf_matrix_f_gt': torch.zeros(m, WW, WW, device=device),
           'expec_f': torch.zeros(1, 2, device=device),
@@ -423,10 +423,10 @@ def compute_supervision_fine_ours(data, config, logger=None):
         dim=1
     ).float()  # [M', 2]
 
-    mkpts0_c = mkpts0_c_grid * scale_c  # [M', 2] - coarse匹配点的像素坐标
+    mkpts0_c = mkpts0_c_grid * scale_c  # [M', 2] - pixel coordinates of coarse match points
     mkpts1_c = mkpts1_c_grid * scale_c  # [M', 2]
 
-    # 获取 GT keypoints
+    # Get GT keypoints
     kpt0 = data['keypoints0']  # List[Tensor[N_i, 2]]
     kpt1 = data['keypoints1']  # List[Tensor[N_i, 2]]
     kpt_ids = data['gt_kpt_ids']  # [m]
@@ -507,7 +507,7 @@ def compute_supervision_fine_ours(data, config, logger=None):
         "j_ids_f_dj": j_ids_f_dj,
     })
 
-    # 构建 conf_matrix_f_gt
+    # Build conf_matrix_f_gt
     conf_matrix_f_gt = torch.zeros(m, WW, WW, device=device, dtype=torch.bool)
     j_ids_f = j_ids_f_di * W + j_ids_f_dj
     conf_matrix_f_gt[v_idx, i_ids_f, j_ids_f] = 1

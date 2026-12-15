@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""离线 ID 交换检测与修复（后处理，不接触 SAM3）。
+"""Offline ID swap detection and repair (post-processing, does not touch SAM3).
 
-用法:
-    python3 fix_id_swaps.py <mask_dir>                      # 修复，输出到 <mask_dir>_swapfix
-    python3 fix_id_swaps.py <mask_dir> --report-only        # 只报告，不写文件
-    python3 fix_id_swaps.py <mask_dir> --inplace            # 原地替换（先写临时目录再整体替换）
-    可选: --close-scale --window --confirm --max-look --min-speed
+Usage:
+    python3 fix_id_swaps.py <mask_dir>                      # fix, output to <mask_dir>_swapfix
+    python3 fix_id_swaps.py <mask_dir> --report-only        # report only, write no files
+    python3 fix_id_swaps.py <mask_dir> --inplace            # replace in place (write to a temp dir, then swap)
+    Optional: --close-scale --window --confirm --max-look --min-speed
 
-原理:
-    1. 读取全部 mask，计算每 ID 逐帧质心/面积
-    2. 找出所有"接近事件"(两 ID 质心距离 < close_scale * 体长)
-    3. 事件前 window 帧估计各自平均速度（只用事件前数据，不受污染）
-    4. 事件后 max_look 帧内，若两 ID 的累计位移连续 confirm 帧
-       都更符合"对方速度"的外推（双向违反）-> 判定 ID 交换
-    5. 按时间组合全部交换事件的置换，重写受影响帧的 mask 文件
+Principle:
+    1. Read all masks, compute per-ID per-frame centroid/area
+    2. Find all "approach events" (two IDs' centroid distance < close_scale * body length)
+    3. Estimate each ID's average velocity from the `window` frames before the event
+       (only pre-event data, so it is uncontaminated)
+    4. Within `max_look` frames after the event, if the cumulative displacement of both
+       IDs matches "the other one's velocity" extrapolation for `confirm` consecutive
+       frames (bidirectional violation) -> declare an ID swap
+    5. Compose the permutations of all swap events in time order and rewrite the mask
+       files of the affected frames
 """
 
 import argparse
@@ -29,7 +32,7 @@ PAT = re.compile(r"frame_(\d{6})_id_(\d+)\.png$")
 
 
 def load_masks(mask_dir):
-    """返回 ids, frames, cent[(fr,oid)]->xy|None, area[(fr,oid)]->int"""
+    """Return ids, frames, cent[(fr,oid)]->xy|None, area[(fr,oid)]->int"""
     ids, frames, files = set(), set(), {}
     for fn in os.listdir(mask_dir):
         m = PAT.match(fn)
@@ -53,17 +56,18 @@ def load_masks(mask_dir):
                 cent[(fr, oid)] = np.array([xs.mean(), ys.mean()], dtype=np.float64)
                 area[(fr, oid)] = int(len(xs))
         if (k + 1) % 2000 == 0:
-            print(f"  读取 {k + 1}/{n}", flush=True)
+            print(f"  Reading {k + 1}/{n}", flush=True)
     return ids, frames, cent, area
 
 
 def body_len(med_area):
-    # 用中位面积的 2.5 倍根号估计体长（与 calib 的 major 量级一致）
+    # Estimate body length as 2.5 * sqrt(median area) (same order of magnitude as calib's major)
     return 2.5 * np.sqrt(max(med_area, 1.0))
 
 
 def find_episodes(presence, dist, close_d, max_gap=3):
-    """返回 [(T0, T1)] 接近事件（T0 首个接近帧，T1 最后接近帧），合并间隔<=max_gap"""
+    """Return [(T0, T1)] approach events (T0 first close frame, T1 last close frame),
+    merging gaps <= max_gap"""
     close = [t for t in presence if dist[t] is not None and dist[t] < close_d]
     eps = []
     for t in close:
@@ -75,7 +79,8 @@ def find_episodes(presence, dist, close_d, max_gap=3):
 
 
 def estimate_velocity(cent, area, oid, frames, anchor, window, min_area):
-    """anchor 前 window 帧的平均每帧位移；样本不足或面积太小返回 None"""
+    """Average per-frame displacement over the `window` frames before `anchor`;
+    returns None if there are too few samples or the area is too small"""
     pts, ts = [], []
     f = anchor
     while f in frames and len(ts) < window + 1:
@@ -95,8 +100,8 @@ def estimate_velocity(cent, area, oid, frames, anchor, window, min_area):
 
 
 def step_costs(cent, area, i, j, t0, horizon, min_area, v_i, v_j):
-    """窗口内每帧步长与两个速度的拟合成本。
-    返回 (cost_self, cost_cross): self=各按自己的速度, cross=互换速度。"""
+    """Fit cost of per-frame steps against the two velocities inside the window.
+    Returns (cost_self, cost_cross): self=each keeps its own velocity, cross=velocities swapped."""
     cs_self = cs_cross = 0.0
     n = 0
     for t in range(t0, t0 + horizon):
@@ -117,7 +122,7 @@ def detect_swaps(ids, frames, cent, area, args):
     med_area = float(np.median([a for a in area.values() if a > 0])) if any(
         a > 0 for a in area.values()
     ) else 1.0
-    min_area = 0.15 * med_area  # 面积过小的帧不参与判定
+    min_area = 0.15 * med_area  # frames with too small an area do not participate in the decision
     blen = body_len(med_area)
     close_d = args.close_scale * blen
     print(f"med_area={med_area:.0f} body_len={blen:.1f} close_d={close_d:.1f}")
@@ -131,26 +136,28 @@ def detect_swaps(ids, frames, cent, area, args):
                 continue
             dist = {t: float(np.linalg.norm(cent[(t, i)] - cent[(t, j)])) for t in both}
             for T0, T1 in find_episodes(both, dist, close_d):
-                # 交叉点 Tc = episode 内距离最小帧；一切以它为锚
+                # Crossing point Tc = frame with the smallest distance inside the episode;
+                # everything is anchored on it
                 cand = [t for t in both if T0 <= t <= T1]
                 Tc = min(cand, key=lambda t: dist[t])
                 if dist[Tc] > 0.35 * close_d:
-                    continue  # 只是靠近、没有真正交叉，重标会制造大跳变
+                    continue  # only came close without really crossing; relabeling would create a big jump
                 anchor = Tc - 1
                 if anchor not in frames:
                     continue
-                # 速度在交叉点前估计（未受交换污染）
+                # Velocities are estimated before the crossing point (not polluted by the swap)
                 v_i = estimate_velocity(cent, area, i, frames, anchor, args.window, min_area)
                 v_j = estimate_velocity(cent, area, j, frames, anchor, args.window, min_area)
                 if v_i is None or v_j is None:
                     continue
                 ni, nj = np.linalg.norm(v_i), np.linalg.norm(v_j)
                 if ni < args.min_speed or nj < args.min_speed:
-                    continue  # 速度太小，预测无区分力，跳过（本质歧义）
+                    continue  # speed too low, the prediction has no discriminative power; skip (genuinely ambiguous)
                 dvel = float(np.linalg.norm(v_i - v_j))
                 if dvel < 2.5 or dvel < 0.8 * max(ni, nj):
-                    continue  # 两鱼速度本身不可区分，交换无从谈起（同向同速滤除）
-                # 候选触发: 交叉点后局部步长双向违规连续 confirm 帧
+                    continue  # the two fish are indistinguishable by velocity, so a swap is moot (same direction/speed filtered out)
+                # Candidate trigger: bidirectional local step violations for `confirm`
+                # consecutive frames after the crossing point
                 streak = 0
                 ok = False
                 for t in [x for x in frames if Tc + 1 <= x <= Tc + args.max_look]:
@@ -171,7 +178,7 @@ def detect_swaps(ids, frames, cent, area, args):
                         streak = 0
                 if not ok:
                     continue
-                # 改进量验证: 互换速度拟合必须显著优于各自速度
+                # Improvement check: the swapped-velocity fit must be clearly better than each own velocity
                 cs_self, cs_cross, n = step_costs(
                     cent, area, i, j, Tc + 1, args.verify_horizon, min_area, v_i, v_j)
                 if n < 5 or cs_self <= 0:
@@ -179,14 +186,14 @@ def detect_swaps(ids, frames, cent, area, args):
                 ratio = cs_cross / cs_self
                 if ratio >= args.verify_ratio:
                     continue
-                # 同一对去重: 40 帧内只保留首个事件
+                # Deduplicate the same pair: keep only the first event within 40 frames
                 if any(p == (i, j) and Tc - t0 < 40 for t0, _, p in events):
                     continue
-                print(f"SWAP: ID{i}<->ID{j}  交叉帧={Tc}(d={dist[Tc]:.1f})  "
+                print(f"SWAP: ID{i}<->ID{j}  cross_frame={Tc}(d={dist[Tc]:.1f})  "
                       f"|v{i}|={ni:.1f} |v{j}|={nj:.1f} |dv|={dvel:.1f}  "
-                      f"成本比 cross/self={ratio:.2f} ({n}帧)")
-                # 重标起点: Tc 附近"重标间断和"最小的帧
-                # gap(t) = |P_i(t-1)-P_j(t)| + |P_j(t-1)-P_i(t)|，越小则重标越无缝
+                      f"cost ratio cross/self={ratio:.2f} ({n}f)")
+                # Relabel start point: the frame near Tc with the smallest "relabel gap sum"
+                # gap(t) = |P_i(t-1)-P_j(t)| + |P_j(t-1)-P_i(t)|; the smaller it is, the smoother the relabel
                 best_t, best_gap = Tc, None
                 for t in [x for x in both if Tc - 3 <= x <= Tc + 3]:
                     pi1, pj1 = cent.get((t - 1, i)), cent.get((t - 1, j))
@@ -233,29 +240,30 @@ def main():
     ap.add_argument("--verify-ratio", type=float, default=0.7)
     args = ap.parse_args()
 
-    print(f"读取 {args.mask_dir}")
+    print(f"Reading {args.mask_dir}")
     ids, frames, cent, area = load_masks(args.mask_dir)
-    print(f"IDs={ids}  帧数={len(frames)}")
+    print(f"IDs={ids}  frames={len(frames)}")
 
-    print("\n[1/3] 检测交换事件")
+    print("\n[1/3] Detect swap events")
     events, med_area = detect_swaps(ids, frames, cent, area, args)
     if not events:
-        print("未检测到 ID 交换，无需修复。")
+        print("No ID swaps detected; nothing to fix.")
         if args.report_only:
             return
-        # 仍需输出完整的 swapfix 目录（原样复制）：segment 阶段用它的完整性判断
-        # 是否需要重跑，直接返回会让每次流水线都重新扫描全部 mask
-        # （单只动物时必然检测不到交换）。
+        # A complete swapfix directory must still be produced (verbatim copies): the segment
+        # stage uses its completeness to decide whether a re-run is needed, and returning
+        # early here would make every pipeline scan all masks again (with a single animal a
+        # swap can never be detected).
 
-    print("\n[2/3] 修复前连续性 (max_step, median_step, n)")
+    print("\n[2/3] Continuity before fix (max_step, median_step, n)")
     for oid, s in sorted(continuity_stats(ids, frames, cent).items()):
         print(f"  ID{oid}: max={s[0]:.1f} med={s[1]:.2f} n={s[2]}")
 
     if args.report_only:
-        print("\n(--report-only，未写文件)")
+        print("\n(--report-only, no files written)")
         return
 
-    print("\n[3/3] 重标并写出")
+    print("\n[3/3] Relabel and write")
     out_dir = args.out or (args.mask_dir.rstrip("/") + "_swapfix")
     if args.inplace:
         tmp_dir = args.mask_dir.rstrip("/") + "_swapfix_tmp"
@@ -269,7 +277,7 @@ def main():
         os.makedirs(out_dir)
         target = out_dir
 
-    # 组合置换（按事件时间顺序）
+    # Compose permutations (in event time order)
     events.sort(key=lambda e: e[0])
     live = {}  # orig_id -> current_label
     n_relabel = 0
@@ -299,9 +307,9 @@ def main():
             shutil.rmtree(backup)
         os.rename(args.mask_dir, backup)
         os.rename(tmp_dir, args.mask_dir)
-        print(f"已原地替换；原结果备份在 {backup}")
+        print(f"Replaced in place; original backed up at {backup}")
 
-    # 修复后连续性（用重标后的质心重算）
+    # Continuity after the fix (recomputed with the relabeled centroids)
     cent2 = {}
     for t in frames:
         for oid in ids:
@@ -320,10 +328,10 @@ def main():
             prev = (t, c)
         if steps:
             stats2[new_oid] = (max(steps), float(np.median(steps)))
-    print("修复后连续性 (max_step, median_step)")
+    print("Continuity after fix (max_step, median_step)")
     for oid, s in sorted(stats2.items()):
         print(f"  ID{oid}: max={s[0]:.1f} med={s[1]:.2f}")
-    print(f"\n完成: 重标 {n_relabel} 个文件 -> {target if not args.inplace else args.mask_dir}")
+    print(f"\nDone: relabeled {n_relabel} files -> {target if not args.inplace else args.mask_dir}")
 
 
 if __name__ == "__main__":

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""global100：仅用头尾两点（point1 头 + point3 尾）重算三方法指标。
+"""global100: recompute the three methods' metrics using only the head and tail points (point1 head + point3 tail).
 
-口径（与 eval_global100.py 唯一区别）：
-  - 实例身份匹配：仍用全 3 点 OKS 匈牙利（身份对齐与原评估完全一致）
-  - RMSE：匹配/插值后只累积 point1、point3 的误差（排除 point2）
-  - HOTA：只对 kp_idx=0(头)、2(尾) 两个关键点求平均（原为 3 点平均）
+Definitions (the only difference from eval_global100.py):
+  - Instance identity matching: still full 3-point OKS Hungarian (identity alignment identical to the original evaluation)
+  - RMSE: after matching/interpolation only accumulate the errors of point1 and point3 (excluding point2)
+  - HOTA: average only over the two keypoints kp_idx=0 (head) and 2 (tail) (originally a 3-point average)
 
-输出到 logs/metrics/sleap_protocol_6worm/metrics_global100_headtail/。
+Outputs to logs/metrics/sleap_protocol_6worm/metrics_global100_headtail/.
 """
 from __future__ import annotations
 
@@ -46,12 +46,12 @@ from eval_rmse_hota_n_sweep import (
     rmse_wframe,
 )
 
-HEADTAIL_KP = (0, 2)  # point1 头, point3 尾
+HEADTAIL_KP = (0, 2)  # point1 head, point3 tail
 
 
 def rematch_rmse_kps(gt_labels: Labels, pred_labels: Labels,
                      stddev: float, kp_idxs: Tuple[int, ...]) -> float:
-    """与 rematch_then_interp_rmse 相同匹配（全3点 OKS），但只统计 kp_idxs 的误差。"""
+    """Same matching as rematch_then_interp_rmse (full 3-point OKS), but only accumulate errors over kp_idxs."""
     gt_lfs = sorted(gt_labels.labeled_frames, key=lambda lf: lf.frame_idx)
     if not gt_lfs:
         return float("nan")
@@ -152,7 +152,7 @@ def hota_combined_kps(seg_preds, stddev, ignore_fp, kp_idxs) -> float:
                 hota_eval_sequence_ignore_fp(gids, tids, sims) if ignore_fp
                 else hota_eval_sequence(gids, tids, sims)
             )
-        # ignore_fp 版用对应的 ignore combine
+        # The ignore_fp version uses the corresponding ignore combine
         comb = (combine_sequences_ignore(per_seg) if ignore_fp
                 else combine_sequences(per_seg))
         hotas.append(float(np.mean(comb["HOTA"])))

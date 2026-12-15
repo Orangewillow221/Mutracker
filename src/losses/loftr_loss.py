@@ -60,8 +60,8 @@ class LoFTRLoss(nn.Module):
 
             if self.sparse_spvs:
                 pos_conf = conf[pos_mask]
-                # logger.info(f"[Loss] 正样本数量: {pos_mask.sum().item()}, pos_conf - max: {pos_conf.max():.6f}, min: {pos_conf.min():.6f}, mean: {pos_conf.mean():.6f}")
-                # logger.info(f"[Loss] pos_conf > 0.001的数量: {(pos_conf > 0.001).sum().item()}")
+                # logger.info(f"[Loss] number of positive samples: {pos_mask.sum().item()}, pos_conf - max: {pos_conf.max():.6f}, min: {pos_conf.min():.6f}, mean: {pos_conf.mean():.6f}")
+                # logger.info(f"[Loss] number of pos_conf > 0.001: {(pos_conf > 0.001).sum().item()}")
                 loss_pos = - alpha * torch.pow(1 - pos_conf, gamma) * pos_conf.log()
                 # handle loss weights
                 if weight is not None:
@@ -155,7 +155,7 @@ class LoFTRLoss(nn.Module):
         """ compute element-wise weights for computing coarse-level loss. """
         if 'mask0' in data:
             c_weight = (data['mask0'].flatten(-2)[..., None] * data['mask1'].flatten(-2)[:, None])
-            # 稀疏路径：conf_matrix 为 [K, S]，需同步切片权重
+            # Sparse path: conf_matrix is [K, S], the weights must be sliced accordingly
             if 'query_b_ids' in data:
                 c_weight = c_weight[data['query_b_ids'], data['query_i_ids']]  # [K, S]
         else:
@@ -174,18 +174,18 @@ class LoFTRLoss(nn.Module):
         # 0. compute element-wise loss weight
         c_weight = self.compute_c_weight(data)
         # nonzero_indices = torch.nonzero(data['conf_matrix_gt'])
-        # # 调试输出
-        # logger.info(f"GT匹配数量: {nonzero_indices.shape[0]}")
-        # logger.info(f"conf_matrix形状: {data['conf_matrix'].shape}")
-        # logger.info(f"conf_matrix_gt形状: {data['conf_matrix_gt'].shape}")
-        # logger.info(f"conf_matrix最大值: {data['conf_matrix'].max():.4f}, 最小值: {data['conf_matrix'].min():.4f}")
-        # logger.info(f"conf_matrix_gt正样本数: {(data['conf_matrix_gt'] == 1).sum().item()}")
+        # # Debug output
+        # logger.info(f"number of GT matches: {nonzero_indices.shape[0]}")
+        # logger.info(f"conf_matrix shape: {data['conf_matrix'].shape}")
+        # logger.info(f"conf_matrix_gt shape: {data['conf_matrix_gt'].shape}")
+        # logger.info(f"conf_matrix max: {data['conf_matrix'].max():.4f}, min: {data['conf_matrix'].min():.4f}")
+        # logger.info(f"number of positive samples in conf_matrix_gt: {(data['conf_matrix_gt'] == 1).sum().item()}")
         # if nonzero_indices.shape[0] > 0:
-        #     logger.info(f"GT匹配位置示例: {nonzero_indices[:5]}")
-        #     # 查看GT位置的预测值
+        #     logger.info(f"example GT match positions: {nonzero_indices[:5]}")
+        #     # Inspect the predicted values at GT positions
         #     for idx in nonzero_indices[:3]:
         #         b, i, j = idx[0].item(), idx[1].item(), idx[2].item()
-        #         logger.info(f"  GT位置[{b},{i},{j}]的预测值: {data['conf_matrix'][b,i,j]:.4f}")
+        #         logger.info(f"  predicted value at GT position [{b},{i},{j}]: {data['conf_matrix'][b,i,j]:.4f}")
         # 1. coarse-level loss
         if self.overlap_weightc:
             loss_c = self.compute_coarse_loss(

@@ -1,11 +1,16 @@
-"""无标注点的自动播种：用一批文字提示自动找到"所有动物都在画面里"的一帧并生成种子点。
+"""Automatic seeding without annotation points: use a batch of text prompts to automatically
+find a frame where "all animals are in view" and generate seed points.
 
-思路来自 auto_seed_sam3：
-  1. 候选词逐个试（先在 1 帧上筛出前几名，再在 2 帧上验证稳定性），
-     按「去重后数量对上的帧占比、平均分」挑提示词；
-  2. 用该词按 stride 抽样若干帧，去重 + 去边缘 + 去碎片后统计实例数；
-  3. 动物数量取扫描帧检出数的众数（不预设）；数量对得上、彼此不粘连、面积相近的帧里，挑最开阔的一帧；
-  4. 每个实例取 points_per_id 个躯干点，返回 {"ann_frame_idx": N, "id_points": {...}}。
+The idea comes from auto_seed_sam3:
+  1. Try candidate words one by one (first shortlist the top few on 1 frame, then verify
+     stability on 2 frames), picking the prompt by "fraction of frames where the deduplicated
+     count matches, plus mean score";
+  2. Sample several frames by stride with that word, then count instances after dedup +
+     edge removal + fragment removal;
+  3. The animal count is the mode of the detected counts over scanned frames (not preset);
+     among frames with the matching count, no mutual adhesion and similar areas, pick the
+     most open one;
+  4. Take points_per_id torso points per instance, returning {"ann_frame_idx": N, "id_points": {...}}.
 """
 from __future__ import annotations
 
@@ -17,8 +22,9 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import distance_transform_edt
 
-# "animal" / "creature" / "object" 在多数显微/俯拍数据上检不出；物种词效果最好，
-# "small object" / "dark object" 不依赖物种名，作为兜底。
+# "animal" / "creature" / "object" are not detected on most microscopy / top-down data;
+# species words work best, while "small object" / "dark object" do not depend on a species
+# name and serve as a fallback.
 CANDIDATE_PROMPTS = [
     "mouse", "rat", "worm", "C. elegans", "drosophila", "insect", "fish", "zebrafish",
     "ant", "bee", "spider", "beetle", "larva", "tadpole", "frog", "bird", "lizard",
@@ -37,7 +43,7 @@ def list_frames(frames_dir: Path) -> List[Path]:
 
 
 def dedupe(masks, scores, min_score, overlap_thr):
-    """按分数从高到低保留；与已保留实例重叠超过阈值就丢掉（碎片/重复框）。"""
+    """Keep from highest to lowest score; drop anything overlapping a kept instance above the threshold (fragments/duplicate boxes)."""
     kept = []
     for k in np.argsort(-scores):
         if scores[k] < min_score:
@@ -58,7 +64,7 @@ def dedupe(masks, scores, min_score, overlap_thr):
 
 
 def min_gap(masks, scale: int = 4) -> float:
-    """实例两两间的最小像素间隙（降采样计算，返回原图尺度）。"""
+    """Minimum pixel gap between any two instances (computed downsampled, returned in original-image scale)."""
     small = [cv2.resize(m.astype(np.uint8), None, fx=1 / scale, fy=1 / scale,
                         interpolation=cv2.INTER_NEAREST).astype(bool) for m in masks]
     best = np.inf
@@ -73,7 +79,7 @@ def min_gap(masks, scale: int = 4) -> float:
 
 
 def filter_kept(masks, kept, border: int = 2, min_area_frac: float = 0.25):
-    """去掉贴图像边缘的实例（画面外误检、半只出画）和远小于中位面积的碎片。"""
+    """Remove instances touching the image border (false positives outside the frame, half-visible animals) and fragments far smaller than the median area."""
     out = []
     for k in kept:
         m = masks[k]
@@ -98,7 +104,7 @@ def detect(proc, state, prompt, min_score, overlap_thr):
 
 
 def body_points(mask, n: int):
-    """躯干上的 n 个点：取距离变换较深的核心区，沿主轴按分位数取点再吸附回去。"""
+    """n points on the torso: take the core region where the distance transform is deeper, sample points along the main axis by quantile, then snap them back."""
     dt = distance_transform_edt(mask)
     core = dt >= 0.5 * dt.max()
     ys, xs = np.nonzero(core)
@@ -118,7 +124,7 @@ def body_points(mask, n: int):
 
 
 def mode_count(counts) -> int:
-    """非零数量里的众数；并列取较大的（粘连被并块比固定误检更常见）。"""
+    """Mode of the non-zero counts; ties take the larger value (merged blobs from adhesion are more common than fixed false positives)."""
     vals, freq = np.unique([c for c in counts if c > 0], return_counts=True)
     if len(vals) == 0:
         return 0
@@ -136,9 +142,9 @@ def _state(proc, path: Path):
 
 def pick_prompt(proc, frames, n_ids, min_score, overlap_thr, probe_frames=3, log=None,
                 progress=None):
-    """先 1 帧粗筛候选词，再用 probe_frames 帧验证，返回 (prompt, target_count, info)。
+    """First shortlist candidate words on 1 frame, then verify on probe_frames frames; returns (prompt, target_count, info).
 
-    progress(cur, total, label)：可选进度回调，用于 GUI 进度条。
+    progress(cur, total, label): optional progress callback, used for the GUI progress bar.
     """
     idxs = _even_idxs(len(frames), probe_frames)
     first = frames[idxs[0]]
@@ -194,7 +200,7 @@ def pick_prompt(proc, frames, n_ids, min_score, overlap_thr, probe_frames=3, log
 
 def scan_frames(proc, frames, prompt, min_score, overlap_thr, stride, max_frames, log=None,
                 progress=None):
-    """按 stride 抽样，返回每帧的 (idx, kept, masks, scores, gap, area_ratio)。"""
+    """Sample by stride; returns per-frame (idx, kept, masks, scores, gap, area_ratio)."""
     idxs = list(range(0, len(frames), max(1, stride)))[:max_frames]
     rows = []
     for n, idx in enumerate(idxs, start=1):
@@ -216,9 +222,10 @@ def scan_frames(proc, frames, prompt, min_score, overlap_thr, stride, max_frames
 
 
 def choose_frame(rows, want: int):
-    """从扫描结果里选一帧：优先实例数正好等于 want，否则取最接近的（多的按分数砍掉）。
+    """Pick a frame from the scan results: prefer an instance count exactly equal to want,
+    otherwise take the closest one (extra instances are dropped by score).
 
-    返回 (idx, kept, masks, scores, gap, mean_score, n_ids, warning)。
+    Returns (idx, kept, masks, scores, gap, mean_score, n_ids, warning).
     """
     cands = []
     for idx, kept, masks, scores, gap, ratio in rows:
@@ -234,7 +241,7 @@ def choose_frame(rows, want: int):
     if exact:
         pool = exact
     else:
-        # abs 差最小；同差时偏向"多检"（可以砍到 want），再比间隙
+        # smallest abs difference; on ties prefer "over-detection" (can be trimmed to want), then compare gap
         pool = sorted(cands, key=lambda c: (abs(len(c[1]) - want), len(c[1]) < want, -c[4]))
         pool = pool[:1]
     pool.sort(key=lambda c: (c[4], c[6]), reverse=True)
@@ -248,20 +255,21 @@ def choose_frame(rows, want: int):
     warning = ""
     if detected != want:
         if detected > n_ids:
-            warning = (f"该帧检出 {detected} 只（期望 {want}），已保留分数最高的 {n_ids} 只；"
-                       f"请在预览图核对")
+            warning = (f"Detected {detected} instances in this frame (expected {want}); "
+                       f"kept the top {n_ids} by score — check the preview image")
         else:
-            warning = (f"只找到 {detected} 只（期望 {want}），已按这一帧生成 {detected} 个 ID；"
-                       f"可调低 min_score 或改 n_ids 重试")
+            warning = (f"Only found {detected} instances (expected {want}); "
+                       f"generated {detected} IDs for this frame — lower min_score or change n_ids and retry")
     return idx, kept, masks, scores, gap, mean_score, n_ids, warning
 
 
 def run_auto_seed(proc, req: dict, progress=None) -> dict:
-    """GUI 自动分割主流程；返回可直接写进 prompt_points 的结构 + 预览信息。
+    """Main GUI auto-segmentation flow; returns a structure that can be written directly into
+    prompt_points plus preview info.
 
-    progress({pct, label})：可选，长任务实时进度（挑提示词 0–35%，扫帧 36–90%）。
+    progress({pct, label}): optional, real-time progress for long tasks (prompt selection 0-35%, frame scan 36-90%).
     """
-    last_pct = 0.0   # 保证进度单调不下降：pick 阶段 total_steps 中途变大，cur/total 会回落
+    last_pct = 0.0   # keep progress monotonically non-decreasing: total_steps grows mid-way during the pick stage, so cur/total would fall back
 
     def _emit(pct: float, label: str):
         nonlocal last_pct
@@ -294,7 +302,8 @@ def run_auto_seed(proc, req: dict, progress=None) -> dict:
 
     info = {}
     if prompt in ("", "auto"):
-        # 动物数量不预设：pick_prompt 只用它算命中率，最终由扫描结果的众数决定
+        # The animal count is not preset: pick_prompt only uses it to compute the hit rate;
+        # the final value is the mode of the scan results
         _emit(2, "Selecting text prompt")
 
         def _pick_progress(cur, total, label=None):
@@ -359,8 +368,9 @@ def run_auto_seed(proc, req: dict, progress=None) -> dict:
         "ann_frame_idx": int(idx),
         "n_ids": int(n_ids),
         "id_points": id_points,
-        # 单只动物时两两间隙无定义（min_gap 返回 inf）；不能把 inf/NaN 放进响应，
-        # 否则 FastAPI 的严格 JSON 编码会抛 ValueError，前端只看到 500 Internal Server Error
+        # With a single animal the pairwise gap is undefined (min_gap returns inf); inf/NaN must
+        # not go into the response, otherwise FastAPI's strict JSON encoding raises ValueError
+        # and the front end only sees a 500 Internal Server Error
         "gap": round(float(gap), 1) if np.isfinite(gap) else None,
         "mean_score": round(float(mean_score), 3),
         "warning": warning,

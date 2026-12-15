@@ -1,9 +1,11 @@
-"""流水线状态：每个阶段的就绪/完成情况、阻塞原因、产物统计。
+"""Pipeline status: readiness/completion, blockers and artifact counts for each stage.
 
-GUI 的「运行」页据此决定按钮是否可用，并把缺什么直接告诉用户。
+The GUI's "Run" page decides button availability from this and tells the user
+directly what is missing.
 
-项目可以通过 project.yaml 的 `web.repo_root` 绑定到另一个工作仓库，
-此时产物、训练日志、生成的数据集配置都按那个仓库解析。
+A project can be bound to another working repo via project.yaml's `web.repo_root`;
+in that case artifacts, training logs and generated dataset configs are resolved
+against that repo.
 """
 from __future__ import annotations
 
@@ -37,13 +39,13 @@ from ..tasks import update as update_task
 
 router = APIRouter()
 
-# 选锚后台任务：task_key（"<project>:anchor"）→ 正在运行的参数签名。
-# 同一个项目同时只跑一个；参数完全相同的重复请求直接复用。
+# Anchor selection background task: task_key ("<project>:anchor") -> the parameter signature currently running.
+# Only one runs at a time per project; duplicate requests with identical parameters reuse it.
 _ANCHOR_LOCK = threading.Lock()
 _ANCHOR_RUNNING: Dict[str, str] = {}
 
-# 自动分割进度：project → {running, done, pct, label, error}
-# 请求本身是同步阻塞的，前端另开轮询读取这里的实时进度。
+# Auto-segmentation progress: project -> {running, done, pct, label, error}
+# The request itself blocks synchronously, so the frontend polls this separately for live progress.
 _SEED_PROGRESS: Dict[str, Dict[str, Any]] = {}
 
 
@@ -63,8 +65,8 @@ def _get_seed_progress(project: str) -> Dict[str, Any]:
     cur.setdefault("label", "")
     return cur
 
-# dense 选锚子进程的进度行（anchor_select.py 写到 stderr）：
-#   "[anchor] GPU 匹配打分 12/30"
+# Progress lines of the dense anchor selection subprocess (anchor_select.py writes them to stderr):
+#   "[anchor] GPU matching scores 12/30"
 _ANCHOR_PROGRESS_RE = re.compile(r"^\[anchor\]\s+(.+?)\s+(\d+)/(\d+)\s*$")
 
 
@@ -75,14 +77,14 @@ def _parse_anchor_progress(line: str):
     return int(m.group(2)), int(m.group(3)), m.group(1)
 
 
-# tb_reader 的进度行："[tb] 解析 version_0 0/2"
+# tb_reader progress line: "[tb] parsing version_0 0/2"
 _TB_PROGRESS_RE = re.compile(r"^\[tb\]\s+(.+?)\s+(\d+)/(\d+)\s*$")
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _as_bool(v, default: bool = False) -> bool:
-    """YAML 开关可能是 true / "true" / 1 / "no" 等写法。"""
+    """YAML switches may be written as true / "true" / 1 / "no", etc."""
     if v is None:
         return default
     if isinstance(v, str):
@@ -113,8 +115,9 @@ def _path_size(p: Path) -> int:
     return total
 
 
-# 删除某阶段产物时，需要一并清除哪些阶段的完成标记。
-# 标记不清的话，重跑上游后下游会被「已完成」静默跳过，用的是旧数据。
+# Which stages' completion markers must also be cleared when a stage's artifacts are deleted.
+# If markers are not cleared, downstream stages are silently skipped as "completed" after
+# the upstream rerun and keep using stale data.
 _CLEAR_MARKERS = {
     "segment": ["segment", "prepare", "train"],
     "prepare": ["prepare", "train"],
@@ -129,18 +132,19 @@ _PER_VIDEO_STAGES = ("segment", "infer", "cycle", "smooth")
 
 
 def _project_sam3_ckpt(ref, project: str) -> Path:
-    """解析当前项目设置里的 SAM3 权重路径（与「运行分割」同一来源）。
+    """Resolve the SAM3 weight path from the current project settings (the same source as "run segmentation").
 
-    路径不存在时直接抛 400——和分割阶段的 blocker 行为一致，
-    不会悄悄换成别的权重，保证自动发现用的权重跟分割完全相同。
+    Raise 400 directly when the path does not exist -- consistent with the segmentation
+    stage's blocker behavior, without silently swapping in other weights, so
+    auto-discovery uses exactly the same weights as segmentation.
     """
     seg_cfg = ref.raw.get("segmentation") or {}
     ckpt = ref.resolve(str(seg_cfg.get("sam3_ckpt", "checkpoints/sam3.pt")))
     if not ckpt.is_file():
         raise HTTPException(400,
-            f"项目 {project} 的 SAM3 权重不存在: {ckpt}\n"
-            f"  请到设置页「分割 SAM3 权重」修正路径，"
-            f"或下载: hf download facebook/sam3 sam3.pt --local-dir checkpoints")
+            f"SAM3 checkpoint for project '{project}' not found: {ckpt}\n"
+            f"  Fix the path in settings ('Segment: SAM3 weights'), "
+            f"or download: hf download facebook/sam3 sam3.pt --local-dir checkpoints")
     return ckpt
 
 
@@ -151,10 +155,11 @@ def _video_names(ref) -> List[str]:
 
 
 def _prepare_targets(ref) -> List[Path]:
-    """prepare 的全部产物：素材/验证集/背景/清单 + 自动生成的数据集配置。
+    """All prepare artifacts: materials/validation set/backgrounds/manifest + the auto-generated dataset config.
 
-    prepare 是按整个训练集生成的，任一视频的 mask 变化都会影响它，
-    因此清空 segment 时需要整目录删除，不能只删某个视频。
+    prepare is generated over the whole training set, so a mask change in any video
+    affects it; clearing segment therefore requires deleting the entire directory, not
+    just one video.
     """
     return [
         ref.out / "preparation",
@@ -163,12 +168,12 @@ def _prepare_targets(ref) -> List[Path]:
 
 
 def _has_stage_artifacts(ref, stage: str) -> bool:
-    """该阶段是否还剩任何视频的产物（按视频清空后据此决定要不要清完成标记）。"""
+    """Whether any video still has artifacts for this stage (used to decide whether to clear completion markers after per-video clearing)."""
     if stage == "segment":
         seg = ref.out / "segmentation"
         return seg.is_dir() and any(seg.glob("*/masks*/frame_*.png"))
     if stage == "infer":
-        # <video>_smooth 是平滑产物，不算 infer 的产物（否则清空后标记永远清不掉）
+        # <video>_smooth is smoothed output and does not count as infer artifacts (otherwise the marker could never be cleared)
         return ref.match_dir.is_dir() and any(
             p.is_dir() and not p.name.endswith("_smooth") for p in ref.match_dir.iterdir())
     if stage == "cycle":
@@ -179,7 +184,7 @@ def _has_stage_artifacts(ref, stage: str) -> bool:
 
 
 def _clear_one_video(ref, stage: str, vname: str) -> Dict[str, Any]:
-    """只删某个视频在该阶段的产物，其他视频原样保留。"""
+    """Delete only one video's artifacts for this stage, leaving other videos untouched."""
     if "/" in vname or "\\" in vname or vname in (".", ".."):
         raise HTTPException(400, f"Invalid video name: {vname}")
     known = _video_names(ref)
@@ -191,12 +196,13 @@ def _clear_one_video(ref, stage: str, vname: str) -> Dict[str, Any]:
     targets: List[Path] = []
     if stage == "segment":
         targets.append(ref.out / "segmentation" / vname)
-        # mask 变了，整个 prepare 数据集都失效（按训练集整体生成，无法只删单视频）
+        # The masks changed, so the whole prepare dataset is invalidated (it is generated
+        # over the whole training set and cannot be deleted per video)
         targets.extend(_prepare_targets(ref))
     elif stage == "infer":
         targets.append(ref.match_dir / vname)
-        # 原始预测删了，基于它生成的平滑产物也一并失效（<vname>_smooth 若本身是
-        # 另一个视频目录则不能碰）
+        # Deleting raw predictions also invalidates the smoothed output generated from
+        # them (<vname>_smooth must not be touched if it is itself another video's directory)
         if f"{vname}_smooth" not in known:
             targets.append(ref.match_dir / f"{vname}_smooth")
         targets.extend([ref.match_dir / f"{vname}.log", ref.match_dir / f"{vname}.cycle.log"])
@@ -213,7 +219,7 @@ def _clear_one_video(ref, stage: str, vname: str) -> Dict[str, Any]:
             out = f"{vname}_smooth"
             if out in known:
                 raise HTTPException(
-                    409, f"{vname} 的平滑目录名 {out} 与另一个视频重名，拒绝删除；请先重命名视频")
+                    409, f"Smooth output directory {out} for video '{vname}' collides with another video; rename a video first")
             targets.append(ref.match_dir / out)
 
     allowed = [ref.out.resolve(), ref.match_dir.resolve(),
@@ -233,9 +239,11 @@ def _clear_one_video(ref, stage: str, vname: str) -> Dict[str, Any]:
             rp.unlink()
         deleted.append(str(rp))
 
-    # 只有该阶段所有视频都没产物了才清标记，否则其他视频的完成状态会丢。
-    # segment 例外：单视频清理后该视频必须重分割，且 prepare 产物已整目录删除，
-    # 所以 segment/prepare/train 的完成标记都要失效。
+    # Clear markers only when no video has artifacts left for this stage, otherwise the
+    # completion state of other videos would be lost.
+    # segment is the exception: clearing a single video means that video must be
+    # re-segmented and the prepare artifacts were deleted as a whole directory, so the
+    # segment/prepare/train completion markers must all be invalidated.
     cleared_markers: List[str] = []
     markers = ref.out / ".markers"
     if markers.is_dir() and (stage == "segment" or not _has_stage_artifacts(ref, stage)):
@@ -258,12 +266,14 @@ def _clear_one_video(ref, stage: str, vname: str) -> Dict[str, Any]:
 
 @router.post("/{project}/clear")
 def clear_stage(project: str, stage: str, video: Optional[str] = None):
-    """删除某阶段的产物，使其可以重跑。
+    """Delete a stage's artifacts so it can be rerun.
 
-    只删除该阶段自己的产物 + 相关完成标记；下游产物保留不动，
-    但下游的 .done 标记会被清掉，避免重跑上游后下游被静默跳过。
+    Only that stage's own artifacts and related completion markers are deleted;
+    downstream artifacts are left in place, but their .done markers are cleared so
+    downstream stages are not silently skipped after rerunning the upstream.
 
-    传 video 时只删这个视频的产物（分割 / 推理 / 遮挡），其他视频不受影响。
+    When video is given, only that video's artifacts are deleted (segmentation /
+    inference / occlusion), leaving other videos unaffected.
     """
     ref = load_project(project)
     if stage not in _CLEAR_MARKERS:
@@ -279,7 +289,7 @@ def clear_stage(project: str, stage: str, video: Optional[str] = None):
     targets: List[Path] = []
     if stage == "segment":
         targets.append(ref.out / "segmentation")
-        # 分割产物没了，prepare 数据集必须一起重建
+        # The segmentation artifacts are gone, so the prepare dataset must be rebuilt too
         targets.extend(_prepare_targets(ref))
     elif stage == "prepare":
         targets.extend(_prepare_targets(ref))
@@ -289,7 +299,7 @@ def clear_stage(project: str, stage: str, video: Optional[str] = None):
         targets.append(ref.match_dir)
         targets.append(ref.out / "rendered")
     elif stage == "cycle":
-        # 只删遮挡 sidecar，绝不碰 pred/mconf
+        # Delete only the occlusion sidecars, never touch pred/mconf
         n = 0
         for f in ref.match_dir.rglob("*_cycle.txt"):
             f.unlink()
@@ -297,7 +307,7 @@ def clear_stage(project: str, stage: str, video: Optional[str] = None):
         return {"stage": stage, "deleted": [f"{n} *_cycle.txt files"], "cleared_markers": [],
                 "freed_mb": 0}
     elif stage == "smooth":
-        # 跳过与现有视频同名的目录：那可能是另一个视频的预测目录而不是平滑产物
+        # Skip directories named like existing videos: those may be another video's prediction directory rather than smoothed output
         known = set(_video_names(ref))
         targets.extend(p for p in sorted(ref.match_dir.glob("*_smooth")) if p.name not in known)
 
@@ -339,10 +349,11 @@ def clear_stage(project: str, stage: str, video: Optional[str] = None):
 
 @router.post("/{project}/shared_template")
 def set_shared_template(project: str, body: Dict[str, Any]):
-    """开关「单模型、多实例」推理：所有形态相同的动物只标一只。
+    """Toggle "single model, multiple instances" inference: annotate only one animal for all animals of the same shape.
 
-    开启后会顺带把每个视频的 shared_template_points 默认路径写进 project.yaml，
-    用户只要去标注页「单模板」板块标一只即可。
+    When enabled, the default shared_template_points path of each video is also written
+    into project.yaml, so the user only needs to annotate one animal in the
+    "single template" section of the annotation page.
     """
     import yaml
 
@@ -369,8 +380,9 @@ def set_shared_template(project: str, body: Dict[str, Any]):
 
 @router.get("/{project}/status")
 def stage_status(project: str, videos: Optional[str] = None):
-    """videos 传视频名（逗号分隔）时，只按这些视频判断「未就绪」，
-    这样在前端只勾选一部分视频运行时不会被其他视频的缺失标注挡住。
+    """When videos is a comma-separated list of video names, "not ready" is judged only
+    against those videos, so running with a subset of videos selected in the frontend
+    is not blocked by missing annotations on other videos.
     """
     videos_param = videos
     ref = load_project(project)
@@ -378,18 +390,18 @@ def stage_status(project: str, videos: Optional[str] = None):
     ds = raw.get("dataset", {}) or {}
     out_root = ref.out
 
-    # 统一视频列表：优先 videos；旧 yaml 只有 train+test 时合并
+    # Unified video list: prefer videos; merge train+test when the old yaml only has those
     all_videos = ds.get("videos") or ds.get("train_videos", []) + ds.get("test_videos", [])
     videos = all_videos
     sel = {s.strip() for s in (videos_param or "").split(",") if s.strip()}
     eval_videos = [v for v in all_videos if v.get("name") in sel] if sel else all_videos
-    # 训练集只包含 role=train 的视频；role=test 的视频只分割 + 推理
+    # The training set only includes role=train videos; role=test videos are only segmented + inferred
     if ds.get("videos"):
         train_names = [v.get("name", "?") for v in videos
                        if str(v.get("role") or "train").strip().lower() == "train"]
     else:
         train_names = [v.get("name", "?") for v in (ds.get("train_videos") or [])]
-    if not train_names:                       # 没有标记 train 时退回全部（兼容老配置）
+    if not train_names:                       # fall back to all videos when none is marked train (legacy configs)
         train_names = [v.get("name", "?") for v in videos]
     infer_only_names = [v.get("name", "?") for v in videos
                         if v.get("name", "?") not in set(train_names)]
@@ -412,7 +424,7 @@ def stage_status(project: str, videos: Optional[str] = None):
         vname = v.get("name", "?")
         n = _count(out_root / "segmentation" / vname / "masks", "frame_*_id_*.png")
         seg_counts[vname] = {"masks": n}
-    # 只对本次选中的视频判断就绪/完成
+    # Judge readiness/completion only for the videos selected this time
     for v in eval_videos:
         vname = v.get("name", "?")
         pp = v.get("prompt_points")
@@ -435,7 +447,8 @@ def stage_status(project: str, videos: Optional[str] = None):
     material = out_root / "preparation" / "material"
     n_pairs = _count(material, "*_mask.png")
     gen_cfg = ref.repo / "configs" / "data" / f"generated_{ref.name}.py"
-    # 已导出清单：新增训练视频后 prepare 需要补导（train/infer 会自动先跑 prepare）
+    # Already-exported manifest: adding a training video requires an incremental export
+    # (train/infer run prepare automatically first)
     frames_of = {str(v.get("name", "?")): str(v.get("frames", "")) for v in videos}
     pending_videos: List[str] = []
     try:
@@ -447,9 +460,9 @@ def stage_status(project: str, videos: Optional[str] = None):
         )
         prepare_done = bool(prep_plan["ready"])
         pending_videos = [str(n) for n in prep_plan["pending"]]
-    except ImportError:          # 极端情况下 tap 不在 sys.path，退回旧的弱判断
+    except ImportError:          # in rare cases tap is not on sys.path, fall back to the old weak check
         prepare_done = n_pairs > 0 and gen_cfg.is_file()
-    # prepare 只吃训练视频：role=test 的视频不进 material/训练集
+    # prepare only consumes training videos: role=test videos do not enter material/the training set
     train_seg_missing = [n for n in train_names
                          if seg_counts.get(n, {}).get("masks", 0) <= 0]
     train_seg_done = bool(train_names) and not train_seg_missing
@@ -472,7 +485,7 @@ def stage_status(project: str, videos: Optional[str] = None):
 
     # ── 3. train ──
     ckpts = sorted(log_dir.glob("version_*/checkpoints/epoch=*.ckpt")) if log_dir.is_dir() else []
-    # 已导入的外部推理 ckpt（inference.ckpt 填具体路径）：可跳过训练直接推理
+    # Imported external inference ckpt (inference.ckpt set to a concrete path): training can be skipped and infer run directly
     ic = ref.raw.get("inference", {}) or {}
     ic_ckpt = str(ic.get("ckpt") or "best").strip()
     external_ckpt = ref.resolve(ic_ckpt) if ic_ckpt and ic_ckpt != "best" else None
@@ -501,7 +514,7 @@ def stage_status(project: str, videos: Optional[str] = None):
     mode = str(ic.get("shared_template_mode") or "").strip().lower()
 
     def _pts_key(v: dict) -> str:
-        """推理用哪份标注：on/off 强制；auto 时该视频有单模板标注文件就用单模板。"""
+        """Which annotation is used for inference: on/off forces it; in auto mode use the single template if the video has a single-template annotation file."""
         if mode == "on" or (not mode and legacy_shared):
             return "shared_template_points"
         if mode == "off":
@@ -509,7 +522,7 @@ def stage_status(project: str, videos: Optional[str] = None):
         p = v.get("shared_template_points")
         return "shared_template_points" if (p and ref.resolve(str(p)).is_file()) else "anchor_points"
 
-    # 有训练产物，或已导入可用的外部 ckpt，都算推理权重就绪（后者可跳过训练）
+    # Training artifacts or a usable imported external ckpt both mean inference weights are ready (the latter can skip training)
     ckpt_available = bool(ckpts) or external_ckpt is not None
     blockers = [] if ckpt_available else ["train stage is not complete yet (no checkpoint)"]
     inf_counts = {}
@@ -535,8 +548,10 @@ def stage_status(project: str, videos: Optional[str] = None):
             bool(v.get(key)) and ref.resolve(str(v.get(key))).is_file()
             for v in eval_videos)
 
-    # 推理阶段有两个独立按钮：多模板用逐 ID anchor，单模板用单只动物模板。
-    # 分开报告各自的标注就绪情况，避免按钮颜色/提示按自动模式误判。
+    # The infer stage has two independent buttons: multi-template uses per-ID anchors,
+    # single-template uses one animal's template.
+    # Report each annotation's readiness separately so button colors/hints are not
+    # misjudged by the automatic mode.
     mode_ready = {"multi": _ann_ok("anchor_points"),
                   "single": _ann_ok("shared_template_points")}
     stages.append({
@@ -556,7 +571,7 @@ def stage_status(project: str, videos: Optional[str] = None):
                   "(Label all animals), single-template uses one animal's template (Label one animal)",
     })
 
-    # ── 5. cycle（可选后处理）──
+    # ── 5. cycle (optional post-processing) ──
     infer_done = bool(eval_videos) and all(inf_counts.get(v.get("name", "?"), 0) > 0
                                            for v in eval_videos)
     cyc_counts = {}
@@ -584,7 +599,7 @@ def stage_status(project: str, videos: Optional[str] = None):
                  "Occlusion check runs automatically at the end of the infer job (after smoothing); points with a large back-projection distance are marked occluded and drawn hollow in visualizations"),
     })
 
-    # ── 6. smooth（推理后自动执行，另写 <video>_smooth）──
+    # ── 6. smooth (runs automatically after inference, written separately to <video>_smooth) ──
     sm_counts = {}
     for v in videos:
         vname = v.get("name", "?")
@@ -604,7 +619,7 @@ def stage_status(project: str, videos: Optional[str] = None):
                 "and can be enabled via postprocess.spatial_smooth), leaving raw predictions untouched",
     })
 
-    # ── 运行中的任务 ──
+    # ── Currently running job ──
     jm = get_job_manager()
     active = jm.active_for(project)
     for s in stages:
@@ -631,11 +646,12 @@ _TB_READER = Path(__file__).resolve().parent.parent / "tb_reader.py"
 
 @router.get("/{project}/train_curve")
 def train_curve(project: str):
-    """读取 logs/tb_logs/<name>/version_*/events 下的 scalar 指标，返回给前端画图。
+    """Read the scalar metrics under logs/tb_logs/<name>/version_*/events and return them so the frontend can plot.
 
-    Web 服务自身 python 没装 tensorboard，所以通过 subprocess 调 pipeline_python
-    执行 tb_reader.py，由它解析 tfevents 并把结果写成 JSON（临时文件），
-    解析期间逐 run 打进度行，供前端显示进度条。
+    The web service's own python has no tensorboard, so tb_reader.py is executed via
+    subprocess with pipeline_python; it parses tfevents and writes the result as JSON
+    (a temp file), printing a progress line per run while parsing so the frontend can
+    show a progress bar.
     """
     ref = load_project(project)
     log_dir = ref.log_dir
@@ -646,8 +662,9 @@ def train_curve(project: str):
     if not Path(py).is_file():
         raise HTTPException(500, f"pipeline python not found: {py}")
 
-    # 大 events 文件（val 图像写进 tfevents，可达 ~1GB）首次解析要 100s 级；
-    # tb_reader 内部有磁盘缓存，重复访问毫秒级。第二个参数为训练中的重解析间隔。
+    # Large events files (val images written into tfevents, up to ~1GB) take ~100s to
+    # parse the first time; tb_reader has an on-disk cache, so repeat visits take
+    # milliseconds. The second argument is the re-parse interval during training.
     task_key = f"{project}:tb"
     start_task(task_key, "Parsing training logs (~1 min on first run)")
     env = os.environ.copy()
@@ -694,19 +711,19 @@ def train_curve(project: str):
 
 
 def _parse_ids(raw_cfg: Dict[str, Any]) -> List[int]:
-    """从 project.yaml 拿 id 列表：dataset.ids 或 dataset.id_list。"""
+    """Get the id list from project.yaml: dataset.ids or dataset.id_list."""
     ds = raw_cfg.get("dataset", {}) or {}
     ids = ds.get("ids") or ds.get("id_list")
     if isinstance(ids, list):
         return [int(x) for x in ids]
     if isinstance(ids, (str, int)):
         return [int(ids)]
-    # 兜底：从 segmentation.masks 命名里扫一下
+    # Fallback: scan the segmentation.masks naming
     return []
 
 
 def _frame_offset(frames_dir: Path) -> int:
-    """和 inference 的 _frame_number_offset 一致。"""
+    """Consistent with inference's _frame_number_offset."""
     nums: List[int] = []
     for p in Path(frames_dir).iterdir():
         if not p.is_file():
@@ -722,19 +739,20 @@ def _frame_offset(frames_dir: Path) -> int:
 
 @router.post("/{project}/suggest_anchor")
 def suggest_anchor(project: str, body: Dict[str, Any]):
-    """AI 推荐推理起始锚帧（异步执行，geom 结果带磁盘缓存）。
+    """AI-recommended starting anchor frame for inference (runs asynchronously; geom results are cached on disk).
 
     body:
-      video: str  — 视频名（dataset.videos[*].name）
-      method: "geom" | "dense"  — 选锚方法；默认 "geom"
-      top_n: int  — 返回前几帧；默认 5
-      gpu_id: str  — dense 模式用哪张卡；默认 "0"
-      refresh: bool  — geom 忽略缓存重算；默认 false
+      video: str  — video name (dataset.videos[*].name)
+      method: "geom" | "dense"  — anchor selection method; default "geom"
+      top_n: int  — how many frames to return; default 5
+      gpu_id: str  — which GPU the dense mode uses; default "0"
+      refresh: bool  — geom ignores the cache and recomputes; default false
 
-    返回：
-      - 200：命中缓存，直接带 recommendations（按 score 降序）；
-      - 202：{state:"running", task_key}，后台计算中；推荐列表在
-        /api/tasks/progress?key=<task_key> 的 done 快照的 result 里。
+    Returns:
+      - 200: cache hit, with recommendations directly (in descending score order);
+      - 202: {state:"running", task_key}, computing in the background; the recommendation
+        list is in the `result` of the done snapshot at
+        /api/tasks/progress?key=<task_key>.
     """
     ref = load_project(project)
     vname = body.get("video")
@@ -755,7 +773,7 @@ def suggest_anchor(project: str, body: Dict[str, Any]):
         raise HTTPException(404, f"Frames directory not found: {frames_dir}")
 
     masks_dir = ref.out / "segmentation" / vname / "masks"
-    # 兼容 masks_swapfix（如果存在且比 masks 新就优先用它）
+    # Compatible with masks_swapfix (use it first if it exists and is newer than masks)
     masks_swap = ref.out / "segmentation" / vname / "masks_swapfix"
     if masks_swap.is_dir() and (not masks_dir.is_dir() or masks_swap.stat().st_mtime > masks_dir.stat().st_mtime):
         masks_dir = masks_swap
@@ -765,7 +783,7 @@ def suggest_anchor(project: str, body: Dict[str, Any]):
 
     ids = _parse_ids(ref.raw)
     if not ids:
-        # 兜底：从 masks 里扫 id
+        # Fallback: scan the ids from the masks
         seen = set()
         for f in masks_dir.glob("frame_*_id_*.png"):
             m = re.match(r"frame_\d+_id_(\d+)\.png", f.name)
@@ -779,10 +797,13 @@ def suggest_anchor(project: str, body: Dict[str, Any]):
     top_n = int(body.get("top_n") or 5)
     method = str(body.get("method") or "geom").strip().lower()
 
-    # 选锚是分钟级计算（大数据集全量 geom 要十几分钟），不能让 HTTP 请求死等：
-    # 提交到后台线程后立即返回 202 + task_key，前端轮询 /api/tasks/progress，
-    # 完成后的快照里带 result（推荐列表）。geom 结果另按「帧目录/mask 目录 mtime
-    # + ID」缓存到磁盘，同一份分割产物下重复点击直接命中。
+    # Anchor selection is a minutes-scale computation (a full geom pass over a large
+    # dataset takes a dozen-plus minutes), so the HTTP request must not block on it:
+    # submit it to a background thread and return 202 + task_key immediately; the
+    # frontend polls /api/tasks/progress, and the completed snapshot carries `result`
+    # (the recommendation list). geom results are additionally cached to disk by
+    # "frames dir / masks dir mtime + IDs", so repeated clicks over the same
+    # segmentation artifacts hit the cache directly.
     task_key = f"{project}:anchor"
 
     if method == "geom":
@@ -808,7 +829,7 @@ def suggest_anchor(project: str, body: Dict[str, Any]):
                 )
                 save_geom_cache(cache_path, sig, rows)
                 result = top_entries(rows, top_n)
-            except Exception as e:          # 后台线程不能把异常抛给请求
+            except Exception as e:          # a background thread must not raise into the request
                 ok, err = False, repr(e)
             finally:
                 with _ANCHOR_LOCK:
@@ -818,21 +839,22 @@ def suggest_anchor(project: str, body: Dict[str, Any]):
         sig_key = json.dumps(sig, sort_keys=True)
 
     elif method == "dense":
-        # dense 需要 ckpt 和 model config（这些校验放请求线程，能立刻返回错误）
+        # dense needs a ckpt and a model config (these checks run on the request thread so errors return immediately)
         ckpts = sorted(ref.log_dir.glob("version_*/checkpoints/epoch=*.ckpt")) if ref.log_dir.is_dir() else []
         if not ckpts:
             raise HTTPException(400, "dense mode requires a trained ckpt, but none was found under log_dir")
         training = ref.raw.get("training") or {}
         backbone = str(training.get("backbone") or "repvgg").strip().lower()
-        # dense 只用 backbone 权重做全图匹配，必须用不带关键点约束的 plain config，
-        # 否则稀疏/约束匹配器在空 keypoints 下不会产生任何匹配
+        # dense only uses backbone weights for whole-image matching, so it must use the
+        # plain config without keypoint constraints, otherwise the sparse/constrained
+        # matcher produces no matches at all with empty keypoints
         cfg_name = "eloftr_full_hrnet" if backbone.startswith("hrnet") else "eloftr_full"
         cfg_path = _REPO_ROOT / "configs" / "loftr" / f"{cfg_name}.py"
         if not cfg_path.is_file():
             raise HTTPException(404, f"Model config not found: {cfg_path}")
         ckpt_path = ckpts[-1]
         gpu = str(body.get("gpu_id") or "0")
-        # dense 依赖 torch，Web 服务所在环境通常没有，改在流水线环境以子进程执行
+        # dense depends on torch, which the web service environment usually lacks, so it runs in the pipeline environment as a subprocess
         py = ref.python() or pipeline_python()
         if not py:
             raise HTTPException(500, "pipeline python not found; set TAP_PYTHON")
@@ -857,7 +879,7 @@ def suggest_anchor(project: str, body: Dict[str, Any]):
                         "--out", str(out_json),
                     ]
                     try:
-                        # 子进程逐行输出 "[anchor] 阶段 cur/total"，用于前端进度条
+                        # The subprocess prints "[anchor] stage cur/total" per line, used for the frontend progress bar
                         rc, raw = run_with_progress(
                             cmd, task_key, env=env, timeout=1800.0,
                             parse=_parse_anchor_progress,
@@ -888,7 +910,7 @@ def suggest_anchor(project: str, body: Dict[str, Any]):
     else:
         raise HTTPException(400, f"Unknown method: {method} (available: geom / dense)")
 
-    # 同项目同时只允许一个选锚任务；完全相同的请求（连点）复用正在跑的那次
+    # Only one anchor selection task per project at a time; an identical request (double click) reuses the running one
     with _ANCHOR_LOCK:
         running = _ANCHOR_RUNNING.get(task_key)
         if running is not None and running != sig_key:
@@ -908,22 +930,26 @@ def suggest_anchor(project: str, body: Dict[str, Any]):
 
 @router.post("/{project}/discover_instances")
 def discover_instances(project: str, body: Dict[str, Any]):
-    """单帧自动发现同类实例。
+    """Automatically discover similar instances in a single frame.
 
-    用一只动物的样例框作为 visual prompt：优先取已有分割 mask 的外接框；
-    没有 mask 时先由标注点分割出样例动物，再取它的外接框。
-    让 SAM3 一次前向给出这一帧上所有同类个体的掩码、分数和代表点。
-    动物数量由检出结果的众数决定，并把 dataset.ids 同步成 1..N。
-    只是候选，不写任何标注文件；前端确认后才由常规保存流程写入 prompt_points。
+    Uses one animal's sample box as a visual prompt: prefer the bounding box of an
+    existing segmentation mask; when there is no mask, first segment the sample animal
+    from the annotated points and take its bounding box.
+    SAM3 then produces, in one forward pass, the masks, scores and representative
+    points of all similar individuals in this frame.
+    The animal count is decided by the mode of the detection results, and dataset.ids
+    is synced to 1..N.
+    These are only candidates and no annotation file is written; prompt_points is
+    written by the normal save flow only after the frontend confirms.
 
     body:
-      video: str        — 视频名
-      frame: int        — 0 起逻辑帧号（= 帧目录排序后的下标）
-      source_id: int    — 用哪个 ID 的 mask 当样例（该帧有分割产物时）
-      points: [[x,y]]   — 没有 mask 时，先由这些点分割出样例动物
-      conf_thr: float   — 置信度阈值，默认 0.5
-      min_area: int     — 丢弃过小掩码，默认 50
-      gpu_id: str       — 跑在哪张卡，默认 "0"
+      video: str        — video name
+      frame: int        — 0-based logical frame number (= index after sorting the frames directory)
+      source_id: int    — which ID's mask to use as the sample (when this frame has segmentation artifacts)
+      points: [[x,y]]   — when there is no mask, first segment the sample animal from these points
+      conf_thr: float   — confidence threshold, default 0.5
+      min_area: int     — discard masks smaller than this, default 50
+      gpu_id: str       — which GPU to run on, default "0"
     """
     ref = load_project(project)
     vname = body.get("video")
@@ -940,7 +966,7 @@ def discover_instances(project: str, body: Dict[str, Any]):
     if not frames_dir.is_dir():
         raise HTTPException(404, f"Frames directory not found: {frames_dir}")
 
-    # mask 只作为样例来源；没有时由 worker 先用标注点分割样例动物
+    # The mask is only a sample source; when absent the worker first segments the sample animal from the annotated points
     masks_dir = ref.out / "segmentation" / vname / "masks"
     swap = ref.out / "segmentation" / vname / "masks_swapfix"
     if swap.is_dir() and (not masks_dir.is_dir() or swap.stat().st_mtime > masks_dir.stat().st_mtime):
@@ -963,7 +989,7 @@ def discover_instances(project: str, body: Dict[str, Any]):
         res = get_worker(pipeline_python(), gpu, str(ckpt)).request(payload)
     except TimeoutError as e:
         raise HTTPException(504, str(e))
-    except Exception as e:  # worker 崩了：把日志路径带上便于排查
+    except Exception as e:  # the worker crashed: include the log path to ease debugging
         raise HTTPException(500, f"Auto-discovery failed: {type(e).__name__}: {e}")
     if not res.get("ok"):
         raise HTTPException(500, f"Auto-discovery failed: {res.get('error')}")
@@ -974,7 +1000,7 @@ def discover_instances(project: str, body: Dict[str, Any]):
 
 @router.get("/{project}/discover_preview/{video}/{frame}")
 def discover_preview(project: str, video: str, frame: int):
-    """返回自动发现的叠加预览图（掩码着色 + 编号）。"""
+    """Return the auto-discovered overlay preview image (mask coloring + numbering)."""
     if Path(video).name != video:
         raise HTTPException(400, "Invalid video name")
     ref = load_project(project)
@@ -986,21 +1012,21 @@ def discover_preview(project: str, video: str, frame: int):
 
 @router.get("/{project}/auto_seed_progress")
 def auto_seed_progress(project: str):
-    """自动分割的实时进度（前端 0.7s 轮询；不依赖 GPU）。"""
+    """Live progress of auto segmentation (the frontend polls every 0.7s; no GPU needed)."""
     return _get_seed_progress(project)
 
 
 @router.post("/{project}/auto_seed")
 def auto_seed(project: str, body: Dict[str, Any]):
-    """一键自动分割：文字提示自动挑词 + 挑帧 + 生成种子点，直接写入 prompt_points。
+    """One-click auto segmentation: let a text prompt pick the wording automatically + pick frames + generate seed points, written straight into prompt_points.
 
-    body（全部可选）：
-      video: str        — 视频名
-      n_ids: int        — 动物数；默认 0（由检出结果的众数自动决定，不预设）
-      prompt: str       — 固定提示词；默认 "auto"（自动挑选）
-      min_score: float  — 实例分数下限，默认 0.4
-      max_frames: int   — 最多扫描多少帧，默认 25
-      gpu_id: str       — 默认 "0"
+    body (all optional):
+      video: str        — video name
+      n_ids: int        — number of animals; default 0 (decided automatically by the mode of the detection results, not preset)
+      prompt: str       — fixed prompt; default "auto" (chosen automatically)
+      min_score: float  — lower bound on instance score, default 0.4
+      max_frames: int   — maximum number of frames to scan, default 25
+      gpu_id: str       — default "0"
     """
     from .annotate import save_annotation
 
@@ -1017,7 +1043,7 @@ def auto_seed(project: str, body: Dict[str, Any]):
     if not frames_dir.is_dir():
         raise HTTPException(404, f"Frames directory not found: {frames_dir}")
 
-    n_ids = int(body.get("n_ids") or 0)   # 0 = 由检出结果决定，不读项目 dataset.ids
+    n_ids = int(body.get("n_ids") or 0)   # 0 = decided by the detection results, project dataset.ids is not read
     overlay = ref.out / "discover" / f"{vname}_auto_seed.png"
     payload = {
         "action": "auto_seed",
@@ -1059,8 +1085,10 @@ def auto_seed(project: str, body: Dict[str, Any]):
     ann = {"ann_frame_idx": int(res["ann_frame_idx"]), "id_points": res["id_points"]}
     save_annotation(project, "video", vname, "prompt_points", ann)
 
-    # 动物数由检出决定：只更新「当前视频」的 ids，项目级 dataset.ids 取所有视频的并集。
-    # 不同视频个体数可以不同，不能再用当前视频的 1..N 覆盖全项目。
+    # The animal count is decided by detection: only the "current video" ids are updated,
+    # and the project-level dataset.ids is the union of all videos' ids.
+    # Different videos may have different individual counts, so the current video's 1..N
+    # must not overwrite the whole project.
     import yaml
     new_ids = list(range(1, int(res["n_ids"]) + 1))
     try:
@@ -1075,13 +1103,13 @@ def auto_seed(project: str, body: Dict[str, Any]):
                 touched = True
         all_ids = sorted({int(i) for vv in videos for i in (vv.get("ids") or [])})
         if touched and all_ids:
-            ds["ids"] = all_ids          # 仅作老代码兜底；视频自己的 ids 才是权威
+            ds["ids"] = all_ids          # only a fallback for legacy code; each video's own ids are authoritative
         elif not videos:
-            ds["ids"] = new_ids          # 极老项目没有 videos 列表时保持原行为
+            ds["ids"] = new_ids          # keep the original behavior for very old projects without a videos list
         ref.cfg_path.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False))
         res["synced_ids"] = new_ids
     except Exception as e:
-        extra = f"（但同步视频 ids 失败：{e}）"
+        extra = f" (but syncing video ids failed: {e})"
         res["warning"] = (res.get("warning") or "") + extra
 
     res["preview_url"] = f"/api/pipeline/{project}/auto_seed_preview/{vname}"

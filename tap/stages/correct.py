@@ -1,18 +1,19 @@
-"""Stage: 分割修正（帧级额外 prompt 重分割）。
+"""Stage: segmentation correction (frame-level extra prompt re-segmentation).
 
-独立于 segment 阶段：读取项目 annotations/ 下的修正点文件，
-对指定视频重跑 SAM3 传播并原地替换 masks。
-masks_swapfix 默认不再重建（派生数据，且每次重跑 ID 交换检查很耗时）：
-修正后直接删除过期产物，让 prepare 回落到 masks；
-需要时可用 segmentation.swapfix_on_correct: true 恢复每次修正后重建。
+Independent of the segment stage: reads the correction point files under the project's annotations/
+and re-runs SAM3 propagation for the specified videos, replacing masks in place.
+masks_swapfix is no longer rebuilt by default (derived data, and the ID swap check is expensive on every rerun):
+after correction stale artifacts are deleted directly so prepare falls back to masks;
+when needed, segmentation.swapfix_on_correct: true restores rebuilding after each correction.
 
-重跑语义为"重放 + 修正"：先用原始 mask 从片头播种、正向传播到第一个修正帧
-建立跟踪记忆，再在修正帧上用正/负点对**已跟踪 mask**做 correction，随后向后传播
-到片尾。即修正帧的 mask 建立在自己原本的轨迹上，而不是拿点提示从零重割。
-只重写第一个修正帧及之后；更早的帧保持原 mask（不做反向重跟踪——实测会以
-IoU≈0.76、面积缩水约 19% 的劣化结果覆盖前半段）。
+Rerun semantics are "replay + correction": first seed from the beginning of the clip with the original masks and
+propagate forward to the first correction frame to build tracking memory, then apply the positive/negative points
+as a correction to the **already tracked mask** at that frame, and finally propagate forward to the end of the clip.
+That is, the correction frame's mask is built on its own original trajectory instead of re-segmenting from scratch
+with point prompts. Only the first correction frame and later are rewritten; earlier frames keep their original mask
+(no reverse re-tracking -- measured to overwrite the first half with degraded results of IoU ~0.76 and ~19% area loss).
 
-不修改任何既有分割代码，只调用 segmentation/sam3_kit/sam3_correct_frame.py。
+No existing segmentation code is modified; only segmentation/sam3_kit/sam3_correct_frame.py is called.
 """
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ def corrections_file(cfg: ProjectConfig, v: VideoSpec) -> Path:
 
 
 def _as_bool(v, default: bool = False) -> bool:
-    """config 里的布尔值可能是 bool，也可能被写成字符串。"""
+    """Boolean values in the config may be bool, or written as strings."""
     if v is None:
         return default
     if isinstance(v, bool):
@@ -82,15 +83,15 @@ def _run_one(cfg: ProjectConfig, v: VideoSpec, out_root: Path, gpu: str) -> None
              "--from-masks", str(masks_dir)],
             log_path=out_root / v.name / "correct.log", env_extra=env, cwd=KIT)
 
-    # 原地替换（保留一份备份）
+    # Replace in place (keeping a backup)
     ts = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
     bak = masks_dir.with_name(f"masks.bak_{ts}")
     masks_dir.rename(bak)
     out_dir.rename(masks_dir)
     log("correct", f"[{v.name}] masks replaced (previous version backed up as: {bak.name})")
 
-    # 身份交换修复产物：修正后必须与 masks 一致，否则 prepare（优先读 masks_swapfix）
-    # 会拿到旧 mask。默认不重跑，直接删掉派生产物，让 prepare 回落到修正后的 masks。
+    # ID-swap-fix artifact: after correction it must match masks, otherwise prepare (which prefers masks_swapfix)
+    # would get the old masks. By default it is not re-run; the derived artifact is deleted so prepare falls back to the corrected masks.
     swap_dir = out_root / v.name / "masks_swapfix"
     if _as_bool(seg_cfg.get("swapfix_on_correct"), default=False):
         if swap_dir.exists():

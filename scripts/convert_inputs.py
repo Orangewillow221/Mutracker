@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""历史/常见标注格式 -> trackanypoint 标准格式转换工具。
+"""Legacy/common annotation formats -> mutracker standard format conversion tool.
 
-子命令:
-  anchor   历史锚点串文件 ("1:(x,y),..;2:..") -> anchor_points.json
-  gt       DLC 多动物 csv -> 标准 gt.csv（--frame-step 10；--only-even 只留偶数标注帧）
-  prompt   DLC 多动物 csv 某标注帧 -> SAM3 prompt_points.json
+Subcommands:
+  anchor   legacy anchor string file ("1:(x,y),..;2:..") -> anchor_points.json
+  gt       DLC multi-animal csv -> standard gt.csv (--frame-step 10; --only-even keeps only even annotated frames)
+  prompt   one annotated frame of a DLC multi-animal csv -> SAM3 prompt_points.json
 
-示例:
+Examples:
   python scripts/convert_inputs.py anchor anchor_seq1.txt seq1_anchor.json
   python scripts/convert_inputs.py gt 1.csv seq1_gt.csv --frame-step 10 --only-even
   python scripts/convert_inputs.py prompt 1.csv seq2_prompt.json --dlc-frame 0 --frame-step 10
@@ -33,7 +33,7 @@ from tap.formats import (  # noqa: E402
 
 
 def read_dlc_frame_points(csv_path: Path, dlc_frame: int):
-    """从 DLC csv 读取一帧的 {id: {kp0based: (x,y)}}。"""
+    """Read one frame's {id: {kp0based: (x,y)}} from a DLC csv."""
     lines = Path(csv_path).read_text(encoding="utf-8-sig").splitlines()
     header = next(_csv.reader([lines[0]]))
     cols = []
@@ -53,7 +53,7 @@ def read_dlc_frame_points(csv_path: Path, dlc_frame: int):
                 if x and y:
                     pts.setdefault(oid, {})[kp] = (float(x), float(y))
             return pts
-    raise ValueError(f"{csv_path} 中找不到标注帧 {dlc_frame}")
+    raise ValueError(f"annotated frame {dlc_frame} not found in {csv_path}")
 
 
 def main() -> int:

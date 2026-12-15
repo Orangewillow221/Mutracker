@@ -1,7 +1,7 @@
 """EloFTR with ImageNet-pretrained HRNet-W32 backbone (variant of eloftr_full).
 
-权重解析（见 src/loftr/backbone/hrnet_pretrained.py）：
-  ELOFTR_HRNET_CKPT 环境变量 > 下方 PRETRAINED_PATH > HF 缓存 > timm 自动下载
+Weight resolution (see src/loftr/backbone/hrnet_pretrained.py):
+  ELOFTR_HRNET_CKPT env var > PRETRAINED_PATH below > HF cache > timm auto-download
 """
 from src.config.default import _CN as cfg
 
@@ -21,10 +21,10 @@ cfg.LOFTR.LOSS.LOCAL_WEIGHT = 0.25
 cfg.LOFTR.MATCH_COARSE.TRAIN_COARSE_PERCENT = 0.3
 cfg.LOFTR.MATCH_COARSE.SPARSE_SPVS = True
 
-# HRNet-W32 architecture + ImageNet init (与 eloftr_full 的 RepVGG 平级变体)
+# HRNet-W32 architecture + ImageNet init (a variant on par with eloftr_full's RepVGG)
 cfg.LOFTR.BACKBONE_TYPE = 'HRNetPretrained'
 cfg.LOFTR.BACKBONE.PRETRAINED = True
-cfg.LOFTR.BACKBONE.PRETRAINED_PATH = ""   # 留空：env / HF cache / timm 下载
+cfg.LOFTR.BACKBONE.PRETRAINED_PATH = ""   # empty: env / HF cache / timm download
 cfg.LOFTR.RESOLUTION = (8, 1)
 cfg.LOFTR.FINE_WINDOW_SIZE = 8
 cfg.LOFTR.ALIGN_CORNER = False

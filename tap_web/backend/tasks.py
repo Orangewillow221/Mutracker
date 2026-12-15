@@ -1,10 +1,13 @@
-"""轻量内存进度登记。
+"""Lightweight in-memory progress registry.
 
-有些操作是同步 HTTP 请求（选锚、渲染轨迹视频、首次解析训练曲线），
-走不了 Job 队列那套异步任务，但耗时可达分钟级。这里登记它们的状态，
-前端在请求期间轮询 /api/tasks/progress?key=... 显示进度条。
+Some operations are synchronous HTTP requests (anchor selection, trajectory video
+rendering, first-time parsing of training curves) and therefore cannot go through
+the async Job queue, yet they can take minutes. Their state is registered here so
+the frontend can poll /api/tasks/progress?key=... during the request to show a
+progress bar.
 
-只存在内存：服务重启即丢失；结束后保留一小段时间供前端收尾。
+Stored in memory only: lost on service restart; kept briefly after completion so
+the frontend can finish up.
 """
 from __future__ import annotations
 
@@ -45,7 +48,7 @@ def start(key: str, label: str = "", total: int = 0, **extra: Any) -> None:
 
 def update(key: str, cur: Optional[int] = None, total: Optional[int] = None,
            label: Optional[str] = None, **extra: Any) -> None:
-    """只更新传入的字段；running 期间 pct 最多 99%。"""
+    """Update only the given fields; pct is capped at 99% while running."""
     with _LOCK:
         t = _TASKS.get(key)
         if t is None:
@@ -87,11 +90,12 @@ def run_with_progress(
     parse: Optional[Callable[[str], Optional[Tuple[int, int, str]]]] = None,
     tail_lines: int = 60,
 ) -> Tuple[int, str]:
-    """运行子进程并把输出逐行解析成进度。
+    """Run a subprocess and parse its output line by line into progress.
 
-    stdout/stderr 合并读取，避免两路管道互相卡死；parse(line) 返回
-    (cur, total, label) 时更新进度登记。返回 (rc, 末尾若干行输出)。
-    超时抛 subprocess.TimeoutExpired（进程已被 kill）。
+    stdout/stderr are read together to avoid the two pipes deadlocking each other;
+    when parse(line) returns (cur, total, label), the progress registry is updated.
+    Returns (rc, last few lines of output). Raises subprocess.TimeoutExpired on
+    timeout (the process has already been killed).
     """
     proc = subprocess.Popen(
         cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

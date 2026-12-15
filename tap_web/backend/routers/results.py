@@ -1,8 +1,8 @@
-"""结果浏览：产物统计、指标表、轨迹清单、预测预览、下载。
+"""Results browsing: artifact statistics, metrics table, trajectory list, prediction preview, downloads.
 
-产物位置由 project_paths.load_project 解析：默认在 GUI 仓库
-outputs/<dataset.name>/ 下；若项目通过 web.repo_root 绑定了其他工作仓库，
-则读取那个仓库的产物。
+Artifact locations are resolved by project_paths.load_project: by default under the
+GUI repo's outputs/<dataset.name>/; if the project is bound to another working repo
+via web.repo_root, artifacts are read from that repo.
 """
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from ..tasks import start as start_task
 router = APIRouter()
 
 PRED_RE = re.compile(r"^frameB_(\d+)_id_(\d+)_pred\.txt$")
-# render_video.py 的进度行："[render] 1200/15000 frames, 42s"
+# render_video.py's progress line: "[render] 1200/15000 frames, 42s"
 _RENDER_PROGRESS_RE = re.compile(r"^\[render\]\s+(\d+)/(\d+)\s+frames")
 
 
@@ -38,16 +38,17 @@ def _parse_render_progress(line: str):
     m = _RENDER_PROGRESS_RE.match(line.strip())
     if not m:
         return None
-    return int(m.group(1)), int(m.group(2)), "渲染视频帧"
+    return int(m.group(1)), int(m.group(2)), "Rendering video frames"
 
 
 _FRAME_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
-# 帧文件名缓存：分割预览逐帧请求，每次重新 iterdir + 排序 1.5 万个名字很浪费。
-# 目录 mtime 变化（增删帧）时自动失效。
+# Frame filename cache: segmentation preview requests one frame at a time, and re-running
+# iterdir + sorting 15k names on each request is wasteful.
+# Automatically invalidated when the directory mtime changes (frames added/removed).
 _FRAME_NAMES_CACHE: Dict[tuple, List[str]] = {}
 _FRAME_NAMES_LOCK = threading.Lock()
-# 叠加渲染同时最多 4 路：每路要解码原帧 + 多个 mask（数十 MB），
-# 多标签页/快速拖拽时不做限制会短时间堆起大量内存。
+# At most 4 concurrent overlay renders: each decodes the original frame + several masks
+# (tens of MB), so limiting this avoids piling up memory with many tabs / fast dragging.
 _RENDER_SEM = threading.BoundedSemaphore(4)
 
 
@@ -79,10 +80,12 @@ def _sorted_frame_names(frames_dir: Path) -> List[str]:
 
 
 def masks_version(d: Path) -> str:
-    """分割产物目录的内容版本（ETag 用）。
+    """Content version of the segmentation artifact directory (used for the ETag).
 
-    目录 mtime 在「新增 mask 文件」「correct 阶段整目录替换」时都会变，
-    足以让预览图在产物更新后失效；不逐文件 stat，避免 7 万+ 文件的扫描开销。
+    The directory mtime changes both when mask files are added and when the correct
+    stage replaces the whole directory, which is enough for preview images to be
+    invalidated after artifacts update; no per-file stat, avoiding the cost of scanning
+    70k+ files.
     """
     try:
         return str(d.stat().st_mtime_ns)
@@ -90,22 +93,26 @@ def masks_version(d: Path) -> str:
         return "0"
 
 
-# 目录统计缓存：match/segmentation 动辄十几万文件，全量 stat 一遍要几秒。
-# 用「目录树 mtime 签名」判断是否需要重算——新增文件一定改变所在目录的 mtime，
-# 所以只 stat 两层子目录、不扫文件，签名本身就足够便宜。
+# Directory statistics cache: match/segmentation often hold 100k+ files, and a full stat
+# pass takes seconds.
+# A "directory tree mtime signature" decides whether to recompute -- adding a file always
+# changes the mtime of its directory, so only two levels of subdirectories are stat'ed
+# without scanning files, keeping the signature itself cheap.
 _STATS_CACHE: Dict[tuple, Dict[str, Any]] = {}
 _STATS_LOCK = threading.Lock()
 
 
 def _dir_sig(d: Path, max_depth: int = 2, max_children: int = 64) -> str:
-    """目录树的轻量签名：只 stat 到两层子目录，用于缓存失效判断。
+    """Lightweight signature of a directory tree: stat only two subdirectory levels, used for cache invalidation.
 
-    产物结构最多两层：segmentation/<video>/masks、match/<video>/id_XX、
-    train/<version>/checkpoints——文件增删都会改变所在目录的 mtime，所以
-    统计到这一层就够，再往下只会白白扫几万个文件。
+    The artifact structure is at most two levels deep: segmentation/<video>/masks,
+    match/<video>/id_XX, train/<version>/checkpoints -- adding or removing files changes
+    the mtime of the containing directory, so this level is enough; going deeper would
+    only scan tens of thousands of files for nothing.
 
-    子目录特别多时（如 preparation/val_pairs 下有十几万个子目录）不再逐个
-    stat，只记父目录 mtime + 子目录数量——新增/删除条目本身会改变父目录 mtime。
+    When there are very many subdirectories (e.g. preparation/val_pairs with 100k+
+    children) they are no longer stat'ed individually; only the parent mtime + child
+    count is recorded -- adding/removing entries itself changes the parent's mtime.
     """
     try:
         st = d.stat()
@@ -135,7 +142,7 @@ def _dir_sig(d: Path, max_depth: int = 2, max_children: int = 64) -> str:
 
 
 def _dir_stats(d: Path) -> tuple[int, int]:
-    """单遍 scandir 递归统计文件数与总字节数（比 pathlib rglob 少建大量 Path 对象）。"""
+    """Count files and total bytes recursively with a single scandir pass (creates far fewer Path objects than pathlib rglob)."""
     if not d.is_dir():
         return 0, 0
     n = 0
@@ -161,7 +168,7 @@ def _dir_stats(d: Path) -> tuple[int, int]:
 
 
 def _cached_stats(d: Path) -> tuple[int, int]:
-    """带缓存的 _dir_stats：产物没变（目录树 mtime 未变）时直接命中。"""
+    """Cached _dir_stats: hits directly when the artifacts are unchanged (directory tree mtime unchanged)."""
     key = ("stats", str(d))
     sig = _dir_sig(d)
     with _STATS_LOCK:
@@ -175,7 +182,7 @@ def _cached_stats(d: Path) -> tuple[int, int]:
 
 
 def _n_files(d: Path, pattern: str = "*") -> int:
-    """带缓存的 rglob 计数（pattern 只用于区分缓存键）。"""
+    """Cached rglob count (pattern is only used to distinguish cache keys)."""
     key = ("count", str(d), pattern)
     sig = _dir_sig(d)
     with _STATS_LOCK:
@@ -241,15 +248,15 @@ def get_metrics(project: str):
 
 @router.get("/{project}/trajectories")
 def list_trajectories(project: str):
-    """按测试视频汇总预测文件数量与 ID 列表。"""
+    """Summarize prediction file counts and ID lists per test video."""
     ref = load_project(project)
     ds = ref.raw.get("dataset") or {}
-    # 与其它接口保持一致：新格式 videos，旧格式 train_videos / test_videos
+    # Consistent with the other endpoints: new format videos, old format train_videos / test_videos
     videos = ds.get("videos") or (ds.get("train_videos") or []) + (ds.get("test_videos") or [])
     result = []
     for v in videos:
         vname = v.get("name", "?")
-        # 有平滑产物时展示平滑版；原始预测仍在 match/<video>
+        # Show the smoothed version when smoothed output exists; raw predictions remain in match/<video>
         vdir = ref.match_dir_for(vname)
         ids = sorted([d.name.replace("id_", "") for d in vdir.iterdir() if d.is_dir()]) \
             if vdir.is_dir() else []
@@ -266,11 +273,12 @@ def list_trajectories(project: str):
 
 @router.get("/{project}/pred_list")
 def list_pred_files(project: str, video: str, id: str = ""):
-    """列出某测试视频（可指定 ID）的逐帧预测帧号。
+    """List the per-frame prediction frame numbers of a test video (optionally for one ID).
 
-    长视频 5 个 ID × 15000 帧时，逐文件回一条 JSON 会有 7 万多条记录、几 MB，
-    浏览器解析和建索引都很慢。这里按 ID 分组只回帧号数组；文件名由前端按
-    frameB_<index:06d>_id_<id:02d>_pred.txt 拼出（与 run_match.py 的写出规则一致）。
+    For a long video with 5 IDs x 15000 frames, returning one JSON record per file would
+    mean 70k+ records and several MB, which is slow for the browser to parse and index.
+    So only frame-number arrays are returned, grouped by ID; the frontend assembles the
+    filenames as frameB_<index:06d>_id_<id:02d>_pred.txt (matching run_match.py's output rule).
     """
     ref = load_project(project)
     vdir = ref.match_dir_for(video)
@@ -317,7 +325,7 @@ def preview_pred(project: str, video: str, id: str, filename: str):
 
 
 _CYCLE_RE = re.compile(r"^frameB_(\d+)_id_(\d+)_cycle\.txt$")
-# 预览与渲染共用同一套时间去抖参数
+# Preview and rendering share the same temporal despiking parameters
 _CYCLE_MEDIAN = 3
 _CYCLE_MIN_RUN = 10
 
@@ -342,17 +350,17 @@ def _median(values) -> float:
     return xs[n // 2] if n % 2 else 0.5 * (xs[n // 2 - 1] + xs[n // 2])
 
 
-# 预览端需要“整段长度”才能判定，所以按 ID 缓存整条中值序列；
-# 以加载时刻对比被请求文件的 mtime 判断是否重算过。
+# The preview needs the whole-clip length to decide, so the entire median series is cached per ID;
+# whether to recompute is decided by comparing the requested file's mtime against the load time.
 _CYCLE_CACHE: Dict[str, tuple] = {}
 _CYCLE_CACHE_LOCK = threading.Lock()
 
 
 def _load_cycle_series(id_dir: Path):
-    """读入一个 ID 的全部 cycle 值并做 _CYCLE_MEDIAN 帧中值。
+    """Read all cycle values of one ID and apply a _CYCLE_MEDIAN-frame median.
 
-    返回 (med, present, loaded_at)：med[f] 为第 f 帧各点中值，present 为
-    实际存在 sidecar 的帧号集合。
+    Returns (med, present, loaded_at): med[f] is the median of each point at frame f,
+    and present is the set of frame numbers that actually have a sidecar.
     """
     raw: Dict[int, List[float]] = {}
     for p in id_dir.glob("frameB_*_cycle.txt"):
@@ -380,15 +388,16 @@ def _load_cycle_series(id_dir: Path):
 @router.get("/{project}/preview_cycle/{video}/{id}/{filename}")
 def preview_cycle(project: str, video: str, id: str, filename: str,
                   thr: Optional[float] = None):
-    """循环一致性 sidecar（每行一个回投距离，nan 允许）。
+    """Cycle consistency sidecar (one back-projection distance per line, nan allowed).
 
-    与渲染器保持一致的时间去抖：先做 _CYCLE_MEDIAN 帧中值，再按「连续段」
-    判定——一段连续超阈值的长度 >= _CYCLE_MIN_RUN 时整段都算遮挡，更短的段
-    丢弃。未判定为遮挡的点返回 nan，前端按可见处理。
-    没有 cycle 产物时返回 404，前端据此退回「全部实心」。
+    Temporal despiking consistent with the renderer: first apply a _CYCLE_MEDIAN-frame
+    median, then judge by "runs" -- a contiguous over-threshold run of length >=
+    _CYCLE_MIN_RUN marks the whole run occluded, while shorter runs are dropped. Points
+    not judged occluded return nan, which the frontend treats as visible.
+    Returns 404 when there are no cycle artifacts, and the frontend then falls back to "all filled".
     """
     ref = load_project(project)
-    # cycle 现在跟平滑点一起写在 <video>_smooth；老数据仍在原始目录，逐个兜底
+    # cycle values are now written alongside smoothed points in <video>_smooth; old data is still in the raw directory, fall back per file
     f = ref.match_dir_for(video) / f"id_{id}" / filename
     if not f.is_file():
         f = ref.match_dir / video / f"id_{id}" / filename
@@ -483,15 +492,16 @@ def download_stage_zip(project: str, stage: str):
     return FileResponse(zip_path, filename=zip_path.name)
 
 
-# ── 轨迹视频渲染 ──
+# ── Trajectory video rendering ──
+
 
 def _color_for(id_str: str) -> str:
-    """给每个 ID 一个稳定的 24-bit 颜色（十六进制）。"""
+    """Give each ID a stable 24-bit color (hex)."""
     try:
         n = int(id_str)
     except ValueError:
         n = sum(ord(c) for c in id_str)
-    # 从 24 色高饱和调色板里挑
+    # Pick from a 24-color high-saturation palette
     palette = [
         "#ff3366", "#ff9933", "#ffcc33", "#66cc33",
         "#33cccc", "#3399ff", "#9966ff", "#ff66cc",
@@ -502,15 +512,15 @@ def _color_for(id_str: str) -> str:
 
 @router.post("/{project}/render_video")
 def render_trajectory_video(project: str, body: Dict[str, Any]):
-    """把某测试视频所有 ID 的预测叠加到帧上，ffmpeg 合成为 mp4。
+    """Overlay the predictions of all IDs of a test video onto the frames and synthesize an mp4 with ffmpeg.
 
     body:
-      video: str  — 测试视频名（frames 必须是逐帧 png 目录）
-      ids: 可选 [str] — 指定 ID 列表，缺省全部
-      fps: 可选 float  — 缺省从帧名数量估算，或 10
-      thickness: 可选 int — 点半径+线宽，缺省 3
-      trail: 可选 int — 轨迹保留多少帧历史，0 表示仅当前帧点
-    返回 out_path 与 size_kb，FileResponse 由后续端点提供下载。
+      video: str  — test video name (frames must be a per-frame png directory)
+      ids: optional [str] — explicit ID list, all IDs when absent
+      fps: optional float  — defaults to an estimate from the frame count, or 10
+      thickness: optional int — point radius + line width, default 3
+      trail: optional int — how many frames of trajectory history to keep, 0 means current frame points only
+    Returns out_path and size_kb; a later endpoint serves the FileResponse download.
     """
     import os
     import subprocess
@@ -534,18 +544,18 @@ def render_trajectory_video(project: str, body: Dict[str, Any]):
     if not frame_files:
         raise HTTPException(404, f"No PNG files in frames directory: {frames_dir}")
 
-    # 读预测文件（有平滑产物时用 <video>_smooth；cycle sidecar 也优先跟着它）
+    # Read prediction files (use <video>_smooth when smoothed output exists; cycle sidecar follows it preferentially)
     match_dir = ref.match_dir_for(vname)
     if not match_dir.is_dir():
         raise HTTPException(404, f"Prediction directory not found: {match_dir} (run infer first)")
     all_ids = sorted([d.name.replace("id_", "") for d in match_dir.iterdir() if d.is_dir()])
     want_ids = body.get("ids") or all_ids
-    # 只做一次廉价的「有没有点」检查（不解析 txt，解析在渲染子进程里做一遍就够）
+    # Only one cheap "are there any points" check (do not parse the txt files; parsing once in the render subprocess is enough)
     n_pred = sum(1 for id_str in want_ids for _ in (match_dir / f"id_{id_str}").glob("frameB_*_pred.txt"))
     if not n_pred:
         raise HTTPException(400, f"{vname} has no prediction points to draw ({len(frame_files)} frames, {len(want_ids)} IDs)")
 
-    # 输出路径：outputs/<dataset>/rendered/<video>.mp4
+    # Output path: outputs/<dataset>/rendered/<video>.mp4
     out_dir = ref.out / "rendered"
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"{vname}.mp4"
@@ -553,7 +563,7 @@ def render_trajectory_video(project: str, body: Dict[str, Any]):
     thickness = int(body.get("thickness") or 3)
     trail = int(body.get("trail") or 0)
     fps = float(body.get("fps") or 10)
-    # 遮挡空心：有 *_cycle.txt 时默认生效，阈值来自 inference.cycle_thr
+    # Hollow occluded points: enabled by default when *_cycle.txt exists, the threshold comes from inference.cycle_thr
     infer_cfg = ref.raw.get("inference") or {}
     try:
         cycle_thr = float(body.get("cycle_thr", infer_cfg.get("cycle_thr", 12)))
@@ -562,16 +572,16 @@ def render_trajectory_video(project: str, body: Dict[str, Any]):
     hollow = bool(body.get("hollow_occluded", True))
     hide_occluded = bool(body.get("hide_occluded", False))
 
-    # 渲染逻辑在 backend/render_video.py（子进程）：线程池预读 + ffmpeg 直灌编码。
-    # 帧数多（mouse 15000 帧 @2048x1536）时单线程 imread 就要 7 分钟，
-    # 并行读 + 单遍 H.264 可压到几分钟。
+    # Rendering logic lives in backend/render_video.py (a subprocess): thread-pool prefetch + direct feed to ffmpeg encoding.
+    # With many frames (mouse 15000 frames @2048x1536) single-threaded imread alone takes 7
+    # minutes, while parallel reads + single-pass H.264 bring it down to a few minutes.
     script_path = Path(__file__).resolve().parents[1] / "render_video.py"
     cmd = [
         ref.python() or sys.executable,
         str(script_path),
         "--frames-dir", str(frames_dir),
         "--match-dir", str(match_dir),
-        # 平滑目录里有 cycle 就用它；老数据没有时退回原始目录
+        # Use the smoothing directory when it has cycle files; fall back to the raw directory for old data
         "--cycle-dir", str(match_dir if any(match_dir.glob("id_*/*_cycle.txt")) else ref.match_dir / vname),
         "--out", str(out_path),
         "--ids", ",".join(want_ids),
@@ -584,7 +594,7 @@ def render_trajectory_video(project: str, body: Dict[str, Any]):
         cmd.append("--hide-occluded")
     elif not hollow:
         cmd.append("--no-occlusion-hollow")
-    # 每 ~1% 打一行进度，前端轮询显示进度条（15000 帧时约 100 行）
+    # Print one progress line every ~1% so the frontend poll shows a progress bar (~100 lines for 15000 frames)
     cmd += ["--progress-every", str(max(1, len(frame_files) // 100))]
 
     task_key = f"{project}:render"
@@ -621,10 +631,10 @@ def download_rendered_video(project: str, video: str):
     return FileResponse(p, filename=p.name, media_type="video/mp4")
 
 
-# ── 分割 mask 可视化 ──
+# ── Segmentation mask visualization ──
 
 def _mask_palette(n: int) -> List[tuple]:
-    """BGR 调色板，与前端 ID_COLORS 一一对应（标注点与 mask 同色，便于标注）。"""
+    """BGR palette, one-to-one with the frontend ID_COLORS (annotation points share the mask color, easing annotation)."""
     palette = [
         (68, 68, 239), (246, 130, 59), (94, 197, 34), (8, 179, 234),
         (247, 85, 168), (22, 115, 249), (166, 184, 20), (153, 72, 236),
@@ -636,11 +646,13 @@ def _mask_palette(n: int) -> List[tuple]:
 @router.get("/{project}/seg_overlay/{video}/{filename}")
 def segmentation_overlay(project: str, video: str, filename: str, request: Request,
                           role: str = "train", alpha: float = 0.5):
-    """原尺寸叠加图，供标注/修正视图使用。
+    """Full-size overlay image, used by the annotation/correction views.
 
-    ⚠ 必须与原帧同分辨率：前端按 `img.naturalWidth` 换算点击坐标，
-    底图一旦缩小，存下的修正点就会被压缩到缩略图坐标系，SAM3 prompt 全部错位。
-    需要小图请看 seg_thumb（只读预览专用）。
+    WARNING: it must have the same resolution as the original frame -- the frontend maps
+    click coordinates via `img.naturalWidth`, so once the base image is downscaled, saved
+    correction points get squeezed into thumbnail coordinates and every SAM3 prompt is
+    misaligned.
+    Look at seg_thumb for a small image (read-only previews only).
     """
     return _overlay(project, video, filename, request, role, alpha, 0)
 
@@ -648,31 +660,34 @@ def segmentation_overlay(project: str, video: str, filename: str, request: Reque
 @router.get("/{project}/seg_thumb/{video}/{filename}")
 def segmentation_thumbnail(project: str, video: str, filename: str, request: Request,
                            role: str = "train", alpha: float = 0.5, w: int = 1280):
-    """缩小版叠加图，**仅用于只读的分割预览弹窗**（拖动预览更轻）。
+    """Downscaled overlay image, **for read-only segmentation preview dialogs only** (lighter while dragging).
 
-    ⚠ 禁止用于标注/修正视图，原因见 segmentation_overlay 的说明。
+    WARNING: forbidden in the annotation/correction views, see the note in segmentation_overlay.
     """
     return _overlay(project, video, filename, request, role, alpha, max(int(w), 0))
 
 
 def _overlay(project: str, video: str, filename: str, request: Request,
              role: str, alpha: float, max_width: int):
-    """把某帧的所有 ID mask 叠加到原始帧上，返回彩色叠加图（PNG bytes）。
+    """Blend all ID masks of one frame onto the original frame and return a color overlay (PNG bytes).
 
-    max_width=0 保持原分辨率；>0 时先把原图与 mask 缩到该宽度再渲染。
+    max_width=0 keeps the original resolution; >0 first downscales the image and masks to
+    that width, then renders.
 
-    渲染在 Web 进程内完成（cv2 装在 eloftr_web 环境，逻辑见 overlay_render.py），
-    不再为每次请求起子进程。
+    Rendering happens inside the web process (cv2 is installed in the eloftr_web
+    environment; logic in overlay_render.py), so no subprocess is spawned per request.
 
-    缓存：用 masks 目录 mtime 作 ETag + `no-cache`（每次回源校验）。
-    产物没变直接 304（省掉子进程渲染）；correct/segment 改了产物则自动换新图，
-    不会再出现「任务跑完了预览还是旧图」。
+    Caching: the masks directory mtime is used as the ETag plus `no-cache` (revalidate on
+    every request).
+    If artifacts are unchanged it returns 304 directly (skipping subprocess rendering);
+    if correct/segment changed the artifacts, a fresh image is served automatically, so
+    "the job finished but the preview is still the old image" no longer happens.
     """
     from fastapi.responses import Response
 
     ref = load_project(project)
 
-    # 找帧目录
+    # Find the frames directory
     frames_dir: Path | None = None
     for v in (ref.raw.get("dataset") or {}).get("videos") or (ref.raw.get("dataset") or {}).get("train_videos", []) + (ref.raw.get("dataset") or {}).get("test_videos", []):
         if v.get("name") == video:
@@ -694,26 +709,30 @@ def _overlay(project: str, video: str, filename: str, request: Request,
     masks_dir = ref.out / "segmentation" / video / "masks"
     if not masks_dir.is_dir():
         raise HTTPException(404, f"Segmentation artifacts not found: {masks_dir} (run segment first)")
-    # 尺寸参与缓存键：不缩时保持与原实现完全一致的 ETag（已缓存的 304 继续有效）
+    # The size participates in the cache key: when not downscaling, keep the ETag exactly
+    # identical to the original implementation (previously cached 304s stay valid)
     _wtag = f"-w{max_width}" if max_width else ""
     etag = f'"{masks_version(masks_dir)}-{alpha}{_wtag}"'
     if request is not None and request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
-    # mask 文件名里的帧号是 SAM3 处理帧的【排序位置】（永远 0 起），跟帧文件
-    # 叫 00000 还是 00001 无关。所以按排序位置配对，不能拿 stem int 直接比。
-    # 同样这也顺手拒绝 filename 带 "../" 之类的越界写法（不在排序表里）。
+    # The frame number in mask filenames is the [sorted position] of the frame SAM3
+    # processed (always 0-based) and has nothing to do with whether the frame file is
+    # named 00000 or 00001. So match by sorted position, never by comparing stem ints.
+    # This also conveniently rejects out-of-bounds filenames containing "../" (they are
+    # not in the sorted list).
     import re as _re
     _mask_re = _re.compile(r"^frame_(\d+)_id_(\d+)\.png$")
-    # 帧名列表按目录 mtime 缓存：预览播放时每帧都会请求一次，
-    # 不能每次都 iterdir + 排序 1.5 万个文件名（会产生大量临时对象）。
+    # The frame name list is cached by directory mtime: preview playback requests one frame
+    # at a time, and iterdir + sorting 15k filenames on every request is not acceptable
+    # (it would create a lot of temporary objects).
     sorted_names = _sorted_frame_names(frames_dir)
     try:
         frame_idx = sorted_names.index(Path(filename).name)
     except ValueError:
         raise HTTPException(400, f"Frame is not in the frames directory: {filename}")
 
-    # 只查该帧对应的 mask 文件，不再每个请求都把整个 masks 目录
-    # （万帧级视频是 7 万+ 文件）扫一遍并缓存到字典里。
+    # Only look up the mask files for this frame instead of scanning and caching the whole
+    # masks directory (70k+ files for a 10k-frame video) on every request.
     all_masks = []
     for pat in (f"frame_{frame_idx:06d}_id_*.png", f"frame_{frame_idx}_id_*.png"):
         for f in masks_dir.glob(pat):
@@ -726,8 +745,9 @@ def _overlay(project: str, video: str, filename: str, request: Request,
     if not all_masks:
         raise HTTPException(404, f"No mask found for frame {filename} in {video} (mask idx {frame_idx})")
 
-    # 进程内渲染：cv2 装在 eloftr_web 环境里，省掉每次请求起子进程 + import cv2
-    # 的约 0.3s 固定开销（渲染逻辑见 tap_web/backend/overlay_render.py）。
+    # In-process rendering: cv2 is installed in the eloftr_web environment, saving the
+    # ~0.3s fixed cost of spawning a subprocess + import cv2 per request (rendering logic
+    # in tap_web/backend/overlay_render.py).
     try:
         from ..overlay_render import render_overlay
     except ImportError as e:
@@ -735,7 +755,7 @@ def _overlay(project: str, video: str, filename: str, request: Request,
             500, f"Preview rendering requires cv2; start the service in the eloftr_web environment ({e})")
 
     try:
-        # 限流：渲染过程中解码的原帧/掩码都是数十 MB 级，并发过高会把内存顶上去
+        # Throttling: decoded original frames/masks are tens of MB each while rendering, and too much concurrency would push memory up
         with _RENDER_SEM:
             png = render_overlay(
                 str(frame_path),
@@ -753,7 +773,7 @@ def _overlay(project: str, video: str, filename: str, request: Request,
 
 @router.get("/{project}/seg_frames")
 def list_seg_frames(project: str, video: str, role: str = "train"):
-    """列出某个已分割视频可用的帧号与对应的帧文件名。"""
+    """List the available frame numbers of a segmented video and the corresponding frame filenames."""
     ref = load_project(project)
     masks_dir = ref.out / "segmentation" / video / "masks"
     if not masks_dir.is_dir():
@@ -766,10 +786,11 @@ def list_seg_frames(project: str, video: str, role: str = "train"):
         if m:
             frame_idx.add(int(m.group(1)))
     frame_idx = sorted(frame_idx)
-    # 从原始帧目录恢复对应文件名。
-    # ⚠ SAM3 永远按文件名排序依次处理帧，mask frame_idx 0 = 排序第 1 个帧文件、
-    #   mask frame_idx 1 = 排序第 2 个……跟帧文件叫啥名（00000 还是 00001）完全无关。
-    #   所以必须按【排序位置】配对，不能按 stem int 匹配。
+    # Recover the corresponding filenames from the raw frames directory.
+    # WARNING: SAM3 always processes frames in filename sort order, so mask frame_idx 0 =
+    #   the 1st frame file in sort order, mask frame_idx 1 = the 2nd ... completely
+    #   independent of what the frame files are named (00000 or 00001).
+    #   So pairing must use [sorted position], never stem int matching.
     frames_dir: Path | None = None
     for v in (ref.raw.get("dataset") or {}).get("videos") or (ref.raw.get("dataset") or {}).get("train_videos", []) + (ref.raw.get("dataset") or {}).get("test_videos", []):
         if v.get("name") == video:
@@ -782,12 +803,13 @@ def list_seg_frames(project: str, video: str, role: str = "train"):
             f.name for f in frames_dir.iterdir()
             if f.is_file() and f.suffix.lower() in exts
         )
-        # mask frame_idx i 对应 sorted_frames[i]（如果 sorted_frames 够长）
+        # mask frame_idx i corresponds to sorted_frames[i] (if sorted_frames is long enough)
         frame_filenames = [
             sorted_frames[i] if 0 <= i < len(sorted_frames) else None
             for i in frame_idx
         ]
-    # 不截断：长视频帧数可达上万，前端的翻页/拖动条按 n_frames 走，
-    # 截断会让 idx>=1000 的帧取不到文件名而无法预览。
+    # No truncation: a long video can have 10k+ frames and the frontend's paging/slider
+    # follows n_frames; truncating would leave frames with idx>=1000 without filenames and
+    # unable to preview.
     return {"video": video, "role": role, "n_frames": len(frame_idx),
             "frames": frame_idx, "frame_filenames": frame_filenames}

@@ -32,7 +32,7 @@ class LoFTR(nn.Module):
         # Modules
         self.backbone = build_backbone(config)            
         self.loftr_coarse = LocalFeatureTransformer(config)
-        # 加速开关：LOFTR.COARSE.SPARSE_QUERY 选择稀疏/稠密 coarse 实现
+        # Speedup switch: LOFTR.COARSE.SPARSE_QUERY selects the sparse/dense coarse implementation
         self.sparse_query = bool(config.get('coarse', {}).get('sparse_query', False))
         if self.sparse_query:
             from .utils.coarse_matching_sparse import CoarseMatching as CM

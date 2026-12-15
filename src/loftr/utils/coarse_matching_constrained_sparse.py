@@ -1,12 +1,12 @@
 """CoarseMatching with spatial constraint (ported from zzzfine).
 
-限制 image1 中的搜索范围：每个查询关键点的匹配结果必须落在
-constraint_keypoints0（上一帧同 ID 结果，缺省回退 keypoints0）周围
-search_radius_pixel（像素，832 空间）的方窗内。
+Restrict the search range in image1: the match of each query keypoint must lie inside
+a square window of search_radius_pixel (pixels, 832 space) around
+constraint_keypoints0 (the previous frame's result with the same ID, falling back to keypoints0 if absent).
 
 Usage (inference only, no learnable params):
-    batch['search_radius_pixel'] = 50.0          # None/<=0 -> 无约束，行为与 CoarseMatching 一致
-    batch['constraint_keypoints0'] = [Tensor(K,2)]  # 可选，缺省用 keypoints0
+    batch['search_radius_pixel'] = 50.0          # None/<=0 -> no constraint, behavior identical to CoarseMatching
+    batch['constraint_keypoints0'] = [Tensor(K,2)]  # optional, defaults to keypoints0
 """
 
 import warnings
@@ -26,12 +26,12 @@ INF = 1e9
 
 
 class CoarseMatchingWithConstraint(nn.Module):
-    """keypoint 查询式 CoarseMatching + 上一帧位置的空间约束。
+    """Keypoint-query CoarseMatching + spatial constraint from the previous frame position.
 
-    与 CoarseMatching.get_coarse_match_our 相比：
-    - 每个 keypoint 行在 image1 的候选格点被限制在约束中心附近 (2r+1)^2 窗口内
-    - 若原始全图 argmax 已在窗内则保持原结果（精度无损）；否则在窗内重选最大值
-    - 窗口被 image1 边界/border_rm 完全裁掉时，回退为无约束（保持原 argmax）
+    Compared with CoarseMatching.get_coarse_match_our:
+    - candidate grid points of each keypoint row in image1 are restricted to a (2r+1)^2 window around the constraint center
+    - if the original full-image argmax already lies inside the window, the original result is kept (no accuracy loss); otherwise the max is re-selected inside the window
+    - if the window is completely cropped away by the image1 boundary/border_rm, fall back to unconstrained (keep the original argmax)
     """
 
     def __init__(self, config):
@@ -166,8 +166,8 @@ class CoarseMatchingWithConstraint(nn.Module):
         constrained = search_radius_pixel is not None and float(search_radius_pixel) > 0
         kpt0 = data['keypoints0']
 
-        # 当前实例 mask（832 输入空间）→ 每个粗格点中心是否在 mask 内 [S]。
-        # 只对 image1 侧候选做限制；mask 的形状在粗格分辨率上按格点中心采样。
+        # Current instance mask (832 input space) -> whether each coarse grid point center lies inside the mask [S].
+        # Only image1-side candidates are restricted; the mask shape is sampled at grid-point centers on the coarse grid resolution.
         mask1_cells = None
         m1 = data.get('match_mask1', None)
         if m1 is not None:
@@ -231,8 +231,8 @@ class CoarseMatchingWithConstraint(nn.Module):
                 j_ids = match_conf.argmax(dim=1)  # [K]
                 mconf = conf_matrix[torch.arange(K, device=_device), j_ids]
         else:
-            # mask 约束：候选 = border ∩（距离窗）∩ mask；该行没有任何候选时回退 border-only，
-            # 保证不会出现整行 -inf。
+            # mask constraint: candidates = border ∩ (distance window) ∩ mask; if the row has no candidate at all, fall back to border-only,
+            # guaranteeing that no row becomes all -inf.
             valid = border_mask[None, :].expand(K, S) & mask1_cells[None, :]
             if constrained:
                 valid = valid & constraint_mask

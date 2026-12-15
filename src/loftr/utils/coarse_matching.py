@@ -123,7 +123,7 @@ class CoarseMatching(nn.Module):
                         ~(mask_c0[..., None] * mask_c1[:, None]).bool(),
                         -INF
                         )
-        # 调试：检查softmax前后的值
+        # Debug: check values before/after softmax
         # logger.info(f"[CoarseMatching] sim_matrix (before softmax) - max: {sim_matrix.max():.4f}, min: {sim_matrix.min():.4f}, mean: {sim_matrix.mean():.4f}")
 
         if self.skip_softmax:
@@ -132,7 +132,7 @@ class CoarseMatching(nn.Module):
             sim_matrix = F.softmax(sim_matrix, 1) * F.softmax(sim_matrix, 2)
 
         # logger.info(f"[CoarseMatching] conf_matrix (after softmax) - max: {sim_matrix.max():.4f}, min: {sim_matrix.min():.4f}, mean: {sim_matrix.mean():.4f}")
-        # logger.info(f"[CoarseMatching] conf_matrix中大于0.01的元素数量: {(sim_matrix > 0.01).sum().item()} / {sim_matrix.numel()}")
+        # logger.info(f"[CoarseMatching] number of elements in conf_matrix greater than 0.01: {(sim_matrix > 0.01).sum().item()} / {sim_matrix.numel()}")
 
         data.update({'conf_matrix': sim_matrix})
 
@@ -283,7 +283,7 @@ class CoarseMatching(nn.Module):
         h0, w0, h1, w1 = map(lambda x: x // scale, [H0, W0, H1, W1])
         gt_b_ids=[]
         gt_i_ids=[]
-        gt_kpt_ids=[]  # 新增：记录keypoint在该batch中的索引
+        gt_kpt_ids=[]  # Added: records the keypoint index within the batch
         kpt0=data['keypoints0']
         for i in range(len(kpt0)):
             pt0=kpt0[i]
@@ -292,25 +292,25 @@ class CoarseMatching(nn.Module):
                 p0_scaled = p0 / scale  # [x, y]
                 p0_rounded = traditional_round(p0_scaled).long()
 
-                # 添加 coarse grid 边界检查
+                # Add coarse grid boundary check
                 if (p0_rounded[0] < 0 or p0_rounded[0] >= w0 or
                     p0_rounded[1] < 0 or p0_rounded[1] >= h0):
-                    continue  # 跳过越界的关键点
+                    continue  # Skip out-of-bounds keypoints
 
                 gt_i_ids.append(int(p0_rounded[0] + p0_rounded[1] * w0))
                 gt_b_ids.append(i)
-                gt_kpt_ids.append(j)  # 记录keypoint索引
+                gt_kpt_ids.append(j)  # Record keypoint index
         gt_i_ids = torch.tensor(gt_i_ids, dtype=torch.long, device=_device)
         gt_b_ids = torch.tensor(gt_b_ids, dtype=torch.long, device=_device)
         gt_kpt_ids = torch.tensor(gt_kpt_ids, dtype=torch.long, device=_device)
-        #我们需要根据输入的关键点来制作mask
+        # We need to build the mask from the input keypoints
 
         mask=torch.zeros_like(conf_matrix,device=_device,dtype=torch.bool)
         mask[gt_b_ids,gt_i_ids,:]=1
         mask = rearrange(mask, 'b (h0c w0c) (h1c w1c) -> b h0c w0c h1c w1c',
                          **axes_lengths)
-        # 注释掉边界mask,因为我们使用GT keypoints,不需要过滤边界
-        if 'mask0' not in data:#mask掉边界点
+        # Border mask is commented out because we use GT keypoints and do not need to filter border points
+        if 'mask0' not in data:#mask out border points
             mask_border(mask, self.border_rm, False)
         else:
             mask_border_with_padding(mask, self.border_rm, False,
@@ -344,24 +344,24 @@ class CoarseMatching(nn.Module):
         # 4. Random sampling of training samples for fine-level LoFTR
         # (optional) pad samples with gt coarse-level matches
         if self.training:
-            # 固定混入 5 个 GT 匹配
+            # Always mix in 5 GT matches
             num_gt_to_add = 20
             num_gt_available = len(data['spv_b_ids'])
 
             if num_gt_available > 0:
-                # 从 GT 中随机选择 5 个（如果 GT 少于 5 个，就全部使用）
+                # Randomly pick 5 from the GT (if fewer than 5 GT exist, use all of them)
                 num_gt_sample = min(num_gt_to_add, num_gt_available)
                 gt_pad_indices = torch.randperm(num_gt_available, device=_device)[:num_gt_sample]
 
-                # GT 的 confidence 设为 0（用于区分）
+                # GT confidence is set to 0 (used to distinguish them)
                 mconf_gt = torch.zeros(num_gt_sample, device=_device)
 
-                # 将预测的匹配和 GT 匹配拼接
+                # Concatenate predicted matches with GT matches
                 b_ids = torch.cat([b_ids, data['spv_b_ids'][gt_pad_indices]], dim=0)
                 i_ids = torch.cat([i_ids, data['spv_i_ids'][gt_pad_indices]], dim=0)
                 j_ids = torch.cat([j_ids, data['spv_j_ids'][gt_pad_indices]], dim=0)
                 mconf = torch.cat([mconf, mconf_gt], dim=0)
-                # 同步混入 kpt_ids
+                # Mix in kpt_ids in the same way
                 gt_kpt_ids = torch.cat([gt_kpt_ids, data['spv_kpt_indices'][gt_pad_indices]], dim=0)
 
         # These matches select patches that feed into fine-level network
@@ -394,9 +394,9 @@ class CoarseMatching(nn.Module):
         # These matches is the current prediction (for visualization)
         coarse_matches.update({
             'm_bids': m_bids,  # mconf == 0 => gt matches (training only)
-            'mkpts0_c': mkpts0_c[_keep_all],  # 过滤后版本，fine matching 使用，长度 == gt_kpt_ids
+            'mkpts0_c': mkpts0_c[_keep_all],  # filtered version, used by fine matching, length == gt_kpt_ids
             'mkpts1_c': mkpts1_c[_keep_all],
-            'mkpts0_c_all': mkpts0_c,  # 未过滤版本，与 b_ids, gt_kpt_ids 长度一致
+            'mkpts0_c_all': mkpts0_c,  # unfiltered version, length matches b_ids, gt_kpt_ids
             'mkpts1_c_all': mkpts1_c,
             'mconf': mconf[_keep_all]
         })

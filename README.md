@@ -1,4 +1,4 @@
-# trackanypoint
+# Mutracker
 
 配置驱动的「任意视频」多目标关键点追踪全流程：SAM3 分割 → EloFTR 训练 → 测试集传播推理 → RMSE/HOTA 指标。
 一个 project YAML 完整描述一个数据集，五个阶段既可串联也可单独执行。
@@ -64,7 +64,7 @@ Web 服务必须先激活 `eloftr_web` 环境再启动（换成没有 cv2 的环
 **不要用绝对路径的 python 直接启动**：服务要靠 conda 注入的环境变量才能发现流水线环境 `eloftr_sam3`：
 
 ```bash
-cd /path/to/trackanypoint
+cd /path/to/Mutracker
 conda activate eloftr_web
 python -m tap_web --host 0.0.0.0 --port 8899
 ```

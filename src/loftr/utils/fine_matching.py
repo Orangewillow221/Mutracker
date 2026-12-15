@@ -62,15 +62,15 @@ class FineMatching(nn.Module):
         kpt0 = data['keypoints0']
         kpt_ids = data['gt_kpt_ids']
         b_ids = data['b_ids']
-        anchor0_px = data['mkpts0_c_all']  # [M, 2] coarse匹配点坐标（未过滤版本）
+        anchor0_px = data['mkpts0_c_all']  # [M, 2] coarse matching point coordinates (unfiltered version)
 
-        # 计算GT关键点在窗口中的位置（和supervision保持一致的计算方式）
+        # Compute GT keypoint positions inside the window (same computation as supervision)
         kpts = [kpt0[b_id.item()][k_id.item()] for b_id, k_id in zip(b_ids, kpt_ids)]
         kpt_f = []
         for idx, kpt in enumerate(kpts):
-            # 和supervision一致：相对于anchor的偏移
+            # Consistent with supervision: offset relative to the anchor
             rel_pt0_px = kpt - anchor0_px[idx]  # [2]
-            rel_pt0_f = rel_pt0_px + W//2-0.5  # scale=1, 转换到窗口坐标系
+            rel_pt0_f = rel_pt0_px + W//2-0.5  # scale=1, convert to window coordinates
             rel_pt0_f_round = traditional_round(rel_pt0_f).long()
 
             
@@ -84,7 +84,7 @@ class FineMatching(nn.Module):
                 )
                 rel_pt0_f_round = torch.clamp(rel_pt0_f_round, 0, W-1)
 
-            # 计算一维索引
+            # Compute 1-D index
             i_id_f = rel_pt0_f_round[0] + rel_pt0_f_round[1] * W
             kpt_f.append(i_id_f.item())
 
@@ -166,7 +166,7 @@ class FineMatching(nn.Module):
         })
 
     @torch.no_grad()
-    def get_fine_ds_match(self, conf_matrix, data):#修改这里
+    def get_fine_ds_match(self, conf_matrix, data):# modify here
         W, WW, C, scale = self.W, self.WW, self.C, self.scale
         m, _, _ = conf_matrix.shape
 

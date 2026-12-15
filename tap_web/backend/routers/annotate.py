@@ -1,12 +1,12 @@
-"""标注相关路由：帧列表、单帧图片、点文件读写、标注保存。
+"""Annotation routes: frame listing, single-frame images, point file read/write, annotation saving.
 
-前端标注工作台的核心交互：
-  GET  /list_frames       -> 返回帧目录下所有帧文件名（按字典序，可排序）
-  GET  /frame             -> 返回 JPEG 文件（给 <img src> 用）
-  GET  /prompt_points     -> 读 prompt_points.json
-  POST /prompt_points     -> 保存 prompt_points.json（前端标注完 PUT 回传）
-  GET  /anchor_points     -> 同上
-  POST /anchor_points     -> 同上
+Core interactions of the frontend annotation workbench:
+  GET  /list_frames       -> return all frame filenames in the frames directory (lexicographic, sortable)
+  GET  /frame             -> return a JPEG file (for <img src>)
+  GET  /prompt_points     -> read prompt_points.json
+  POST /prompt_points     -> save prompt_points.json (the frontend PUTs it back after annotating)
+  GET  /anchor_points     -> same as above
+  POST /anchor_points     -> same as above
 """
 from __future__ import annotations
 
@@ -32,10 +32,12 @@ _PRED_RE = re.compile(r"^frameB_(\d+)_id_(\d+)_pred\.txt$")
 
 @router.get("/{project}/{role}/{video}/ids")
 def get_video_ids(project: str, role: str, video: str):
-    """当前视频自己的实例 ID。
+    """Instance IDs of the current video itself.
 
-    优先读视频条目的 ids；没有就扫描该视频的分割 mask 命名；最后才用项目级 ids。
-    不同视频个体数不同时，前端按这个接口显示 ID 按钮。
+    Prefer the ids on the video entry; otherwise scan the segmentation mask names of
+    that video; only then fall back to the project-level ids.
+    When different videos have different individual counts, the frontend uses this
+    endpoint to render the ID buttons.
     """
     if not video or "/" in video or "\\" in video or video in (".", ".."):
         raise HTTPException(400, "Invalid video name")
@@ -63,7 +65,7 @@ def get_video_ids(project: str, role: str, video: str):
 
 
 def _resolve_video_frames(project_name: str, video_name: str, role: str = "video") -> Path:
-    """根据项目 config 拿到视频的 frames 目录（相对路径按配置目录/工作仓库解析）。"""
+    """Get the video's frames directory from the project config (relative paths resolved against the config dir / working repo)."""
     ref = load_project(project_name)
     ds = ref.raw.get("dataset", {})
     videos = ds.get("videos") or ds.get("train_videos", []) + ds.get("test_videos", [])
@@ -78,7 +80,7 @@ _KIND_DESC = "prompt_points / anchor_points / shared_template_points"
 
 
 def _resolve_annotation_file(project_name: str, video_name: str, kind: str, role: str = "video") -> Path:
-    """kind: prompt_points | anchor_points | shared_template_points。config 里没写就默认存项目 annotations/。"""
+    """kind: prompt_points | anchor_points | shared_template_points. When the config does not specify it, the project annotations/ directory is used."""
     ref = load_project(project_name)
     ds = ref.raw.get("dataset", {})
     videos = ds.get("videos") or ds.get("train_videos", []) + ds.get("test_videos", [])
@@ -87,8 +89,8 @@ def _resolve_annotation_file(project_name: str, video_name: str, kind: str, role
             key = kind  # prompt_points / anchor_points
             if v.get(key):
                 return ref.resolve(str(v[key]))
-            # 默认：放到项目 annotations/<role>_<video_name>_<kind>.json
-            # 必须和 tap/stages 的读取位置一致（项目目录下的 annotations/）
+            # Default: store in the project annotations/<role>_<video_name>_<kind>.json
+            # Must match where tap/stages reads from (annotations/ under the project dir)
             return ref.cfg_dir / "annotations" / f"{role}_{video_name}_{key}.json"
     raise HTTPException(404, f"Video not found: {video_name}")
 
@@ -119,10 +121,12 @@ def get_frame(project_name: str, role: str, video_name: str,
     f = frames_dir / filename
     if not f.is_file():
         raise HTTPException(404, f"Frame not found: {f}")
-    # 注意：不用 FileResponse。它按 64KB 分块流式写回，经代理（VSCode 端口转发等）
-    # 转发时多 chunk 响应有挂起的实测案例；一次性读入内存返回可避免。
-    # 单帧通常 <1MB，内存开销可忽略。
-    # .jpg 必须是 image/jpeg；image/jpg 不是标准 MIME，部分浏览器会一直不触发 load
+    # Note: FileResponse is deliberately not used. It streams back in 64 KB chunks, and
+    # there are measured cases of multi-chunk responses hanging when proxied (VSCode
+    # port forwarding, etc.); reading it into memory once and returning it avoids that.
+    # A single frame is usually <1MB, so the memory cost is negligible.
+    # .jpg must be image/jpeg; image/jpg is not a standard MIME type and some browsers
+    # never fire load for it
     media_type = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
     return Response(content=f.read_bytes(),
                     media_type=media_type,
@@ -145,10 +149,12 @@ def get_annotation(project_name: str, role: str, video_name: str, kind: str):
 
 @router.post("/{project_name}/{role}/{video_name}/apply_prompt_to_anchor")
 def apply_prompt_to_anchor(project_name: str, role: str, video_name: str):
-    """把 prompt_points 原样复制成 anchor_points。
+    """Copy prompt_points as-is into anchor_points.
 
-    分割 prompt 和推理 anchor 常常就是同一套点，逐点重画一遍很麻烦。
-    注意这条要注册在通用的 /{kind} 之前，否则会被当成 kind 解析。
+    Segmentation prompts and inference anchors are often the same set of points, and
+    redrawing them point by point is tedious.
+    Note this must be registered before the generic /{kind}, otherwise it would be
+    parsed as a kind.
     """
     src = _resolve_annotation_file(project_name, video_name, "prompt_points", role)
     if not src.is_file():
@@ -182,10 +188,11 @@ def _count_frames(project_name: str, role: str, video_name: str) -> int:
 
 
 def _validate_points_body(body: dict, kind: str, n_frames: int) -> int:
-    """严格校验标注请求：单帧、帧号在范围内、至少一个点、坐标有限。
+    """Strictly validate the annotation request: single frame, frame number in range, at least one point, finite coordinates.
 
-    历史文件里出现多帧结构（frames / frame_points）时也一律拒绝，
-    避免"看起来都保存了、实际只有一帧生效"。
+    Historical files containing multi-frame structures (frames / frame_points) are
+    rejected outright, to avoid "it looks like everything was saved but only one frame
+    actually took effect".
     """
     for key in ("frames", "frame_points", "multi_frame"):
         if key in body:
@@ -243,7 +250,7 @@ def save_annotation(project_name: str, role: str, video_name: str, kind: str, bo
     if kind not in _KINDS:
         raise HTTPException(400, f"kind must be one of {_KIND_DESC}")
     _validate_points_body(body, kind, _count_frames(project_name, role, video_name))
-    # 单模板标注只允许一只动物（空表示已清空，删除该 ID 时会出现）
+    # Single-template annotation allows only one animal (empty means it has been cleared, which happens when deleting that ID)
     if kind == "shared_template_points":
         idp = body.get("id_points") or {}
         if len(idp) > 1:
@@ -253,8 +260,9 @@ def save_annotation(project_name: str, role: str, video_name: str, kind: str, bo
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(body, ensure_ascii=False, indent=2))
 
-    # 回写 project.yaml：统一 videos / 旧 train_videos / test_videos 都找一遍，
-    # 总是指向实际写入的文件，避免出现"标注保存了但流水线仍报不存在"。
+    # Write back to project.yaml: look in videos / legacy train_videos / test_videos so
+    # it always points at the file actually written, avoiding "annotation saved but the
+    # pipeline still reports it missing".
     ws = Workspace()
     paths = ws.get_project(project_name)
     cfg = yaml.safe_load(paths.cfg.read_text()) or {}
@@ -269,24 +277,25 @@ def save_annotation(project_name: str, role: str, video_name: str, kind: str, bo
 
 
 # ---------------------------------------------------------------------------
-# 结果修正：推理完成后，按帧读写 frameB_<F>_id_<I>_pred.txt
+# Result correction: after inference, read/write frameB_<F>_id_<I>_pred.txt per frame
 #
-# 路径前缀特意与 <kind> 分开（/pred/points/... 与 /pred/save/...），
-# 否则会被通用的 GET/POST /{kind} 抢走并报 400。
+# The path prefix is deliberately separated from <kind> (/pred/points/... and
+# /pred/save/...), otherwise the generic GET/POST /{kind} would capture them and
+# return 400.
 # ---------------------------------------------------------------------------
 
 def _pred_dir(project_name: str, video_name: str) -> Path:
-    """原始预测目录（修正时作为镜像目标，保证重建平滑后修正不丢）。"""
+    """Raw prediction directory (used as the mirror target when correcting, so corrections survive smoothing rebuilds)."""
     return load_project(project_name).match_dir / video_name
 
 
 def _view_dir(project_name: str, video_name: str) -> Path:
-    """标注页展示/修正用的目录：有平滑产物就与结果页保持一致，优先 <video>_smooth。"""
+    """Directory used for display/correction on the annotation page: consistent with the results page, preferring <video>_smooth when smoothed output exists."""
     return load_project(project_name).match_dir_for(video_name)
 
 
 def _find_pred(d: Path, frame: int, id_str: str) -> Optional[Path]:
-    """定位某一帧某一 ID 的预测文件（目录用 id_%02d，文件名也允许不补零）。"""
+    """Locate the prediction file of a given frame and ID (directories use id_%02d, filenames may also omit padding)."""
     try:
         want = int(id_str)
     except ValueError:
@@ -308,9 +317,9 @@ def _read_rows(p: Path) -> List[Optional[List[float]]]:
         try:
             x, y = float(tok[0]), float(tok[1])
         except ValueError:
-            rows.append(None)          # nan nan = 该点无效
+            rows.append(None)          # nan nan = this point is invalid
             continue
-        # float("nan") 不报错，但 NaN 不能进 JSON，统一转 None
+        # float("nan") does not raise, but NaN cannot go into JSON, so it becomes None uniformly
         rows.append(None if (math.isnan(x) or math.isnan(y)) else [x, y])
     return rows
 
@@ -318,18 +327,20 @@ def _read_rows(p: Path) -> List[Optional[List[float]]]:
 @router.get("/pred/points/{project_name}/{role}/{video_name}")
 def get_pred_points(project_name: str, role: str, video_name: str,
                     frame: int = Query(..., ge=0, description="0-based logical frame index")):
-    """返回该帧所有 ID 的预测点；nan 行给 null，行序与 anchor 关键点一致。
+    """Return the predicted points of all IDs for this frame; nan rows become null, with row order matching the anchor keypoints.
 
-    展示目录与结果页一致：有 <video>_smooth 时读平滑版，否则回退原始预测。
-    预测文件名里的帧号是逻辑帧号（推理时已用 --output_frame_offset 减掉
-    帧目录的起始偏移），所以这里直接按 frame 匹配，不能再加偏移。
+    The display directory matches the results page: read the smoothed version when
+    <video>_smooth exists, otherwise fall back to raw predictions.
+    The frame number in prediction filenames is the logical frame number (inference
+    already subtracted the frames-directory start offset via --output_frame_offset),
+    so matching is done directly against frame here without adding an offset.
     """
     d = _view_dir(project_name, video_name)
     if not d.is_dir():
         return {"frame": frame, "dir": str(d), "exists": False, "ids": {}, "edited": [],
                 "available": None, "smoothed": False}
 
-    # 整段视频有哪些帧有预测（用于告诉用户该跳到哪一帧，避免在 anchor 之前空看）
+    # Which frames of the whole video have predictions (so the user knows which frame to jump to instead of looking before the anchor)
     have = sorted({int(m.group(1)) for id_dir in d.glob("id_*")
                    for p in id_dir.glob("frameB_*_pred.txt")
                    if (m := _PRED_RE.match(p.name))})
@@ -345,11 +356,11 @@ def get_pred_points(project_name: str, role: str, video_name: str,
             key = str(int(m.group(2)))
             ids[key] = _read_rows(p)
             bak = p.with_name(p.name + ".orig")
-            # 重新推理会覆盖 pred；只有备份仍新于 pred 时才算"手工改过"
+            # Re-inference overwrites pred; only a backup newer than pred means "manually edited"
             if bak.exists() and bak.stat().st_mtime_ns >= p.stat().st_mtime_ns:
                 edited.append(key)
             elif bak.exists():
-                bak.unlink()          # pred 被推理重写过，旧备份作废
+                bak.unlink()          # pred was rewritten by inference, so the old backup is void
                 stale = p.with_name(p.name.replace("_pred.txt", "_cycle.txt") + ".orig")
                 if stale.exists():
                     stale.unlink()
@@ -360,14 +371,17 @@ def get_pred_points(project_name: str, role: str, video_name: str,
 
 @router.post("/pred/save/{project_name}/{role}/{video_name}")
 def save_result_points(project_name: str, role: str, video_name: str, body: dict):
-    """把手工修正后的点写回预测文件。
+    """Write manually corrected points back into the prediction files.
 
     body = {"frame": F, "ids": {"1": [[x, y] | null, ...]}, "restore": false}
-    - 展示目录与结果页一致：有 <video>_smooth 时读写平滑版，否则读写原始预测；
-    - 展示的是平滑版时，同一帧也镜像写回原始预测，之后重建平滑时修正不会丢；
-    - 行数必须与预测文件一致（不能借修正增删关键点）；
-    - 首次改写会留下 <pred>.orig，restore=true 时用它还原；
-    - 被改写的行同时把 cycle sidecar 置 0，避免手工放正的点仍被判为遮挡。
+    - The display directory matches the results page: read/write the smoothed version
+      when <video>_smooth exists, otherwise the raw predictions;
+    - When displaying the smoothed version, the same frame is also mirrored into the
+      raw predictions, so corrections are not lost when smoothing is rebuilt;
+    - The row count must match the prediction file (corrections cannot add or remove keypoints);
+    - The first rewrite leaves a <pred>.orig, which restore=true uses to revert;
+    - Rewritten rows also zero the cycle sidecar so manually placed points are not
+      still judged occluded.
     """
     frame = int(body.get("frame", -1))
     if frame < 0:
@@ -379,7 +393,7 @@ def save_result_points(project_name: str, role: str, video_name: str, body: dict
     mirror_raw = d != raw_d
 
     def _apply(p: Path, rows: List[Optional[List[float]]], changed: List[int]) -> None:
-        """写一帧预测（含 .orig 备份），并把 cycle sidecar 中被改的行置 0。"""
+        """Write one frame of predictions (with a .orig backup) and zero the edited rows in the cycle sidecar."""
         bak = p.with_name(p.name + ".orig")
         cyc = p.with_name(p.name.replace("_pred.txt", "_cycle.txt"))
         cbak = cyc.with_name(cyc.name + ".orig")
@@ -394,7 +408,7 @@ def save_result_points(project_name: str, role: str, video_name: str, body: dict
             else:
                 out.append(f"{float(r[0]):.4f} {float(r[1]):.4f}")
         p.write_text("\n".join(out) + "\n")
-        # 保存后让备份比 pred 新，作为"这是一次手工修改"的时间戳标记
+        # After saving, make the backup newer than pred as a "this was a manual edit" timestamp marker
         bak.touch()
         if cyc.is_file():
             lines = cyc.read_text().splitlines()
@@ -408,7 +422,7 @@ def save_result_points(project_name: str, role: str, video_name: str, body: dict
         if not bak.is_file():
             return False
         if bak.stat().st_mtime_ns < p.stat().st_mtime_ns:
-            bak.unlink()          # 推理已重写过 pred，旧备份作废
+            bak.unlink()          # inference has already rewritten pred, so the old backup is void
             return False
         p.write_bytes(bak.read_bytes())
         bak.unlink()
@@ -451,7 +465,7 @@ def save_result_points(project_name: str, role: str, video_name: str, body: dict
                    or (a is not None and b is not None
                        and (abs(float(a[0]) - b[0]) > 1e-6 or abs(float(a[1]) - b[1]) > 1e-6))]
         if not changed:
-            continue               # 内容没变：不写盘、也不建 .orig 备份
+            continue               # content unchanged: do not write to disk and do not create a .orig backup
 
         _apply(p, rows, changed)
         if raw_p is not None:

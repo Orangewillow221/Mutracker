@@ -1,19 +1,21 @@
-"""项目路径解析。
+"""Project path resolution.
 
-一个 GUI 项目由 workspace 下的 project.yaml 描述，但真正的流水线代码与
-产物可以位于另一个工作仓库（例如 trackanypoint_7worm）。project.yaml 可选：
+A GUI project is described by project.yaml inside the workspace, but the actual
+pipeline code and artifacts may live in another working repository (e.g.
+mutracker_7worm). project.yaml optionally supports:
 
     web:
-      repo_root: /path/to/trackanypoint_7worm
-      python: /path/to/python            # 可选，覆盖流水线解释器
-      sleap_python: /path/to/python      # 可选，eval 阶段解释器
+      repo_root: /path/to/mutracker_7worm
+      python: /path/to/python            # optional, overrides the pipeline interpreter
+      sleap_python: /path/to/python      # optional, interpreter for the eval stage
 
-未设置 repo_root 时回退到 GUI 自身仓库根，保持旧行为。
+When repo_root is not set it falls back to the GUI's own repo root, preserving
+the old behavior.
 
-路径规则与 tap/config.py 一致：
-  - 绝对路径原样使用
-  - "./" / "../" 开头相对 project.yaml 所在目录
-  - 其余相对路径相对工作仓库根
+Path rules match tap/config.py:
+  - absolute paths are used as-is
+  - paths starting with "./" / "../" are relative to the directory of project.yaml
+  - all other relative paths are relative to the working repo root
 """
 from __future__ import annotations
 
@@ -46,9 +48,10 @@ class ProjectRef:
         return self.out / f"match{self.variant}"
 
     def match_dir_for(self, video: str) -> Path:
-        """某视频实际用于展示的预测目录：有平滑产物就优先 <video>_smooth。
+        """Prediction directory actually shown for a video: prefer <video>_smooth when smoothed output exists.
 
-        原始预测始终保留在 match/<video>；平滑只是另写一份，可随时删除回退。
+        Raw predictions are always kept in match/<video>; smoothing only writes an
+        extra copy, so it can be deleted at any time to fall back.
         """
         smooth = self.match_dir / f"{video}_smooth"
         if smooth.is_dir() and any(smooth.glob("id_*/frameB_*_pred.txt")):
@@ -98,8 +101,9 @@ def load_project(project: str) -> ProjectRef:
     else:
         repo = repo.resolve()
 
-    # 与 tap/config.py:ProjectConfig.model_config() 保持一致：
-    # model_config 只选匹配方式（原版/加速版），backbone 由 training.backbone 叠加
+    # Consistent with tap/config.py:ProjectConfig.model_config():
+    # model_config only selects the matching method (original/accelerated);
+    # backbone is layered in from training.backbone
     model_cfg = str((raw.get("training") or {}).get("model_config") or "eloftr_full")
     backbone = str((raw.get("training") or {}).get("backbone") or "repvgg").strip().lower()
     if backbone.startswith("hrnet"):

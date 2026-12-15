@@ -1,12 +1,13 @@
-"""Stage 5: 循环一致性检测（遮挡标记）。
+"""Stage 5: cycle-consistency check (occlusion marking).
 
-推理走的是 anchor → frameB 的单向匹配；这里补一次 frameB → anchor 的反向匹配，
-用回投距离判断每个点是否"回不到锚点"——典型原因是被遮挡或匹配到了错误的个体。
+Inference performs a one-way anchor -> frameB match; this adds a reverse frameB -> anchor match
+and uses the back-projection distance to decide whether each point "cannot get back to the anchor" -- typically
+because it is occluded or matched to the wrong individual.
 
-产物是 sidecar `frameB_<L>_id_XX_cycle.txt`，**不修改任何 pred**：
-可视化时 `cycle > cycle_thr` 的点画成空心，其余实心。
+The output is a sidecar `frameB_<L>_id_XX_cycle.txt`, **without modifying any pred**:
+in the visualization, points with `cycle > cycle_thr` are drawn hollow, the rest solid.
 
-代价与一次推理同量级（每帧每 ID 一次 forward），所以单独成阶段而不是默认并进 infer。
+The cost is on the same order as one inference pass (one forward per frame per ID), hence a separate stage rather than folded into infer by default.
 """
 from __future__ import annotations
 
@@ -25,10 +26,10 @@ CYCLE = REPO / "inference" / "compute_cycle_consistency.py"
 
 
 def _cycle_thr(cfg: ProjectConfig) -> float:
-    """遮挡阈值（832 像素空间）：cycle 大于它就算遮挡。
+    """Occlusion threshold (832-pixel space): cycle above it counts as occluded.
 
-    推荐值 12（配合可视化层的 3 帧中值 + 连续 10 帧去抖）；可在 project.yaml 的
-    inference.cycle_thr 覆盖。
+    Recommended value 12 (combined with the visualization layer's 3-frame median + 10-frame debounce); can be
+    overridden by inference.cycle_thr in project.yaml.
     """
     ic = cfg.sec("inference")
     try:
@@ -39,11 +40,12 @@ def _cycle_thr(cfg: ProjectConfig) -> float:
 
 def _cycle_masks_dir(cfg: ProjectConfig, vname: str, pred_dir: Path,
                      frames_dir: Path | None = None) -> Path:
-    """选用来做反向匹配的 mask 目录。
+    """Choose the mask directory used for reverse matching.
 
-    必须与推理时用的是同一版 mask，否则回投距离会把「ID 对照错位」误判成遮挡。
-    默认沿用推理的选择（masks_for），但若该目录比 pred 更新，说明推理之后
-    mask 被重跑过，此时给出警告；可用 inference.cycle_masks_dir 显式指定。
+    It must be the same mask version used during inference, otherwise the back-projection distance would
+    mistake "ID correspondence mismatch" for occlusion. Defaults to following inference's choice (masks_for),
+    but if that directory is newer than the preds, the masks were re-run after inference, in which case a
+    warning is emitted; inference.cycle_masks_dir can override explicitly.
     """
     ic = cfg.sec("inference")
     override = ic.get("cycle_masks_dir")
@@ -80,12 +82,12 @@ def run(cfg: ProjectConfig, gpus: str = "0", only: str | None = None) -> None:
     for i, v in enumerate(cfg.videos):
         if only_names and v.name not in only_names:
             continue
-        # 与 infer 保持一致：显式 on/off 或按该视频的标注自动判断
+        # Consistent with infer: explicit on/off, or auto-detected from this video's annotation
         shared_tmpl = _use_shared_template(ic, v)
         raw_dir = out_root / v.name
         smooth_dir = out_root / f"{v.name}_smooth"
-        # 反向匹配优先使用平滑后的点：与可视化/标注页看到的是同一条轨迹。
-        # 没有平滑产物时退回原始预测。
+        # Reverse matching prefers the smoothed points: the same trajectory seen in the visualization/annotation page.
+        # Falls back to the raw predictions when no smoothed artifacts exist.
         if smooth_dir.is_dir() and any(smooth_dir.glob("id_*/frameB_*_pred.txt")):
             pred_dir = smooth_dir
             log("cycle", f"[{v.name}] using smoothed predictions: {smooth_dir.name}")
@@ -95,8 +97,9 @@ def run(cfg: ProjectConfig, gpus: str = "0", only: str | None = None) -> None:
             log("cycle", f"[{v.name}] no predictions found, skipping (run infer first)")
             continue
 
-        # 以预测目录里的实例 ID 为准：推理侧 auto-align 可能把标注 ID 换成了 mask ID，
-        # 此时若仍按标注 ID 找 pred 会一个文件都找不到（单 ID 项目最容易遇到）
+        # Use the instance IDs in the prediction directory: inference-side auto-align may have replaced the
+        # annotation IDs with mask IDs, in which case looking up preds by annotation ID finds no files at all
+        # (most common in single-ID projects)
         pred_ids = sorted({
             int(p.parent.name[3:])
             for p in pred_dir.glob("id_*/frameB_*_pred.txt")
@@ -117,12 +120,12 @@ def run(cfg: ProjectConfig, gpus: str = "0", only: str | None = None) -> None:
         if not model_cfg_path.is_file():
             raise FileNotFoundError(f"model config not found: {model_cfg_path}")
 
-        # 以实际预测目录的 ID 为准：推理侧 auto-align 可能已把标注 ID 映射成 mask ID
+        # Use the actual prediction directory's IDs: inference-side auto-align may already have mapped annotation IDs to mask IDs
         ids_cmd = pred_ids
         cmd = [
             sys.executable, str(CYCLE),
             "--frames_dir", str(v.frames),
-            # mask 版本检查仍对原始预测做：平滑产物本来就会比 mask 新
+            # The mask version check still uses the raw predictions: smoothed artifacts are by nature newer than the masks
             "--masks_dir", str(_cycle_masks_dir(cfg, v.name, raw_dir, v.frames)),
             "--pred_root", str(pred_dir),
             "--anchor_frame", str(anchor_frame),
@@ -132,9 +135,9 @@ def run(cfg: ProjectConfig, gpus: str = "0", only: str | None = None) -> None:
             "--config_path", str(model_cfg_path),
             "--gpu_id", gpu_list[i % len(gpu_list)],
         ]
-        # 与推理完全相同的遮挡输入构造（纯净背景 / 均值 / 黑）
+        # Exactly the same blackout input construction as inference (clean background / mean / black)
         cmd += _blackout_args(cfg, ic, v.name)
-        # 与推理一致：anchor 点 ID 自动对齐到 mask ID，否则反向匹配的基准点会错位
+        # Consistent with inference: auto-align anchor point IDs to mask IDs, otherwise the reverse-matching base points are misaligned
         _align = ic.get("auto_align_ids", True)
         if isinstance(_align, str):
             _align = _align.strip().lower() not in ("0", "false", "no", "off")

@@ -1,4 +1,4 @@
-"""项目管理路由：CRUD + 视频导入 + project.yaml 读写。"""
+"""Project management routes: CRUD + video import + project.yaml read/write."""
 from __future__ import annotations
 
 import json
@@ -26,10 +26,11 @@ _IMG_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
 
 def _convert_frames_to_png(src: Path, dst: Path,
                            on_progress=None) -> tuple[int, int]:
-    """把帧目录里的 jpg/jpeg 等统一转成 PNG，返回 (成功数, 源图片数)。
+    """Convert jpg/jpeg etc. in the frames directory to PNG uniformly, returning (success count, source image count).
 
-    GUI 的帧图片接口按文件名返回，PNG 能避免 jpg MIME/扩展名带来的兼容问题；
-    转换后的帧落到项目自己的 data/<video>/frames，后续分割/渲染都按 PNG 处理。
+    The GUI frame image endpoint returns files by name, and PNG avoids the compatibility
+    issues caused by jpg MIME types / extensions; converted frames land in the project's
+    own data/<video>/frames, and later segmentation/rendering all work with PNG.
     """
     files = sorted(f for f in src.iterdir()
                    if f.is_file() and f.suffix.lower() in _IMG_EXTS)
@@ -56,7 +57,7 @@ def _convert_frames_to_png(src: Path, dst: Path,
 
 
 def _probe_duration(src: Path) -> float:
-    """视频时长（秒）；拿不到返回 0。"""
+    """Video duration (seconds); returns 0 when unavailable."""
     try:
         out = subprocess.run(
             ["ffprobe", "-v", "error", "-show_entries", "format=duration",
@@ -73,7 +74,7 @@ def _default_extract_workers() -> int:
 
 
 def _probe_video_info(src: Path) -> dict:
-    """分辨率 / 帧率 / 时长，用于估算抽帧产物大小；拿不到时返回空值。"""
+    """Resolution / frame rate / duration, used to estimate the size of extracted frames; empty values when unavailable."""
     try:
         out = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0",
@@ -96,10 +97,11 @@ def _probe_video_info(src: Path) -> dict:
 
 
 def _ensure_extract_space(frames_dir: Path, info: dict, fps_override) -> None:
-    """抽帧前按 帧数 × 单帧 PNG 大小 估算所需空间，不足则直接报错。
+    """Estimate the space needed as frame count x per-frame PNG size before extracting, and fail fast if insufficient.
 
-    实测 2048×1536 的帧约 1.5 MB/张（≈0.5 字节/像素），再留 10% 余量。
-    盘写满后 ffmpeg 和服务都会写失败，表现为整个 GUI 卡死，所以必须在开跑前拦截。
+    Measured on 2048x1536 frames: about 1.5 MB each (~0.5 bytes/pixel), plus 10% headroom.
+    Once the disk fills up both ffmpeg and the service fail to write, which shows up as
+    the whole GUI hanging, so this must be blocked before starting.
     """
     duration = float(info.get("duration") or 0)
     w, h = int(info.get("width") or 0), int(info.get("height") or 0)
@@ -108,12 +110,12 @@ def _ensure_extract_space(frames_dir: Path, info: dict, fps_override) -> None:
     except (TypeError, ValueError):
         fps = float(info.get("fps") or 0)
     if duration <= 0 or fps <= 0 or w <= 0 or h <= 0:
-        return  # 探测失败时不阻断导入
+        return  # do not block import when probing fails
 
     n_est = duration * fps
     bytes_per_frame = w * h * 0.5
     need = n_est * bytes_per_frame * 1.1
-    reserve = 5 * 2**30  # 至少给系统和其他任务留 5 GiB，避免直接顶满
+    reserve = 5 * 2**30  # keep at least 5 GiB for the system and other jobs, to avoid filling the disk completely
     try:
         free = shutil.disk_usage(frames_dir.parent).free
     except OSError:
@@ -130,10 +132,11 @@ def _ensure_extract_space(frames_dir: Path, info: dict, fps_override) -> None:
 
 
 def _extract_frames(src: Path, frames_dir: Path, fps, workers: int, timeout: int) -> None:
-    """把视频抽帧成 frames_dir/%05d.png。
+    """Extract frames from a video into frames_dir/%05d.png.
 
-    PNG 编码是 CPU 瓶颈，长视频按时间切成 N 段并行编码（实测 2048x1536 上约 5x），
-    各段写入临时目录后按段序重排成连续编号，保证帧序与视频一致。
+    PNG encoding is CPU-bound, so long videos are split by time into N segments encoded
+    in parallel (measured ~5x on 2048x1536); each segment writes to a temp directory and
+    is then renumbered contiguously in segment order, keeping frame order identical to the video.
     """
     vf = ["-vf", f"fps={fps}"] if fps else []
     n = int(workers or 0) or _default_extract_workers()
@@ -184,21 +187,21 @@ def _extract_frames(src: Path, frames_dir: Path, fps, workers: int, timeout: int
 
 
 def _get_workspace() -> Workspace:
-    # 从 app.configs 拿默认 workspace（app.main() 可能已注入自定义路径）
+    # Take the default workspace from app.configs (app.main() may have injected a custom path)
     from .. import configs as _cfg
     return Workspace(_cfg.DEFAULT_WORKSPACE)
 
 
-# 已知的「匹配方式」名（inference.model_config 的合法取值）。
+# Known "matching method" names (valid values of inference.model_config).
 _KNOWN_MODEL_CONFIGS = ("eloftr_full_sparse", "eloftr_full")
 
 
 def _detect_model_config(ckpt: Path) -> str | None:
-    """从训练目录名推断 ckpt 用的匹配方式。
+    """Infer the matching method used by a ckpt from its training directory name.
 
-    ckpt 一般在 logs/tb_logs/<exp>/version_N/checkpoints/*.ckpt，
-    其中 exp 为数据集名（原版）或 <数据集名>_<model_config>（加速版）。
-    推断不出来时返回 None（保持项目现有配置）。
+    A ckpt usually lives at logs/tb_logs/<exp>/version_N/checkpoints/*.ckpt, where exp is
+    the dataset name (original) or <dataset name>_<model_config> (accelerated).
+    Returns None when it cannot be inferred (keeping the project's existing config).
     """
     parts = ckpt.parts
     exp = ""
@@ -213,7 +216,7 @@ def _detect_model_config(ckpt: Path) -> str | None:
 
 
 def _ckpt_candidates(project: str) -> list[dict]:
-    """扫描工作仓库下已有的训练 ckpt，供前端「扫描…」选择。"""
+    """Scan the training ckpts already present in the working repo, for the frontend's "Scan..." picker."""
     from ..project_paths import load_project
 
     ref = load_project(project)
@@ -233,7 +236,7 @@ def _ckpt_candidates(project: str) -> list[dict]:
             "version": p.parent.parent.name,
             "size_mb": round(st.st_size / 1e6, 1),
             "mtime": int(st.st_mtime),
-            # 当前项目配置对应的实验目录优先展示
+            # Experiment directory matching the current project config is listed first
             "_pref": 0 if p.parents[2].name == ref.log_dir.name else 1,
         })
     out.sort(key=lambda c: (c["_pref"], -c["mtime"]))
@@ -252,7 +255,7 @@ def list_projects():
         assert paths is not None
         cfg = yaml.safe_load(paths.cfg.read_text()) or {}
         ds = cfg.get("dataset", {})
-        # 统一视频列表：优先 videos；旧 yaml 只有 train+test 时合并
+        # Unified video list: prefer videos; merge train+test when the old yaml only has those
         videos = ds.get("videos") or ds.get("train_videos", []) + ds.get("test_videos", [])
         n_frames_total = 0
         for v in videos:
@@ -274,7 +277,8 @@ def create_project(body: dict):
     name = body.get("name", "").strip()
     if not name:
         raise HTTPException(400, "name cannot be empty")
-    # 创建时只建一个占位 ID；实际个体数在标注页增删（保存会写回 dataset.ids）
+    # Create only one placeholder ID at creation time; the actual individual count is
+    # added/removed on the annotation page (saving writes it back to dataset.ids)
     ids = body.get("ids") or [1]
     ws = _get_workspace()
     try:
@@ -292,7 +296,7 @@ def get_project(name: str):
     if paths is None:
         raise HTTPException(404, f"Project not found: {name}")
     cfg = yaml.safe_load(paths.cfg.read_text()) or {}
-    # 把路径转成可序列化字符串
+    # Convert paths into serializable strings
     return {
         "name": name,
         "root": str(paths.root),
@@ -303,7 +307,7 @@ def get_project(name: str):
 
 @router.put("/{name}/config")
 def update_project_config(name: str, body: dict):
-    """整块覆盖 project.yaml。"""
+    """Overwrite project.yaml wholesale."""
     ws = _get_workspace()
     paths = ws.get_project(name)
     if paths is None:
@@ -328,16 +332,17 @@ def _tree_size(p: Path) -> int:
     return total
 
 
-# 训练日志目录的后缀：variant = "" 或 "_" + model_config（含 backbone 变体）
+# Suffixes of the training log directory: variant = "" or "_" + model_config (including backbone variants)
 _LOG_VARIANTS = ("", "_eloftr_full", "_eloftr_full_sparse",
                  "_eloftr_full_sparse_hrnet", "_eloftr_hrnet_pretrained")
 
 
 @router.delete("/{name}")
 def delete_project(name: str):
-    """删除整个项目：workspace 项目目录 + 仓库侧产物。
+    """Delete an entire project: the workspace project directory + repo-side artifacts.
 
-    外部引用的原始帧目录与外部 ckpt 不在这些路径内，不会被删除。
+    Externally referenced raw frame directories and external ckpts are not under these
+    paths and will not be deleted.
     """
     ws = _get_workspace()
     paths = ws.get_project(name)
@@ -371,7 +376,7 @@ def delete_project(name: str):
         if not p.exists():
             continue
         rp = p.resolve()
-        # 只允许删 workspace 根或工作仓库根之下的路径，且不能是根本身
+        # Only paths under the workspace root or the working repo root may be deleted, and never the roots themselves
         if rp in allowed or not any(root in rp.parents for root in allowed):
             raise HTTPException(500, f"Refusing to delete path outside project: {rp}")
         freed += _tree_size(rp)
@@ -386,16 +391,16 @@ def delete_project(name: str):
 
 @router.post("/{name}/videos")
 def import_video(name: str, body: dict):
-    """把一段视频/帧目录加入项目。
+    """Add a video / frames directory to the project.
 
     body:
-      source_frames:  绝对路径，帧目录（必需）
+      source_frames:  absolute path, frames directory (required)
       role:           train | test
-      video_name:     视频短名（可选，默认用目录名）
-      prompt_points:  绝对路径（train 必需）
-      anchor_points:  绝对路径（test 必需）
-      anchor_frame:   int（默认 0）
-      gt:             测试视频 GT CSV（可选）
+      video_name:     short video name (optional, defaults to the directory name)
+      prompt_points:  absolute path (required for train)
+      anchor_points:  absolute path (required for test)
+      anchor_frame:   int (default 0)
+      gt:             test video GT CSV (optional)
     """
     ws = _get_workspace()
     paths = ws.get_project(name)
@@ -419,10 +424,10 @@ def import_video(name: str, body: dict):
 
     entry: dict = {
         "name": video_name,
-        "frames": str(src),  # GUI 模式用绝对路径，避免相对解析歧义
+        "frames": str(src),  # GUI mode uses absolute paths to avoid relative-resolution ambiguity
     }
-    # 标注文件路径：无论 train/test 都预填，文件由「标注」页保存时创建。
-    # 不校验存在性，否则新加的视频无法先建条目再标注。
+    # Annotation file paths: pre-filled for both train/test; the files are created when saved on the "Annotate" page.
+    # Existence is not validated, otherwise a newly added video could not get an entry before being annotated.
     pp = body.get("prompt_points") or str(
         paths.annotations / f"{role}_{video_name}_prompt_points.json")
     ap = body.get("anchor_points") or str(
@@ -437,12 +442,12 @@ def import_video(name: str, body: dict):
             raise HTTPException(400, f"gt does not exist: {gt}")
         entry["gt"] = str(gt)
 
-    # 检查重名
+    # Check for duplicate names
     existing_names = [v.get("name") for v in cfg["dataset"][videos_key]]
     if video_name in existing_names:
         raise HTTPException(409, f"{role} already has a video with this name: {video_name}")
 
-    # JPG/JPEG 帧目录：自动转成项目内的 PNG 目录，避免浏览器/下游按扩展名处理时出问题
+    # JPG/JPEG frames directory: automatically converted into a PNG directory inside the project, so the browser/downstream do not trip over extensions
     dst_frames = paths.data / video_name / "frames"
     img_files = [f for f in src.iterdir()
                  if f.is_file() and f.suffix.lower() in _IMG_EXTS]
@@ -505,16 +510,17 @@ def remove_video(name: str, role: str, video_name: str):
 
 @router.post("/{name}/videos/import_file")
 def import_video_file(name: str, body: dict):
-    """从视频文件抽帧并加入项目。
+    """Extract frames from a video file and add them to the project.
 
     body:
-      video_path:  绝对路径，视频文件（mp4/avi/...，必需）
+      video_path:  absolute path, video file (mp4/avi/..., required)
       role:        train | test
-      video_name:  视频短名（可选，默认用文件名去后缀）
-      fps:         抽帧帧率（可选，默认原始帧率）
+      video_name:  short video name (optional, defaults to the filename without suffix)
+      fps:         extraction frame rate (optional, defaults to the original frame rate)
 
-    帧落到 <workspace>/<project>/data/<video_name>/frames/%05d.png，
-    已存在非空帧目录时跳过抽帧直接登记。
+    Frames land in <workspace>/<project>/data/<video_name>/frames/%05d.png;
+    when a non-empty frames directory already exists, extraction is skipped and the
+    entry is registered directly.
     """
     ws = _get_workspace()
     paths = ws.get_project(name)
@@ -537,7 +543,7 @@ def import_video_file(name: str, body: dict):
     n_frames = sum(1 for _ in frames_dir.glob("*.png"))
 
     if n_frames == 0:
-        # 先按分辨率/帧数估算产物大小，空间不足直接拒绝，避免写满盘导致服务不可用
+        # First estimate the artifact size from resolution/frame count and reject outright when space is tight, so a full disk does not make the service unusable
         _ensure_extract_space(frames_dir, _probe_video_info(src), body.get("fps"))
         _extract_frames(src, frames_dir, body.get("fps"),
                         int(body.get("workers") or 0), timeout=3600)
@@ -545,7 +551,7 @@ def import_video_file(name: str, body: dict):
         if n_frames == 0:
             raise HTTPException(500, "ffmpeg finished but produced no frames")
 
-    # 复用 import_video 的登记逻辑
+    # Reuse import_video's registration logic
     return import_video(name, {
         "source_frames": str(frames_dir),
         "role": role,
@@ -556,7 +562,7 @@ def import_video_file(name: str, body: dict):
 
 @router.get("/{name}/ckpt/candidates")
 def list_ckpt_candidates(name: str):
-    """列出工作仓库里已有的训练 ckpt，并把项目当前推理 ckpt 一并回给前端。"""
+    """List the training ckpts already present in the working repo and also return the project's current inference ckpt."""
     from ..project_paths import load_project
 
     ws = _get_workspace()
@@ -578,14 +584,14 @@ def list_ckpt_candidates(name: str):
 
 @router.post("/{name}/ckpt/import")
 def import_ckpt(name: str, body: dict):
-    """导入已有 ckpt：写入 inference.ckpt，推理时直接用它，无需先训练。
+    """Import an existing ckpt: writes inference.ckpt so inference uses it directly without training first.
 
     body:
-      ckpt_path:    绝对路径（必需；相对路径按工作仓库根解析）
-      model_config: auto（按训练目录名推断，缺省）| eloftr_full | eloftr_full_sparse
-                    | inherit（清空推理覆盖，跟随 training.model_config）
+      ckpt_path:    absolute path (required; relative paths resolve against the working repo root)
+      model_config: auto (inferred from the training directory name, default) | eloftr_full | eloftr_full_sparse
+                    | inherit (clear the inference override and follow training.model_config)
 
-    只改 project.yaml 的两个字段，不复制、不移动 ckpt 文件。
+    Only two fields of project.yaml are changed; the ckpt file is not copied or moved.
     """
     from ..project_paths import load_project
 
@@ -622,7 +628,7 @@ def import_ckpt(name: str, body: dict):
         detected = _detect_model_config(p)
         if detected:
             inf["model_config"] = detected
-        # 推断不出来就保持原有配置（不影响已有可用的设置）
+        # Keep the existing config when inference fails (does not affect already-working settings)
     elif mode == "inherit":
         inf["model_config"] = None
     elif mode in _KNOWN_MODEL_CONFIGS:

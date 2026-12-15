@@ -1,27 +1,28 @@
 #!/usr/bin/env python3
-"""为中间帧播种标注 prompt 点（每 ID 3 个正点）。
+"""Annotate prompt points for mid-frame seeding (3 positive points per ID).
 
-两种模式：
+Two modes:
 
-A. 交互式（本机有显示器 / X 转发 / VNC）：
+A. Interactive (local display / X forwarding / VNC):
    python midseed_annotate_points.py \
      --frame /path/to/frames/000400.png --frame-idx 400 \
      --out /path/to/seed_points_seq1_f400.json
-   鼠标左键加点；每 ID 采满 3 点自动切下一个 ID。
-   按键： u=撤销上一点  n=下一ID  p=上一ID  r=清空当前ID
-          s=保存并退出  q=不保存退出
+   Left click adds a point; once 3 points are collected for an ID it switches to the next ID.
+   Keys: u=undo last point  n=next ID  p=previous ID  r=clear current ID
+         s=save and exit  q=exit without saving
 
-B. 无显示器（服务器）—— 生成带坐标网格的 JPG，看图读数后手写 JSON：
+B. No display (server) -- generate a JPG with a coordinate grid, read the coordinates and
+   write the JSON by hand:
    python midseed_annotate_points.py \
      --frame /path/to/frames/000400.png --frame-idx 400 \
      --out /path/to/seed_points_seq1_f400.json --grid-only
-   然后用 --validate 校验手写 JSON：
+   Then validate the hand-written JSON with --validate:
    python midseed_annotate_points.py --frame ... --frame-idx 400 \
      --out seed_points.json --validate
 
-JSON 格式（sam3_track_fused_v3_midseed.py 直接消费）：
+JSON format (consumed directly by sam3_track_fused_v3_midseed.py):
   {"ann_frame_idx": 400,
-   "id_points": {"1": [[x,y],...3个], ..., "6": [...]}}
+   "id_points": {"1": [[x,y],...3 points], ..., "6": [...]}}
 """
 from __future__ import annotations
 
@@ -70,19 +71,19 @@ def validate(out_json: Path, frame_idx: int, ids: list[int], h: int, w: int):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--frame", required=True, help="帧图路径")
+    ap.add_argument("--frame", required=True, help="Frame image path")
     ap.add_argument("--frame-idx", type=int, required=True)
     ap.add_argument("--frames-dir", default=None,
-                    help="可选：帧目录；给了则 --frame 可省略，自动拼 %06d.png")
-    ap.add_argument("--out", required=True, help="输出/待校验 points.json")
+                    help="Optional: frames dir; if given, --frame may be omitted and %%06d.png is built automatically")
+    ap.add_argument("--out", required=True, help="Output points.json / points.json to validate")
     ap.add_argument("--ids", default="1,2,3,4,5,6")
     ap.add_argument("--grid-only", action="store_true",
-                    help="无显示器模式：输出带网格 JPG 供读数")
+                    help="Display-less mode: output a JPG with a grid for reading coordinates")
     ap.add_argument("--grid-step", type=int, default=50)
     ap.add_argument("--validate", action="store_true",
-                    help="校验 --out 指向的手写 JSON")
+                    help="Validate the hand-written JSON pointed to by --out")
     ap.add_argument("--resume", action="store_true",
-                    help="若 --out 已存在则载入继续标注")
+                    help="If --out already exists, load it and continue annotating")
     args = ap.parse_args()
 
     ids = [int(x) for x in args.ids.split(",")]
@@ -106,9 +107,9 @@ def main():
             out_json.stem + f"_grid_f{args.frame_idx:06d}.jpg")
         cv2.imwrite(str(grid_path), vis, [cv2.IMWRITE_JPEG_QUALITY, 92])
         print(f"wrote {grid_path}")
-        print(f"读图上的像素坐标，在每条虫身上各取 {N_PER_ID} 个点，"
-              f"手写 {out_json}，再用 --validate 校验。")
-        print("模板：")
+        print(f"Read pixel coordinates from the image, take {N_PER_ID} points on each animal, "
+              f"write {out_json} by hand, then validate it with --validate.")
+        print("Template:")
         tpl = {"ann_frame_idx": args.frame_idx,
                "id_points": {str(i): [[0, 0]] * N_PER_ID for i in ids}}
         print(json.dumps(tpl, indent=2))

@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""6worm：对 DLC plain / SLEAP GUI / EloFTR 的原始推理轨迹，按关键点分别算 HOTA。
+"""6worm: compute HOTA per keypoint on the raw inference trajectories of DLC plain / SLEAP GUI / EloFTR.
 
-相似度用单点 OKS 替代 IoU（COCO 公式，scale=该 GT 个体可见点 bbox 面积）。
+Similarity uses single-point OKS instead of IoU (COCO formula, scale = the GT individual's visible-point bbox area).
 
-口径
-----
-- 输入是推理产出的 track（DLC 的 individual*，SLEAP 的 track_*，EloFTR 的 worm1..6），
-  **不做** GT 逐帧 rematch；AssA 直接吃预测 track ID。
-- 每个关键点单独当成一类检测。
-- HOTA 实现对齐 TrackEval：α ∈ {0.05,…,0.95}，报 α 平均的 HOTA/DetA/AssA。
-- 预测缺标关键点只沿 **自身 track** 插值（``interpolate_pred_tracks``），不引入 GT。
+Definitions
+-----------
+- The input is the track produced by inference (DLC's individual*, SLEAP's track_*, EloFTR's worm1..6);
+  no per-frame GT rematch is done; AssA uses the predicted track IDs directly.
+- Each keypoint is treated as its own detection class.
+- The HOTA implementation follows TrackEval: alpha in {0.05,...,0.95}, reporting HOTA/DetA/AssA averaged over alpha.
+- Missing predicted keypoints are interpolated only along the **own track** (``interpolate_pred_tracks``), without involving GT.
 
-EloFTR 预测来自 logs/match_zzzworm_seq{N}_r16_blk_nodot_*/id_0{1..6}/
-frameB_{帧:06d}_id_0{i}_pred.txt（每文件 3 行 x y）；frame0 用 anchor GT
-（data/ourdataset/zzzworm_testset/anchor_id_points_seq{N}.txt）。
+EloFTR predictions come from logs/match_zzzworm_seq{N}_r16_blk_nodot_*/id_0{1..6}/
+frameB_{frame:06d}_id_0{i}_pred.txt (3 lines of x y per file); frame0 uses the anchor GT
+(data/ourdataset/zzzworm_testset/anchor_id_points_seq{N}.txt).
 """
 
 from __future__ import annotations
@@ -46,11 +46,11 @@ import eval_protocol as proto  # noqa: E402
 
 PARTS = proto.PARTS
 SEGS = ["seq1", "seq2", "seq3", "seq4", "seq5"]
-SEGS_2MICE = SEGS  # 旧脚本以 SEGS_2MICE 名字导入，worm 版保留别名
+SEGS_2MICE = SEGS  # the old script imported it as SEGS_2MICE; the worm version keeps the alias
 ALPHAS = np.arange(0.05, 0.99, 0.05)
 DEFAULT_OUT = REPO / "logs" / "raw_predictions_fullseq" / "metrics_per_kp_hota_oks"
 
-# EloFTR anchor / 测试集 GT（frame0 锚点坐标从这里读）
+# EloFTR anchor / test-set GT (frame0 anchor coordinates are read from here)
 ELOFTR_TESTSET = REPO / "data" / "ourdataset" / "zzzworm_testset"
 
 
@@ -59,7 +59,7 @@ ELOFTR_TESTSET = REPO / "data" / "ourdataset" / "zzzworm_testset"
 # ---------------------------------------------------------------------------
 
 def bbox_area(pts: np.ndarray) -> float:
-    """pts (K,2)；可见点 bbox 面积，至少 1.0。"""
+    """pts (K,2); bbox area of the visible points, at least 1.0."""
     ok = np.isfinite(pts).all(axis=1)
     if ok.sum() < 2:
         return 1.0
@@ -104,7 +104,7 @@ def hota_eval_sequence(
     tracker_ids: Sequence[np.ndarray],
     similarity_scores: Sequence[np.ndarray],
 ) -> dict:
-    """单序列 HOTA，逻辑对齐 JonathonLuiten/TrackEval ``metrics/hota.py``。"""
+    """Single-sequence HOTA, logic aligned with JonathonLuiten/TrackEval ``metrics/hota.py``."""
     gmap: Dict[object, int] = {}
     tmap: Dict[object, int] = {}
     gt_ids2: List[np.ndarray] = []
@@ -215,7 +215,7 @@ def hota_eval_sequence(
 
 
 def combine_sequences(all_res: List[dict]) -> dict:
-    """TrackEval ``combine_sequences``：TP/FN/FP 求和，Ass* / LocA 按 TP 加权。"""
+    """TrackEval ``combine_sequences``: sum TP/FN/FP, weight Ass* / LocA by TP."""
     out = {f: np.zeros(len(ALPHAS), dtype=float) for f in ("HOTA_TP", "HOTA_FN", "HOTA_FP")}
     for r in all_res:
         for f in out:
@@ -294,7 +294,7 @@ def extract_per_kp_sequence(
 def dlc_to_labels_with_tracks(
     pred_dir: Path, gt_labels: Labels, name_to_idx: Dict[str, int]
 ) -> Labels:
-    """与 ``proto.dlc_to_labels`` 相同，但把 individual0/1 等名字建成 Track（不映射到 GT）。"""
+    """Same as ``proto.dlc_to_labels``, but builds Track objects named individual0/1 etc. (without mapping to GT)."""
     df = proto._read_dlc_table(pred_dir)
     dfx = df.xs("x", level="coords", axis=1)
     dfy = df.xs("y", level="coords", axis=1)
@@ -365,7 +365,7 @@ def dlc_to_labels_with_tracks(
 
 
 def ensure_pred_tracks(pred: Labels) -> Labels:
-    """给缺 track 的实例补上临时 Track（尽量少用；DLC 路径已显式建 track）。"""
+    """Attach a temporary Track to instances that lack one (use sparingly; the DLC path already builds tracks explicitly)."""
     track_objs = {t.name: t for t in (pred.tracks or [])}
     anon = 0
     new_lfs = []
@@ -409,9 +409,9 @@ def ensure_pred_tracks(pred: Labels) -> Labels:
 def find_eloftr_match_dir(
     seg: str, match_root: Path, tag: Optional[str] = None, dot_tag: str = "nodot"
 ) -> Optional[Path]:
-    """找 logs/match_zzzworm_seq{N}_r16_blk_<dot_tag>_<时间戳>/；tag 可指定时间戳。
+    """Find logs/match_zzzworm_seq{N}_r16_blk_<dot_tag>_<timestamp>/; tag may pin a timestamp.
 
-    ``dot_tag``：与推理 DRAW_CENTROID_DOT 对应——nodot（不画点权重）或 dot（画点权重）。
+    ``dot_tag``: corresponds to inference DRAW_CENTROID_DOT -- nodot (dot-free weights) or dot (dot weights).
     """
     suffix = f"{tag}*" if tag else "*"
     cands = sorted(
@@ -423,9 +423,9 @@ def find_eloftr_match_dir(
 
 
 def parse_anchor_id_points(path: Path) -> np.ndarray:
-    """anchor_id_points_seq{N}.txt -> (6, 3, 2)，缺失为 NaN。
+    """anchor_id_points_seq{N}.txt -> (6, 3, 2), NaN for missing.
 
-    文件单行，形如 ``1:(176,106),(173,139),(167,173);2:(...);...;6:(...)``。
+    The file is a single line shaped like ``1:(176,106),(173,139),(167,173);2:(...);...;6:(...)``.
     """
     out = np.full((6, 3, 2), np.nan, dtype=np.float64)
     text = path.read_text(encoding="utf-8").strip()
@@ -440,12 +440,12 @@ def parse_anchor_id_points(path: Path) -> np.ndarray:
 
 
 def _read_pred_points(path: Path) -> np.ndarray:
-    """frameB_*_pred.txt（每行 x y，通常 3 行）-> (3, 2)，缺行为 NaN。"""
+    """frameB_*_pred.txt (x y per line, usually 3 lines) -> (3, 2), NaN for missing lines."""
     pts = np.full((3, 2), np.nan, dtype=np.float64)
     if not path.is_file():
         return pts
     lines = [ln.strip() for ln in path.read_text().splitlines() if ln.strip()]
-    # 兼容可能的 "# x y" 注释首行
+    # Tolerate a possible "# x y" comment first line
     lines = [ln for ln in lines if not ln.startswith("#")]
     for k, ln in enumerate(lines[:3]):
         vals = ln.split()
@@ -465,7 +465,7 @@ def eloftr_to_labels(
     tag: Optional[str] = None,
     dot_tag: str = "nodot",
 ) -> Optional[Labels]:
-    """EloFTR 预测 -> Labels，track=worm{i}（id_01..id_06 与 anchor 身份一致）。"""
+    """EloFTR predictions -> Labels, track = worm{i} (id_01..id_06 consistent with the anchor identity)."""
     match_dir = find_eloftr_match_dir(seg, match_root, tag, dot_tag=dot_tag)
     if match_dir is None:
         return None
@@ -532,10 +532,10 @@ def load_pred(
     eloftr_tag: Optional[str] = None,
     eloftr_dot_tag: str = "nodot",
 ) -> Optional[Labels]:
-    """加载某方法某 (seed,N,seg) 的预测 Labels。
+    """Load the prediction Labels for one method at one (seed,N,seg).
 
-    ``pred_root``：EloFTR 模式下是 logs 根（match_zzzworm_* 目录所在）。
-    ``eloftr_dot_tag``：match 目录 dot 段（nodot/dot），与推理 DRAW_CENTROID_DOT 对应。
+    ``pred_root``: in EloFTR mode this is the logs root (where match_zzzworm_* directories live).
+    ``eloftr_dot_tag``: the match directory dot segment (nodot/dot), corresponding to inference DRAW_CENTROID_DOT.
     """
     if method.startswith("eloftr"):
         return eloftr_to_labels(
@@ -563,7 +563,7 @@ def load_pred(
             return dlc_to_labels_with_tracks(cands[-1], gt, name_to_idx)
         return None
 
-    # sleap_gui：全序列推理抽出的 31 个偶帧 predictions.slp
+    # sleap_gui: predictions.slp of the 31 even frames sampled from the full-sequence inference
     slp = sleap_gui / f"seed{seed}" / f"N{N:03d}" / seg / "predictions.slp"
     if slp.is_file():
         return ensure_pred_tracks(proto.sleap_slp_to_labels(slp, gt))
@@ -589,7 +589,7 @@ def parse_args() -> argparse.Namespace:
         "--out",
         type=Path,
         default=DEFAULT_OUT,
-        help="输出目录（写 by_kp_hota_oks.csv + README.md）",
+        help="Output directory (writes by_kp_hota_oks.csv + README.md)",
     )
     ap.add_argument("--split-root", type=Path, default=DLC_SPLIT_ROOT)
     ap.add_argument("--frames-root", type=Path, default=DATA_WORM)
@@ -606,12 +606,12 @@ def parse_args() -> argparse.Namespace:
         "--eloftr-root",
         type=Path,
         default=ELOFTR_MATCH_ROOT,
-        help="EloFTR match_* 目录所在的 logs 根",
+        help="logs root where the EloFTR match_* directories live",
     )
     ap.add_argument(
         "--eloftr-tag",
         default=None,
-        help="EloFTR match 目录时间戳，如 20260913_104208；默认取每段最新",
+        help="EloFTR match directory timestamp, e.g. 20260913_104208; defaults to the latest per sequence",
     )
     return ap.parse_args()
 

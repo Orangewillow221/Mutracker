@@ -1,5 +1,5 @@
-# 小鼠胡须特写 elife-41535-video2：2 条主须 → SAM3 分割 → 增广训练
-# train/test 同名 vid1，segmentation 只跑一次并复用 masks
+# Mouse whisker close-up elife-41535-video2: 2 main whiskers -> SAM3 segmentation -> augmentation training
+# train/test share the same vid1, so segmentation runs once and its masks are reused
 dataset:
   name: whisker_elife
   ids: [1, 2]
@@ -25,8 +25,8 @@ preparation:
   val_seed: 12345
   pad: 40
   keep_masked_only: false
-  # 固定两条须 mask 的下方一端（须根）再做旋转/弯曲增广；
-  # 粘贴时须根对齐固定画布点，只让尖端变化
+  # Rotate/bend augmentation around the lower end (whisker root) of both whisker masks;
+  # when pasting, the root is aligned to a fixed canvas point so only the tip moves
   fixed_base: true
   fixed_base_end: bottom
   fixed_base_rotate_limit: 50

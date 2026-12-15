@@ -1,5 +1,5 @@
 name: sleap
-# 该环境为 pip/venv 创建（Python 3.11.11），依赖以 pip 形式记录
+# This environment was created with pip/venv (Python 3.11.11); dependencies are recorded as pip entries
 channels: []
 dependencies:
   - python=3.11

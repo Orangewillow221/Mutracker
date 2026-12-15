@@ -1,10 +1,10 @@
-# 7worm 数据集 — HRNet-W32 (ImageNet 预训练) backbone 变体
-# 与 project_7worm.yaml 共用同一份数据/分割/prepare 产物（outputs/7worm/），
-# 仅模型不同；ckpt 与推理/评估结果自动隔离：
-#   ckpt    -> logs/tb_logs/7worm_eloftr_hrnet_pretrained/
-#   预测    -> outputs/7worm/match_eloftr_hrnet_pretrained/
-#   指标    -> outputs/7worm/metrics_eloftr_hrnet_pretrained/
-# HRNet ImageNet 权重：环境变量 ELOFTR_HRNET_CKPT > HF 缓存 > timm 自动下载
+# 7worm dataset -- HRNet-W32 (ImageNet pretrained) backbone variant
+# Shares the same data/segmentation/prepare artifacts as project_7worm.yaml (outputs/7worm/),
+# only the model differs; ckpt and inference/evaluation results are isolated automatically:
+#   ckpt       -> logs/tb_logs/7worm_eloftr_hrnet_pretrained/
+#   predictions-> outputs/7worm/match_eloftr_hrnet_pretrained/
+#   metrics    -> outputs/7worm/metrics_eloftr_hrnet_pretrained/
+# HRNet ImageNet weights: env var ELOFTR_HRNET_CKPT > HF cache > timm auto-download
 dataset:
   name: 7worm
   ids: [1, 2, 3, 4, 5, 6, 7]
@@ -63,10 +63,10 @@ preparation:
 
 training:
   epochs: 1200
-  batch_size: 4     # per-GPU；如显存不足可降为 2
+  batch_size: 4     # per-GPU; reduce to 2 if VRAM is insufficient
   seed: 42
-  model_config: eloftr_full   # 原版 eloftr_full | 加速版 eloftr_full_sparse
-  backbone: hrnet             # repvgg（默认）| hrnet
+  model_config: eloftr_full   # original eloftr_full | accelerated eloftr_full_sparse
+  backbone: hrnet             # repvgg (default) | hrnet
 
 inference:
   search_radius_px: 16
@@ -76,7 +76,7 @@ inference:
   edge_width: 2
   maskB_dilate: 6
   thr: 0.1
-  step: 1           # 逐帧传播
+  step: 1           # propagate frame by frame
   always_return: true
   ckpt: best
   centroid_dot:

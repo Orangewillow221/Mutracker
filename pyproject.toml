@@ -3,14 +3,14 @@ requires = ["setuptools>=61", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "trackanypoint"
+name = "mutracker"
 version = "0.1.0"
 description = "Configuration-driven multi-target keypoint tracking with SAM3 and EloFTR"
 readme = "README_EN.md"
 requires-python = ">=3.8"
 license = {file = "LICENSE"}
 authors = [
-    {name = "TrackAnyPoint contributors"},
+    {name = "Mutracker contributors"},
 ]
 keywords = ["keypoint-tracking", "multi-object-tracking", "sam3", "eloftr"]
 classifiers = [
@@ -36,7 +36,7 @@ web = [
 ]
 
 [project.scripts]
-trackanypoint-web = "tap_web.backend.app:main"
+mutracker-web = "tap_web.backend.app:main"
 
 [tool.setuptools]
 include-package-data = true

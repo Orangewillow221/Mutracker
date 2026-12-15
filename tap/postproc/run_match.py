@@ -1,12 +1,12 @@
-"""把 topology_smooth_export/run.py 的流程套到我们的预测目录上。
+"""Apply the topology_smooth_export/run.py pipeline to our prediction directories.
 
-顺序与 run.py 一致：
-  1. 空间图平滑（按标注顺序连成链，只移动度为 2 的中间点）——默认关闭
-  2. 自适应时间平滑（despike 去尖峰 + 慢/快两档高斯按绝对速度混合）
+The order matches run.py:
+  1. spatial graph smoothing (link in annotation order into a chain, only move degree-2 interior points) -- disabled by default
+  2. adaptive temporal smoothing (despike + blending slow/fast Gaussians by absolute speed)
 
-算法全部 import 自同目录的 ``smooth.py`` / ``spatial_smooth.py``（原封不动），
-这里只替换 I/O：读 ``id_XX/frameB_*_pred.txt``，写 ``<video>_smooth``。
-不改原始预测。
+All algorithms are imported unchanged from ``smooth.py`` / ``spatial_smooth.py`` in the same directory;
+only the I/O is replaced here: read ``id_XX/frameB_*_pred.txt``, write ``<video>_smooth``.
+The original predictions are not modified.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from .spatial_smooth import smooth_pose_graph
 
 
 def _chain_edges(k: int) -> list[tuple[int, int]]:
-    """run.py 的默认连线：按输入点顺序连成链 0—1—…—(k-1)。"""
+    """run.py's default edges: link into a chain 0—1—…—(k-1) in input point order."""
     return [(i, i + 1) for i in range(k - 1)]
 
 
@@ -33,12 +33,12 @@ def smooth_match_dir(
     *,
     enable_spatial: bool = False,
 ) -> dict:
-    """读 ``id_XX/frameB_*_pred.txt``，平滑后写入 out_dir。
+    """Read ``id_XX/frameB_*_pred.txt``, smooth, and write into out_dir.
 
-    默认只做自适应时间平滑；链式空间（Laplacian）平滑对身体弯曲过强，
-    需要时显式传 ``enable_spatial=True``。edges 为 None 时按每只动物的
-    点数连成链（与 run.py 的缺省一致）。
-    返回统计 meta（同时写 out_dir/smooth_meta.json）。
+    By default only adaptive temporal smoothing is applied; chained spatial (Laplacian) smoothing is too
+    aggressive on curled bodies and must be requested explicitly with ``enable_spatial=True``. When edges is
+    None, each animal's points are linked into a chain (same as run.py's default).
+    Returns the statistics meta (also written to out_dir/smooth_meta.json).
     """
     match_dir = Path(match_dir)
     out_dir = Path(out_dir)
@@ -69,16 +69,16 @@ def smooth_match_dir(
         if k == 0:
             continue
         arr = np.full((span, k, 2), np.nan, np.float64)
-        present = []            # (frame, 该帧原始行数)：写出时不能补成 k 行
+        present = []            # (frame, original row count of that frame): must not be padded to k rows when writing
         for fi, pts in frames.items():
             n = min(k, pts.shape[0])
             arr[fi - origin, :n] = pts[:n]
             present.append((fi, n))
 
-        # 1. 空间平滑（run.py: spatial_smooth.smooth_pose_graph）；默认关闭
+        # 1. spatial smoothing (run.py: spatial_smooth.smooth_pose_graph); disabled by default
         spatial = (smooth_pose_graph(arr, edges if edges is not None else _chain_edges(k), weights)
                    if enable_spatial else arr)
-        # 2. 时间平滑（despike + 自适应高斯，合作者脚本原样）
+        # 2. temporal smoothing (despike + adaptive Gaussian, collaborator's script as-is)
         preds = {
             f: {"1": [tuple(p) if np.isfinite(p).all() else None for p in row]}
             for f, row in enumerate(spatial)
@@ -93,7 +93,7 @@ def smooth_match_dir(
 
         id_out = out_dir / f"id_{oid:02d}"
         for fi, n in present:
-            # 只写该帧原本的行数；不同帧行数不一致时不能补 NaN 行
+            # Write only that frame's original row count; do not pad NaN rows when row counts differ between frames
             _write_xy(id_out / f"frameB_{fi:06d}_id_{oid:02d}_pred.txt",
                       result[fi - origin, :n])
         per_id[str(oid)] = {

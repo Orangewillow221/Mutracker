@@ -13,7 +13,7 @@
 | `inputs/` | prompt / anchor / 稀疏 GT |
 | `configs/` | 项目 YAML + 训练 dataset config |
 
-## 直接开训（在 TrackAnypoint-main 仓库根目录）
+## 直接开训（在 Mutracker-main 仓库根目录）
 
 ```bash
 # 使用本包内绝对路径的 dataset config

@@ -1,11 +1,11 @@
-"""Stage: 推理后的轨迹平滑（topology_smooth_export 原样接入）。
+"""Stage: post-inference trajectory smoothing (topology_smooth_export integrated as-is).
 
-对 ``match/<video>`` 里的预测做自适应时间平滑（despike + 自适应高斯），
-链式空间（Laplacian）平滑默认关闭；写出一份 ``match/<video>_smooth``，
-原始预测一个字节都不改。
+Applies adaptive temporal smoothing (despike + adaptive Gaussian) to the predictions in ``match/<video>``,
+with chained spatial (Laplacian) smoothing disabled by default; writes ``match/<video>_smooth``,
+leaving the original predictions untouched byte for byte.
 
-推理结束后会自动执行（与 cycle 一样挂在 infer 分支里），也可单独
-``--stage smooth`` 重跑，例如在结果修正之后。
+It runs automatically after inference (hooked into the infer branch like cycle), and can also be re-run
+on its own with ``--stage smooth``, e.g. after correcting results.
 """
 from __future__ import annotations
 
@@ -31,10 +31,10 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
         out = root / f"{v.name}_smooth"
         if v.name + "_smooth" in all_names:
             raise RuntimeError(
-                f"[{v.name}] 平滑输出目录 {out.name} 与项目里的另一个视频同名，"
-                "会互相覆盖；请先重命名其中一个视频")
+                f"[{v.name}] Smooth output directory {out.name} has the same name as another video "
+                "in this project and would overwrite it; rename one of the videos first")
         if out.exists():
-            # 预测可能被修正后重跑，旧文件数量变少时要清干净，避免残留帧
+            # Predictions may be rerun after a correction; clean out the old directory so no stale frames remain when the count shrinks
             shutil.rmtree(out)
         meta = smooth_match_dir(src, out, enable_spatial=enable_spatial)
         log("smooth", f"[{v.name}] ids={len(meta['ids'])} spikes={meta['spikes_replaced']} "

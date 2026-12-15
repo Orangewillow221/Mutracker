@@ -1,6 +1,6 @@
-"""Stage 4: 在测试视频上传播推理。
+"""Stage 4: propagate inference over test videos.
 
-距离限制 / 他虫遮挡 / 描边宽度 全部由 project config 的 inference 段控制。
+Distance limit / other-animal blackout / edge width are all controlled by the inference section of the project config.
 """
 from __future__ import annotations
 
@@ -17,14 +17,14 @@ from .train import resolve_ckpt
 REPO = Path(__file__).resolve().parents[2]
 INFER = REPO / "inference" / "multimouse_match_anchor_to_all_frames.py"
 
-# 与 multimouse_match_anchor_to_all_frames.py --target_size 默认值一致（约束半径定义在该空间）
+# Consistent with the --target_size default of multimouse_match_anchor_to_all_frames.py (the constraint radius is defined in this space)
 _TARGET_SIZE = 832.0
 
 _FRAME_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
 
 
 def _as_bool(v, default: bool = False) -> bool:
-    """YAML 里可能写成 true / "true" / 1 / "no" 等。"""
+    """YAML may write true / "true" / 1 / "no", etc."""
     if v is None:
         return default
     if isinstance(v, str):
@@ -33,10 +33,10 @@ def _as_bool(v, default: bool = False) -> bool:
 
 
 def _use_shared_template(ic: dict, v) -> bool:
-    """本次推理是否用单模板。
+    """Whether this inference run uses a single template.
 
-    GUI 按标注方式显式传 on/off；auto / 未指定时逐视频判断：
-    该视频存在单模板标注文件就用单模板，否则用多模板。
+    The GUI explicitly passes on/off according to the annotation mode; for auto / unset, decide per video:
+    if the video has a single-template annotation file use single template, otherwise multi template.
     """
     mode = str(ic.get("shared_template_mode") or "").strip().lower()
     if mode == "on":
@@ -46,9 +46,9 @@ def _use_shared_template(ic: dict, v) -> bool:
     if mode == "auto":
         p = v.shared_template_points
         return bool(p) and Path(p).is_file()
-    # 未设置 mode：沿用 legacy shared_template 开关；两者都没写时按
-    # shared_template_points 文件是否存在自动判断。必须和 pipeline 状态检查
-    # 的 _pts_key 一致，否则界面显示就绪、实际推理却去找 anchor_points。
+    # mode unset: fall back to the legacy shared_template switch; if neither is set, decide automatically
+    # by whether the shared_template_points file exists. This must match the pipeline status check's
+    # _pts_key, otherwise the UI shows ready while inference actually looks for anchor_points.
     if "shared_template" in ic:
         return _as_bool(ic.get("shared_template"))
     p = v.shared_template_points
@@ -56,7 +56,7 @@ def _use_shared_template(ic: dict, v) -> bool:
 
 
 def _frame_numbers(frames_dir: Path) -> list[int]:
-    """帧目录里所有（按文件名数字排序的）物理帧号。"""
+    """All (file-name numerically sorted) physical frame numbers in the frames directory."""
     nums: list[int] = []
     for p in Path(frames_dir).iterdir():
         if p.is_file() and p.suffix.lower() in _FRAME_EXTS:
@@ -67,18 +67,18 @@ def _frame_numbers(frames_dir: Path) -> list[int]:
 
 
 def _frame_number_offset(frames_dir: Path) -> int:
-    """帧文件名数字 → SAM3 逻辑帧号 的偏移量（物理帧号 = 逻辑帧号 + offset）。
+    """Offset from frame file-name number to SAM3 logical frame number (physical frame = logical frame + offset).
 
-    SAM3 按文件名排序依次处理帧，mask 编号 0,1,2...；标注/GT 用的也是这套
-    0 起的逻辑帧号。但原始帧目录常见 00001.png 起（1-based），此时
-    offset = 1，需要同时偏移 anchor_frame、mask 索引和输出帧号。
+    SAM3 processes frames in file-name order, numbering masks 0,1,2...; annotations/GT use the same
+    0-based logical frame numbers. But raw frame directories often start at 00001.png (1-based), in which
+    case offset = 1 and anchor_frame, mask indices and output frame numbers all need shifting.
     """
     nums = _frame_numbers(frames_dir)
     return min(nums) if nums else 0
 
 
 def _pred_phys_frames(out_dir: Path, frame_off: int) -> set[int]:
-    """已有预测覆盖的物理帧号（预测文件名里是逻辑帧号，加回偏移）。"""
+    """Physical frame numbers covered by existing predictions (prediction file names use logical frames; add the offset back)."""
     tags: set[int] = set()
     for p in out_dir.glob("id_*/frameB_*_pred.txt"):
         m = re.search(r"frameB_(\d+)_", p.name)
@@ -93,8 +93,8 @@ def _n_frames(frames_dir: Path) -> int:
 
 
 def _auto_multiplier(cfg: ProjectConfig) -> float:
-    """auto 半径乘数：环境变量 TAP_AUTO_RADIUS_MULT 优先（便于扫描），
-    否则取 inference.search_radius_auto_multiplier，默认 2。"""
+    """auto radius multiplier: the env var TAP_AUTO_RADIUS_MULT takes precedence (convenient for sweeps),
+    otherwise inference.search_radius_auto_multiplier, default 2."""
     import os
     env = os.environ.get("TAP_AUTO_RADIUS_MULT")
     if env:
@@ -103,14 +103,14 @@ def _auto_multiplier(cfg: ProjectConfig) -> float:
 
 
 def _auto_search_radius_px(cfg: ProjectConfig) -> float:
-    """自动计算距离约束半径：所有测试视频 × 所有 ID 的 mask 质心
-    相邻帧位移的 p99.9 × multiplier，换算到 832 推理空间。
+    """Automatically compute the distance-constraint radius: p99.9 x multiplier of the adjacent-frame
+    displacement of mask centroids over all test videos x all IDs, converted to the 832 inference space.
 
-    用 p99.9 而非 max：单帧分割粘连/伪影会产生离群大位移（7worm 实测
-    max=40px 而 p99.9=3.2px），分位数对伪影稳健。
+    Uses p99.9 rather than max: a single frame with segmentation stickiness/artifacts produces outlier
+    large displacements (7worm measured max=40px while p99.9=3.2px); the quantile is robust to artifacts.
 
-    结果缓存于 out_root/auto_search_radius.json，以 segment 指纹 + 公式
-    （含乘数）为 key；分割结果、乘数或公式变化时缓存自动失效。
+    The result is cached at out_root/auto_search_radius.json, keyed by the segment fingerprint + formula
+    (including the multiplier); the cache is automatically invalidated when segmentation results, the multiplier or the formula change.
     """
     import json
     import os
@@ -134,9 +134,9 @@ def _auto_search_radius_px(cfg: ProjectConfig) -> float:
         except Exception:
             pass
 
-    # 逐张 imread 求质心。7 万+ 张 mask 单线程只有 ~51 张/秒（24 分钟，GPU 全程 0%），
-    # 这里用线程池并行解码（cv2 解码释放 GIL）；聚合严格按 (视频, ID, 帧号) 顺序，
-    # 结果与串行逐位一致。
+    # imread each mask to compute the centroid. For 70k+ masks single-threaded throughput is only ~51/s
+    # (24 minutes with the GPU idle the whole time), so a thread pool decodes in parallel (cv2 releases the GIL);
+    # aggregation strictly follows (video, ID, frame) order, so results are bit-identical to serial execution.
     jobs: list[tuple[str, int, int, Path]] = []
     for v in cfg.videos:
         mdir = masks_for(cfg.out_root(), v.name, v.frames)
@@ -190,10 +190,10 @@ def _auto_search_radius_px(cfg: ProjectConfig) -> float:
 
 
 def background_path(cfg: ProjectConfig, video: str | None = None) -> Path | None:
-    """该视频可用的纯净背景。
+    """Clean background available for the video.
 
-    优先用 prepare 阶段为该视频单独提取的 background/<video>.jpg；老项目只有
-    训练集池化的 material/background/background.jpg，退回它。
+    Prefers background/<video>.jpg extracted separately for the video in the prepare stage; old projects only
+    have the training-set pooled material/background/background.jpg, so fall back to it.
     """
     prep = cfg.out_root() / "preparation"
     if video:
@@ -205,18 +205,19 @@ def background_path(cfg: ProjectConfig, video: str | None = None) -> Path | None
 
 
 def _blackout_args(cfg: ProjectConfig, ic: dict, video: str | None = None) -> list:
-    """其他实例遮挡的输入构造参数。
+    """Input-construction arguments for other-instance blackout.
 
-    bg_image：把其他 ID 填回纯净背景的对应像素，与训练「目标贴真实背景」一致；
-    背景缺失时回退 bg_mean，保证老项目不崩。cycle 必须走同一套参数。
+    bg_image: fill other IDs with the corresponding pixels of the clean background, matching training's
+    "target pasted on real background"; when the background is missing, fall back to bg_mean so old projects do not break.
+    cycle must use the same set of arguments.
     """
     if not ic.get("blackout_other_ids"):
         return []
     fill = str(ic.get("other_id_fill", "bg_image"))
     args = ["--blackout_other_ids"]
     if fill == "bg_image":
-        # 新导入的视频可能没跑过 prepare（test 视频不进数据集，或 auto-prepare
-        # 带 --only 提前返回）：推理/遮挡检测前按需补一张自己的背景。
+        # Newly imported videos may never have run prepare (test videos do not enter the dataset, or auto-prepare
+        # returned early with --only): extract their own background on demand before inference/occlusion detection.
         if video:
             v = next((x for x in cfg.videos if x.name == video), None)
             if v is not None:
@@ -227,7 +228,7 @@ def _blackout_args(cfg: ProjectConfig, ic: dict, video: str | None = None) -> li
         else:
             fill = "bg_mean"
     args += ["--other_id_fill", fill]
-    # 填充前膨胀被抹掉的 mask，吃掉 mask 边界的抗锯齿残留（默认 2px）
+    # Dilate the erased mask before filling, to absorb anti-aliasing residue at mask borders (2px by default)
     try:
         dil = int(ic.get("blackout_dilate_px", 2))
     except (TypeError, ValueError):
@@ -238,10 +239,10 @@ def _blackout_args(cfg: ProjectConfig, ic: dict, video: str | None = None) -> li
 
 
 def _search_radius(cfg: ProjectConfig) -> float | None:
-    """解析 inference.search_radius_px：
-    - 数字 > 0 : 手动指定
-    - 0 / null / 不设置该键 : 关闭距离限制（默认）
-    - 'auto' : 自动计算（相邻帧质心位移 p99.9 × 2）
+    """Resolve inference.search_radius_px:
+    - number > 0 : manually specified
+    - 0 / null / key absent : distance limit disabled (default)
+    - 'auto' : computed automatically (adjacent-frame centroid displacement p99.9 x 2)
     """
     r = cfg.sec("inference").get("search_radius_px", 0)
     if isinstance(r, str) and r.strip().lower() == "auto":
@@ -250,13 +251,13 @@ def _search_radius(cfg: ProjectConfig) -> float | None:
 
 
 def _model_cfg(cfg: ProjectConfig) -> str:
-    """推理用模型配置：inference.model_config 优先，否则继承 training.model_config；
-    backbone 统一由 training.backbone 决定，保证与训练结构一致。"""
+    """Model config used for inference: inference.model_config if set, otherwise inherited from training.model_config;
+    backbone is always determined by training.backbone, ensuring it matches the training architecture."""
     return cfg.resolve_model_config(cfg.sec("inference").get("model_config"))
 
 
 def _anchor_preds_missing(out_dir: Path, anchor_idx: int) -> bool:
-    """anchor 帧（模板帧）的逐 ID 预测是否缺失。"""
+    """Whether per-ID predictions for the anchor frame (template frame) are missing."""
     dirs = [d for d in out_dir.glob("id_*") if d.is_dir()] if out_dir.is_dir() else []
     if not dirs:
         return True
@@ -267,9 +268,9 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
     ic = cfg.sec("inference")
     out_dir = out_root / v.name
 
-    # 单模板模式：所有形态相同的动物只标一只，用它的点跟每帧每个实例分别匹配
+    # Single-template mode: annotate only one of the identically shaped animals and match its points against every instance in every frame
     shared_template = _use_shared_template(ic, v)
-    # 每个视频的实例数可能不同：以该视频自己的 ids 为准，项目级 dataset.ids 只兜底
+    # Each video may have a different instance count: use the video's own ids, with project-level dataset.ids only as fallback
     vids = cfg.ids_for_video(v.name)
     if str(ic.get("shared_template_mode") or "").strip().lower() == "auto":
         mode = "single" if shared_template else "multi"
@@ -291,19 +292,19 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
         anchor_frame, anchor_pts = validate_point_json(
             v.anchor_points, kind="anchor", n_frames=_n_frames(v.frames),
             img_wh=frame_size(v.frames))
-    # 标注是 0 起逻辑帧号，而帧文件可能从 00001.png 起：转换到物理帧号并同步 mask/输出偏移
+    # Annotations use 0-based logical frame numbers while frame files may start at 00001.png: convert to physical frame numbers and shift mask/output accordingly
     frame_off = _frame_number_offset(v.frames)
     if frame_off:
         log("infer", f"[{v.name}] frame number offset {frame_off}: logical frame 0 = frame file "
                      f"{frame_off:06d}, anchor {anchor_frame} -> {anchor_frame + frame_off}")
-    # 推理模型结构必须与训练一致：优先 inference.model_config，否则继承 training.model_config
+    # The inference model architecture must match training: inference.model_config if set, otherwise inherit training.model_config
     model_cfg = _model_cfg(cfg)
     model_cfg_path = REPO / "configs" / "loftr" / f"{model_cfg}.py"
     if not model_cfg_path.exists():
         raise FileNotFoundError(f"model config not found: {model_cfg_path}")
-    # 非单模板模式：--ids 必须和标注里的 ID 一一对应（推理脚本要求每个 ID 都有锚点）。
-    # 视频自己的 ids 可能是建项目时的默认值；单只动物、只标了 1 只时若仍传全部 ID，
-    # 会报 Missing explicit points for id=2。以标注为准，单模板仍用该视频全部实例 ID。
+    # Non-single-template mode: --ids must correspond one-to-one to the IDs in the annotation (the inference script requires an anchor for every ID).
+    # The video's own ids may be the defaults from project creation; for a single animal with only 1 annotated, passing all IDs
+    # would report Missing explicit points for id=2. Use the annotation as authoritative; single-template still uses all this video's instance IDs.
     ids_cmd = vids if shared_template else sorted(k for k, p in anchor_pts.items() if len(p))
     if not shared_template and [str(x) for x in ids_cmd] != [str(x) for x in vids]:
         gui_notice("annotation_ids", f"{v.name}:annotation_ids:{','.join(map(str, ids_cmd))}",
@@ -323,28 +324,28 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
         "--maskB_dilate", str(ic["maskB_dilate"]),
     ]
     if frame_off:
-        # mask 索引 = 物理帧号 - offset；输出帧号同步回 0 起逻辑帧号，与 GT 对齐
+        # mask index = physical frame number - offset; output frame numbers are shifted back to 0-based logical frames to align with GT
         cmd += ["--frame_index_offset", str(frame_off),
                 "--output_frame_offset", str(frame_off)]
-    # anchor 点 ID 自动对齐到 mask ID（分割与推理两次标注的 ID 可能对不上）
+    # Automatically align anchor point IDs to mask IDs (the IDs from the two annotation passes, segmentation and inference, may not match)
     _align = ic.get("auto_align_ids", True)
     if isinstance(_align, str):
         _align = _align.strip().lower() not in ("0", "false", "no", "off")
     if not _align:
         cmd += ["--auto_align_ids", "0"]
-    # 距离限制：数字=手动，'auto'=自动计算，0/null=关闭
+    # Distance limit: a number = manual, 'auto' = computed automatically, 0/null = disabled
     r = _search_radius(cfg)
     if r is not None and r > 0:
         cmd += ["--search_radius_px", str(r)]
-    # 他虫遮挡（默认用纯净背景逐像素填充，缺失自动回退均值）
+    # Other-animal blackout (by default fill pixel-wise with the clean background, falling back to the mean when missing)
     cmd += _blackout_args(cfg, ic, v.name)
-    # 描边（默认开）
+    # Edge drawing (on by default)
     if not ic["draw_edge"]:
         cmd.append("--no_draw_edge_input")
     else:
         cmd += ["--edge_width", str(ic["edge_width"])]
-    # mask 过滤：落在当前 ID maskB（膨胀 maskB_dilate=6）外的点记 nan。
-    # 脚本里 --always_return 会跳过所有门控层（含 maskB），所以两者不能同时传。
+    # Mask filtering: points outside the current ID maskB (dilated with maskB_dilate=6) become nan.
+    # In the script --always_return skips all gating layers (including maskB), so the two must not be passed together.
     mask_filter = ic.get("mask_filter", False)
     if isinstance(mask_filter, str):
         mask_filter = mask_filter.strip().lower() not in ("0", "false", "no", "off", "")
@@ -354,25 +355,25 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
             log("infer", "mask_filter enabled; omitting --always_return so out-of-mask points become nan")
     elif ic["always_return"]:
         cmd.append("--always_return")
-    # mask 约束（匹配矩阵级）：只限制 coarse/fine 的候选集合，不改输入图像。
+    # Mask constraint (match-matrix level): only restricts the coarse/fine candidate sets, input images unchanged.
     match_mask = ic.get("match_mask", False)
     if isinstance(match_mask, str):
         match_mask = match_mask.strip().lower() not in ("0", "false", "no", "off", "")
     if match_mask:
         cmd.append("--match_mask")
-    # 单模板：一只动物的点匹配所有实例
+    # Single template: one animal's points match all instances
     if shared_template:
         cmd.append("--shared_template")
-    # 质心点分支（默认关闭；开启时 marker/radius 来自 config）
+    # Centroid-point branch (disabled by default; when enabled marker/radius come from config)
     cd = ic.get("centroid_dot") or {}
     if cd.get("enabled"):
         cmd += ["--draw_centroid_dot",
                 "--centroid_dot_marker", str(cd.get("marker", "circle")),
                 "--centroid_dot_radius_px", str(cd.get("radius_px", 4))]
 
-    # 双向推理：从模板帧分别向后（正序）和向前（倒序）链式匹配。
-    # 匹配本身是「模板 ↔ 单帧」，两个方向互不依赖，分两趟跑即可；
-    # 倒序时 prev_kpts 从模板点出发逐帧回退，空间约束窗口仍然只跨一帧。
+    # Bidirectional inference: from the template frame, chain-match backwards (forward order) and forwards (reverse order).
+    # Matching itself is "template <-> single frame", the two directions are independent, so two passes suffice;
+    # in reverse order prev_kpts walks back frame by frame from the template points, and the spatial constraint window still spans only one frame.
     ic_step = max(1, int(ic["step"]))
     nums = _frame_numbers(v.frames)
     anchor_phys = anchor_frame + frame_off
@@ -396,8 +397,8 @@ def _run_one(cfg: ProjectConfig, v, ckpt: Path, gpu: str, out_root: Path) -> Non
         log_path = out_root / (f"{v.name}.log" if name == "forward"
                                else f"{v.name}.backward.log")
         run_cmd(pcmd, log_path=log_path, cwd=REPO)
-    # anchor 帧本身是模板，前后两趟都不包含它；单独用模板 ↔ 该帧做一次真实匹配，
-    # 让 anchor 帧也有逐 ID 的点（可视化需要），而不是用相邻帧插值。
+    # The anchor frame itself is the template and neither pass includes it; run one real template <-> frame match
+    # separately so the anchor frame also has per-ID points (the visualization needs them), rather than interpolating from neighbors.
     if anchor_phys in avail and _anchor_preds_missing(out_dir, anchor_frame):
         log("infer", f"[{v.name}] anchor pass: frame {anchor_phys} (template frame, matched separately)")
         run_cmd(cmd + ["--start_frame", str(anchor_phys), "--end_frame", str(anchor_phys),
@@ -412,7 +413,7 @@ def run(cfg: ProjectConfig, gpus: str = "0", only: str | None = None) -> None:
     ic = cfg.sec("inference")
     ckpt = resolve_ckpt(cfg, ic["ckpt"], _model_cfg(cfg))
     log("infer", f"ckpt = {ckpt.name}")
-    out_root = cfg.match_dir()   # match/ (RepVGG) 或 match_<变体>/
+    out_root = cfg.match_dir()   # match/ (RepVGG) or match_<variant>/
     log("infer", f"predictions -> {out_root}")
     gpu_list = [g.strip() for g in gpus.split(",") if g.strip()]
     only_names = parse_only(only)

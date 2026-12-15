@@ -89,7 +89,7 @@ class FineMatching(nn.Module):
 
             kpt_f = rel_pt0_f_round[:, 0] + rel_pt0_f_round[:, 1] * W   # [M]
 
-        # 推理时可选的搜索半径约束（子类覆盖；父类为空操作）
+        # Optional search-radius constraint at inference time (overridden by subclass; no-op in parent)
         self._apply_constraint_pre_softmax(conf_matrix_f, conf_matrix_ff, kpt_f, data)
 
         match_indices = torch.arange(len(kpt_f), device=kpt_f.device)
@@ -153,15 +153,15 @@ class FineMatching(nn.Module):
         # compute subpixel-level absolute kpt coords
         self.get_fine_match_local(coords_normalized, data, scale1)
 
-        # 推理时可选的最终 hard clamp 兜底（子类覆盖；父类为空操作）
+        # Optional final hard clamp fallback at inference time (overridden by subclass; no-op in parent)
         self._apply_constraint_post_local(data)
 
     def _apply_constraint_pre_softmax(self, conf_matrix_f, conf_matrix_ff, kpt_f, data):
-        """softmax 前的可选约束。父类不做任何事，训练/普通推理行为不变。"""
+        """Optional constraint before softmax. The parent class does nothing; training/normal inference behavior is unchanged."""
         pass
 
     def _apply_constraint_post_local(self, data):
-        """sub-pixel 结果的可选约束。父类不做任何事。"""
+        """Optional constraint on the sub-pixel result. The parent class does nothing."""
         pass
 
     def get_fine_match_local(self, coords_normed, data, scale1):
@@ -179,7 +179,7 @@ class FineMatching(nn.Module):
         })
 
     @torch.no_grad()
-    def get_fine_ds_match(self, conf_matrix, data):#修改这里
+    def get_fine_ds_match(self, conf_matrix, data):# modify here
         W, WW, C, scale = self.W, self.WW, self.C, self.scale
         m, _, _ = conf_matrix.shape
 

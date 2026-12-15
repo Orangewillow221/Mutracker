@@ -1,6 +1,6 @@
-"""GPU 状态查询：nvidia-smi 扫显存/利用率/占用进程。
+"""GPU status query: scan memory utilization / usage and processes via nvidia-smi.
 
-前端下拉框据此渲染每卡红绿状态。
+The frontend dropdown renders the red/green status of each card from this.
 """
 from __future__ import annotations
 
@@ -20,11 +20,11 @@ class GpuInfo:
     memory_total_mb: int
     memory_used_mb: int
     utilization_pct: int
-    free: bool          # 显存占用 < 20% 且 utilization < 10% 视为"空闲"
+    free: bool          # memory usage < 20% and utilization < 10% counts as "idle"
 
 
 def _nvidia_smi() -> List[GpuInfo]:
-    # 先扫设备基本信息
+    # Scan basic device information first
     r = subprocess.run(
         ["nvidia-smi", "--query-gpu=index,name,memory.total,memory.used,utilization.gpu",
          "--format=csv,noheader,nounits"],
@@ -42,8 +42,9 @@ def _nvidia_smi() -> List[GpuInfo]:
         mem_total_i = int(mem_total)
         mem_used_i = int(mem_used)
         util_i = int(util)
-        # 空闲判定：显存占用 < 20% 且 GPU 利用率 < 10%
-        # 留 20% 余量是为了排除"加载了模型但暂时不计算"的卡（那类卡跑训练会 OOM）
+        # Idle check: memory usage < 20% and GPU utilization < 10%
+        # The 20% headroom is there to exclude cards that "loaded a model but are not
+        # computing right now" (such cards would OOM during training)
         free = (mem_used_i / max(mem_total_i, 1) < 0.20) and (util_i < 10)
         out.append(GpuInfo(
             index=int(idx), name=name,

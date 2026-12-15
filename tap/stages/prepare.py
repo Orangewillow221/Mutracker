@@ -1,8 +1,9 @@
-"""Stage 2: 训练视频 mask -> flat material -> 模拟 val 对 -> 生成 dataset config。
+"""Stage 2: training video mask -> flat material -> simulated val pairs -> generate dataset config.
 
-material 是**追加式**的：同一视频重复导出会把同一批帧再写一遍（重复数据），
-因此这里维护一份导出清单 `preparation/material/export_manifest.json`，
-按视频记录「已经导出过哪些 material 编号」，只补导新增/换了帧目录的视频。
+material is **append-only**: re-exporting the same video writes the same frames again (duplicate data),
+so an export manifest `preparation/material/export_manifest.json` is maintained here, recording
+per video "which material indices have already been exported", and only newly added videos or those whose
+frame directory changed are exported.
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ GENVAL = PREP_DIR / "generate_val_set.py"
 EXTRACT_BG = PREP_DIR / "extract_background.py"
 REPO = Path(__file__).resolve().parents[2]
 
-_DATASET_CFG_TEMPLATE = '''"""自动生成，请勿手动编辑。trackanypoint 项目 {name}"""
+_DATASET_CFG_TEMPLATE = '''"""Auto-generated, do not edit manually. mutracker project {name}"""
 
 from configs.data.base import cfg
 
@@ -51,16 +52,16 @@ cfg.DATASET.NPE_NAME = "megadepth"
 
 
 def masks_for(out_root: Path, name: str, frames_dir: Path | None = None) -> Path:
-    """某视频的分割产物目录：swapfix 覆盖完整时优先用它，否则退回 masks。
+    """Segmentation output directory for a video: prefer swapfix when it covers everything completely, otherwise fall back to masks.
 
-    swapfix 可能是上次中断留下的残缺目录（只写了几帧 mask），不能只看
-    「目录里有 png」就采用，否则 prepare/infer 会用到半截数据。
+    swapfix may be a truncated directory left by an interrupted run (only a few frames of mask written), so it
+    must not be adopted merely because "there are pngs in the directory", otherwise prepare/infer would use partial data.
     """
     seg = out_root / "segmentation" / name
     swap = seg / "masks_swapfix"
     if swap.is_dir():
         if frames_dir is not None:
-            from .segment import _is_complete   # 延迟导入，避免阶段模块互相依赖
+            from .segment import _is_complete   # deferred import, avoiding mutual stage-module dependencies
             use_swap = _is_complete(frames_dir, swap)
         else:
             use_swap = any(swap.glob("*.png"))
@@ -71,11 +72,11 @@ def masks_for(out_root: Path, name: str, frames_dir: Path | None = None) -> Path
 
 def ensure_video_background(cfg: ProjectConfig, name: str, frames: Path,
                             log_stage: str = "prepare") -> Optional[Path]:
-    """确保该视频有独立纯净背景；缺失且已有 mask 时按需提取一张。
+    """Make sure the video has its own clean background; if missing and masks exist, extract one on demand.
 
-    role=test 的视频不进 prepare 数据集，或推理时带 --only 提前返回，
-    都可能没有 background/<video>.jpg。推理前补一张，避免遮挡填充退回
-    训练集池化背景。提取失败返回 None，调用方继续走原有回退逻辑。
+    role=test videos do not enter the prepare dataset, or inference with --only returns early, so both
+    may leave no background/<video>.jpg. Add one before inference to avoid blackout fill falling back to
+    the training-set pooled background. Returns None on extraction failure; the caller keeps the original fallback logic.
     """
     pcfg = cfg.sec("preparation")
     if not pcfg.get("extract_background", True):
@@ -103,13 +104,13 @@ def ensure_video_background(cfg: ProjectConfig, name: str, frames: Path,
 
 
 def _auto_workers() -> int:
-    """prepare 默认并行度：留下 CPU 给其他进程，最多 8 路。"""
+    """Default prepare parallelism: leave CPU for other processes, at most 8 workers."""
     import os
     return max(1, min(8, (os.cpu_count() or 4) // 2))
 
 
 def next_material_index(material: Path) -> int:
-    """material 目录下一个可用编号 = 已有最大编号 + 1（并行导出会留空号，不能用文件数推）。"""
+    """Next free index in the material directory = max existing index + 1 (parallel export leaves gaps, so file count cannot be used)."""
     max_idx = 0
     for p in material.glob("*_mask.png"):
         try:
@@ -119,7 +120,7 @@ def next_material_index(material: Path) -> int:
     return max_idx + 1
 
 
-# ---- 导出清单：多视频项目增量 prepare 的依据 ----
+# ---- export manifest: the basis for incremental prepare in multi-video projects ----
 
 EXPORT_MANIFEST = "export_manifest.json"
 _EXPORT_MANIFEST_VERSION = 1
@@ -143,7 +144,7 @@ def read_export_manifest(material: Path) -> Optional[Dict[str, Any]]:
 
 
 def write_export_manifest(material: Path, manifest: Dict[str, Any]) -> None:
-    """原子写导出清单；失败不阻塞 prepare（最多下次重新判断）。"""
+    """Atomically write the export manifest; failure does not block prepare (at worst it is re-evaluated next time)."""
     material.mkdir(parents=True, exist_ok=True)
     p = material / EXPORT_MANIFEST
     tmp = p.with_name(p.name + ".tmp")
@@ -159,7 +160,7 @@ def write_export_manifest(material: Path, manifest: Dict[str, Any]) -> None:
 
 
 def _material_indices(material: Path, start: int) -> List[int]:
-    """本次导出实际写出的编号（start 起始；无效 mask 会留空号，不能用区间推）。"""
+    """Indices actually written by this export (starting at start; invalid masks leave gaps, so ranges cannot be inferred)."""
     out: List[int] = []
     for m in material.glob("*_mask.png"):
         try:
@@ -185,13 +186,14 @@ def _remove_material_indices(material: Path, indices: List[int]) -> int:
 
 def plan_prepare(material: Path, preparation_dir: Path,
                  train_videos: List[Dict[str, str]], gen_cfg_exists: bool) -> Dict[str, Any]:
-    """判断 prepare 是否已覆盖当前全部训练视频，并给出还没导出的视频名。
+    """Report whether prepare already covers all current training videos, and which videos are not yet exported.
 
-    - 有导出清单：清单里 frames 路径一致的视频算已导出；清单外/帧目录变了的算待导出。
-    - 老项目没有清单：`prepare_<video>.log` 是该视频导出过的痕迹；连日志都没有时
-      保守地认为全部已导出（宁可漏掉新视频，也不能把老数据重复追加一遍）。
+    - With an export manifest: videos whose frames path matches the manifest count as exported; those not in
+      the manifest or with a changed frame directory count as pending.
+    - Old projects without a manifest: `prepare_<video>.log` is evidence of a past export; when there is not
+      even a log, conservatively assume everything is exported (better to miss a new video than to append old data twice).
 
-    只返回统计结果，不写任何文件（状态页会反复调用）。
+    Only returns statistics, writes no files (the status page calls this repeatedly).
     """
     train_videos = [{"name": str(v["name"]), "frames": str(v["frames"])} for v in train_videos]
     names = [v["name"] for v in train_videos]
@@ -208,7 +210,7 @@ def plan_prepare(material: Path, preparation_dir: Path,
             if ent is not None and str(ent.get("frames")) == v["frames"]:
                 continue
             if ent is None and v["frames"] in by_frames:
-                continue       # 帧目录没变、只是改了视频名
+                continue       # frame directory unchanged, only the video was renamed
             pending.append(v["name"])
         exported = [n for n in names if n not in set(pending)]
         return {"material_pairs": pairs, "ready": ready_base and not pending,
@@ -241,8 +243,8 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
         return
     material.mkdir(parents=True, exist_ok=True)
 
-    # 只有 role=train 的视频进训练集；role=test 的视频只分割 + 推理，
-    # 用训练好的权重去预测，不污染训练数据。
+    # Only role=train videos enter the training set; role=test videos are only segmented + inferred,
+    # predicted with the trained weights, without polluting training data.
     train_videos = cfg.train_videos
     train_names = {v.name for v in train_videos}
     only_names = parse_only(only)
@@ -251,15 +253,15 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
     if infer_only:
         log("prepare", f"inference-only (excluded from training): {infer_only}")
 
-    # 1) 每个训练视频 -> flat material（连续 start_index 防重名）
-    #    workers 走帧级多进程：0/未配置 = 自动（最多 8 路）
+    # 1) each training video -> flat material (continuous start_index to avoid name clashes)
+    #    workers uses frame-level multiprocessing: 0/unset = auto (at most 8 workers)
     workers = int(pcfg.get("workers") or 0)
     if workers <= 0:
         workers = _auto_workers()
     log("prepare", f"parallel workers = {workers} (preparation.workers=0 means auto)")
 
-    # 导出清单：有清单就严格按清单增量导出；老项目先用日志/现有产物建一份基线，
-    # 避免一上来就把已有视频重复追加一遍。
+    # Export manifest: when one exists, export strictly incrementally per the manifest; for old projects,
+    # first build a baseline from logs/existing artifacts so existing videos are not appended twice right away.
     gen_cfg_path = REPO / "configs" / "data" / f"generated_{cfg.name}.py"
     manifest = read_export_manifest(material)
     if manifest is None:
@@ -271,7 +273,7 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
                 manifest["videos"][v.name] = {
                     "frames": str(v.frames),
                     "masks": str(masks_for(cfg.out_root(), v.name, v.frames)),
-                    "indices": None,           # 老数据的编号无法按视频拆分
+                    "indices": None,           # indices of legacy data cannot be split per video
                     "n_pairs": None,
                     "legacy": True,
                 }
@@ -288,7 +290,7 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
             log("prepare", f"[{v.name}] already exported, skipping (incremental)")
             continue
         if ent is None:
-            # 视频改名：帧目录还是同一个，不重复导出
+            # video renamed: same frame directory, so do not export again
             alias = next((n for n, e in manifest["videos"].items()
                           if str(e.get("frames")) == str(v.frames)), None)
             if alias:
@@ -297,13 +299,13 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
                 log("prepare", f"[{v.name}] same frames as '{alias}', renamed; skipping export")
                 continue
         elif ent.get("indices"):
-            # 帧目录换了：先删掉这个视频上次导出的 material，再重新导出
+            # frame directory changed: delete the material exported last time for this video, then re-export
             n_removed = _remove_material_indices(material, list(ent["indices"]))
             log("prepare", f"[{v.name}] frames changed -> removed {n_removed} old material files")
         elif count_material_pairs(material) > 0:
             raise RuntimeError(
-                f"[{v.name}] 帧目录变了，但这是没有逐视频导出清单的老项目，无法只重导这个视频；"
-                "请先在「运行」页清空 prepare 数据后重跑")
+                f"[{v.name}] The frames directory changed, but this is a legacy project without a per-video export manifest, "
+                "so a single video cannot be re-exported; clear the prepare data on the Run page and rerun")
 
         start = next_material_index(material)
         cmd = [sys.executable, str(PREPARE),
@@ -333,8 +335,8 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
     if only_names:
         return
 
-    # 1.5) 背景：每个视频各提一张（推理/cycle 优先读自己那张），
-    #      训练集再跨 train 视频池化一张给 material 用（测试集不得进训练背景）。
+    # 1.5) Background: extract one per video (inference/cycle prefer its own),
+    #      and pool one across train videos for material (test videos must not enter the training background).
     bg_dir = base / "background"
     pool_bg = material / "background" / "background.jpg"
     if pcfg.get("extract_background", True):
@@ -344,8 +346,8 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
         for v in cfg.videos:
             out = bg_dir / f"{v.name}.jpg"
             masks_dir = masks_for(cfg.out_root(), v.name, v.frames)
-            # 新导入但还没分割的视频没有 mask：跳过它自己的背景（推理会退回池化背景），
-            # 否则 auto-prepare 会被一个还没分割的 test 视频直接搞失败。
+            # A newly imported, not-yet-segmented video has no masks: skip its own background (inference falls back to the pooled one),
+            # otherwise auto-prepare would fail outright because of a test video that is not segmented yet.
             if not (masks_dir.is_dir() and any(masks_dir.glob("*.png"))):
                 log("prepare", f"[{v.name}] no masks yet; skip per-video background")
                 continue
@@ -362,7 +364,7 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
         run_cmd(cmd, log_path=base / "extract_background.log", cwd=REPO)
         log("prepare", f"training background (pooled over train videos) -> {pool_bg}")
 
-    # 2) flatten（holdout -> valsrc）
+    # 2) flatten (holdout -> valsrc)
     valsrc.mkdir(parents=True, exist_ok=True)
     run_cmd([sys.executable, str(FLATTEN),
              "--material_dir", str(material),
@@ -373,7 +375,7 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
              "--overwrite"],
             log_path=base / "flatten.log", cwd=REPO)
 
-    # 3) 模拟 val 对
+    # 3) simulate val pairs
     n_tmpl = len([p for p in valsrc.glob("*.jpg") if "_mask" not in p.name])
     idx_max = min(11, n_tmpl - 1)
     if idx_max < 0:
@@ -388,13 +390,13 @@ def run(cfg: ProjectConfig, only: str | None = None) -> None:
              "--num_keypoints", str(pcfg["num_keypoints"]),
              "--min_keypoints", str(pcfg["min_keypoints"]),
              "--kpt_sampling", "spread",
-             # prepare 自己就是 val_pairs 的拥有者；增量重跑时必须能覆盖旧产物，
-             # 否则 genval 会因目录非空直接失败（新增训练视频后重跑就卡在这里）。
+             # prepare itself owns val_pairs; an incremental rerun must be able to overwrite old artifacts,
+             # otherwise genval fails immediately on a non-empty directory (rerunning after adding a training video would stall here).
              "--overwrite"],
             log_path=base / "genval.log", cwd=REPO,
             env_extra={"ELOFTR_EDGE_WIDTH": str(ic["edge_width"]) if ic.get("draw_edge", True) else "0"})
 
-    # 4) dataset config（MegaDepth 索引路径在我们的数据分支不使用，置空）
+    # 4) dataset config (the MegaDepth index paths are unused in our data branch, so left empty)
     cfg_path = REPO / "configs" / "data" / f"generated_{cfg.name}.py"
     cfg_path.write_text(_DATASET_CFG_TEMPLATE.format(
         name=cfg.name, material=material, valpairs=valpairs,

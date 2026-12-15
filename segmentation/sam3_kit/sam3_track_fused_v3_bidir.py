@@ -1,25 +1,26 @@
 #!/usr/bin/env python3
 """SAM3 fused multi-ID tracking — BIDIRECTIONAL (mid-seed) variant.
 
-本文件为 sam3_tracking_kit_bidir 的主入口；逻辑与旧 kit 的
-sam3_track_fused_v3_midseed.py 相同（改名以示方法定位）。
+This file is the main entry point of sam3_tracking_kit_bidir; the logic is identical to
+sam3_track_fused_v3_midseed.py in the old kit (renamed to reflect the method's positioning).
 
-与 sam3_track_fused_v3.py 的唯一区别：prompt 不再强制在帧0。
-points.json 中可指定 "ann_frame_idx": K（默认 0），流程变为：
+The only difference from sam3_track_fused_v3.py: prompts are no longer forced onto frame 0.
+points.json may specify "ann_frame_idx": K (default 0), and the flow becomes:
 
-  1. 在第 K 帧用每 ID 3 个正点播种（positives only）；
-  2. 在第 K 帧执行近邻 mask 修复（复用 v3 的 _frame0_near_neighbor_fix）；
-  3. 面积/灰度标定基于【第 K 帧图像 + 第 K 帧 mask】；
-  4. 反向 fused 矫正传播 K-1 → 0（与正向完全相同的矫正链路，仅方向反转）；
-  5. 正向 fused 矫正传播 K → 末帧（与 v3 逐行同构）。
+  1. Seed frame K with 3 positive points per ID (positives only);
+  2. Run the near-neighbor mask fix on frame K (reusing v3's _frame0_near_neighbor_fix);
+  3. Area/gray calibration is based on [frame K image + frame K masks];
+  4. Backward fused correction propagation K-1 -> 0 (exactly the same correction chain as
+     the forward pass, only the direction is reversed);
+  5. Forward fused correction propagation K -> last frame (line-by-line isomorphic to v3).
 
-两个方向的 fused pass 使用同一个 _run_fused_pass 实现：
-  - settle      : abs(frame_idx - seg_start) < fv.RECOVER_SETTLE（方向无关）
-  - cooldown    : cooldown_until = frame_idx ± RECOVER_COOLDOWN（沿传播方向）
+Both directions' fused passes use the same _run_fused_pass implementation:
+  - settle      : abs(frame_idx - seg_start) < fv.RECOVER_SETTLE (direction independent)
+  - cooldown    : cooldown_until = frame_idx ± RECOVER_COOLDOWN (along the propagation direction)
   - prune cache : prune_outputs_from_frame(outputs, frame_idx ± 1)
-  - motion/EARLY/ANOMALY 等检测均按传播顺序自洽运行
+  - motion/EARLY/ANOMALY and other detections all run self-consistently in propagation order
 
-points.json 格式：
+points.json format:
   {
     "ann_frame_idx": 40,
     "id_points": {"1": [[x,y],[x,y],[x,y]], ..., "6": [...]}
@@ -43,7 +44,7 @@ import sam3_track_auto_recover as ar
 import sam3_track_fused_v3 as fv
 from sam3_overlap_recovery import mask_centroid_xy, prune_outputs_from_frame
 
-# 直接复用 v3 的全部矫正组件与阈值（单一事实来源，不复制逻辑）
+# Reuse all of v3's correction components and thresholds directly (single source of truth, no duplicated logic)
 _frame0_near_neighbor_fix = fv._frame0_near_neighbor_fix
 apply_fused_calib = fv.apply_fused_calib
 MotionState = fv.MotionState
@@ -60,7 +61,7 @@ mask_pairwise_iou = fv.mask_pairwise_iou
 
 
 def _read_frame_by_index(input_video_path: str, frame_files, frame_idx: int):
-    """读取指定索引的 BGR 帧；优先用帧目录，其次对视频做 seek。"""
+    """Read the BGR frame at the given index; prefer the frames directory, otherwise seek in the video."""
     if frame_files is not None:
         return ar._read_rgb(frame_files, frame_idx)
     cap = cv2.VideoCapture(input_video_path)
@@ -79,14 +80,16 @@ MEMORY_KEEP_FRAMES = int(os.environ.get("SAM3_MEMORY_KEEP_FRAMES", "1024"))
 
 def _trim_old_memory(inference_state, outputs_per_frame, frame_idx: int,
                      keep: int = MEMORY_KEEP_FRAMES) -> None:
-    """滑动窗口：丢弃 keep 帧之前的记忆缓存。
+    """Sliding window: drop memory cache entries older than `keep` frames.
 
-    两处都随帧数线性增长，是长视频吃光主机内存的主因：
-    - outputs_per_frame：bidir 自存的全分辨率 uint8 mask（约 10MB/帧），
-      mask 已由 _save_frame_masks 落盘，这份仅 recovery 时 prune 用，历史值从不读取；
-    - non_cond_frame_outputs：SAM3 记忆，但推理只读最近 num_maskmem-1(=6) 帧特征、
-      object pointer 最多 16 帧，更老的帧无用。
-    keep=1024 远大于上述需求与 recovery 回退距离。
+    Both grow linearly with the frame count and are the main reason long videos exhaust
+    host memory:
+    - outputs_per_frame: the full-resolution uint8 masks that bidir keeps itself (~10MB/frame);
+      the masks are already written to disk by _save_frame_masks, this copy is only used by
+      prune during recovery, and its historical values are never read;
+    - non_cond_frame_outputs: SAM3 memory, but inference only reads the last num_maskmem-1(=6)
+      frames' features and object pointer covers at most 16 frames, so older frames are useless.
+    keep=1024 is far above those needs and the recovery rollback distance.
     """
     old = int(frame_idx) - keep
     if old < 0:
@@ -98,7 +101,7 @@ def _trim_old_memory(inference_state, outputs_per_frame, frame_idx: int,
         out["non_cond_frame_outputs"].pop(old, None)
     per_obj = inference_state.get("output_dict_per_obj")
     if per_obj is not None:
-        # output_dict_per_obj 可能是 dict（键为 obj_idx）或 list
+        # output_dict_per_obj may be a dict (keyed by obj_idx) or a list
         items = per_obj.values() if isinstance(per_obj, dict) else per_obj
         for obj_out in items:
             if isinstance(obj_out, dict):
@@ -118,12 +121,13 @@ def _run_fused_pass(
     width, height, motion, init_areas, outputs_per_frame,
     seg_start: int, n_frames: int, reverse: bool, pass_tag: str,
 ) -> tuple[int, int]:
-    """一个方向的完整 fused 矫正传播（与 sam3_track_fused_v3.py 主循环同构）。
+    """One full fused correction propagation pass in one direction (isomorphic to the
+    main loop in sam3_track_fused_v3.py).
 
-    reverse=False: seg_start → n_frames-1（含 seg_start）
-    reverse=True : seg_start-1 → 0（seg_start 本身由调用方已落盘）
+    reverse=False: seg_start -> n_frames-1 (including seg_start)
+    reverse=True : seg_start-1 -> 0 (seg_start itself has already been written by the caller)
 
-    返回 (n_recover, n_early)。
+    Returns (n_recover, n_early).
     """
     step = -1 if reverse else 1
     end_frame = n_frames - 1 if not reverse else 0
@@ -161,7 +165,7 @@ def _run_fused_pass(
                     obj_id_to_mask[int(out_obj_id)] = mask_uint8
             outputs_per_frame[frame_idx] = obj_id_to_mask
             ar._save_frame_masks(frame_idx, obj_id_to_mask)
-            # 滑动窗口裁剪，避免 mask 缓存与 non_cond 记忆随帧数线性增长
+            # Sliding-window trim so the mask cache and non_cond memory do not grow linearly with frames
             _trim_old_memory(inference_state, outputs_per_frame, frame_idx)
 
             rgb = ar._read_rgb(frame_files, frame_idx) if frame_files is not None \
@@ -385,8 +389,9 @@ def main() -> None:
         if seed_idx >= len(frame_files):
             raise RuntimeError(
                 f"ann_frame_idx={seed_idx} out of range (n={len(frame_files)})")
-        # 直接让 SAM3 吃帧目录（其 loader 已支持纯整数命名的 PNG/JPEG 帧），
-        # 省掉把数万帧逐帧编码成临时 mp4 的纯 CPU 耗时步骤。
+        # Let SAM3 consume the frames directory directly (its loader already supports
+        # PNG/JPEG frames with pure integer names), which skips the pure-CPU step of
+        # encoding tens of thousands of frames into a temporary mp4 one by one.
         input_video_path = str(input_source_path)
     else:
         input_video_path = input_source_path
@@ -433,12 +438,12 @@ def main() -> None:
     if not (0 <= seed_idx < n_frames):
         raise RuntimeError(f"seed {seed_idx} out of range, n_frames={n_frames}")
 
-    # 播种帧图像（标定、灰度锚点全部基于播种帧，而非帧0）
+    # Seed frame image (calibration and gray anchors are all based on the seed frame, not frame 0)
     seed_rgb = _read_frame_by_index(input_video_path, frame_files, seed_idx)
     if seed_rgb.shape[:2] != (height, width):
         raise RuntimeError("seed frame size mismatch")
 
-    # ── 播种：仅正点（与 v3 帧0播种一致，但发生在 seed_idx）──
+    # -- Seeding: positives only (same as v3 frame-0 seeding, but happening at seed_idx) --
     print(f"\nSeeding {len(ar.id_points)} IDs on frame {seed_idx} "
           f"(positives only)...")
     init_masks = {}
@@ -455,14 +460,14 @@ def main() -> None:
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    # ── 播种帧近邻修复（函数名沿用 v3，内部用 ar.ann_frame_idx）──
+    # -- Seed-frame near-neighbor fix (function name kept from v3; internally uses ar.ann_frame_idx) --
     print(f"\n[seed-fix] checking initial mask separation on frame {seed_idx} ...")
     init_masks, n_seed_fixed = _frame0_near_neighbor_fix(
         predictor, inference_state, ar, init_masks, width, height)
     init_areas = {int(oid): ar._mask_area(m) for oid, m in init_masks.items()}
     print(f"[seed-fix] done: {n_seed_fixed} ID(s) re-segmented on frame {seed_idx}")
 
-    # ── 标定：基于播种帧 ──
+    # -- Calibration: based on the seed frame --
     ar.apply_calib_from_masks(init_masks, seed_rgb, ar.ALL_IDS)
     apply_fused_calib(init_masks, seed_rgb)
     ar.finalize_temporal_calib(n_frames)
@@ -487,7 +492,7 @@ def main() -> None:
 
     outputs_per_frame = {seed_idx: init_masks}
 
-    # ── 反向 fused 矫正传播 seed_idx-1 → 0 ──
+    # -- Backward fused correction propagation seed_idx-1 -> 0 --
     bw_rec, bw_early = (0, 0)
     try:
         if seed_idx > 0:
@@ -498,7 +503,7 @@ def main() -> None:
                 pass_tag="BWD",
             )
 
-        # ── 正向 fused 矫正传播 seed_idx → 末帧 ──
+        # -- Forward fused correction propagation seed_idx -> last frame --
         fw_rec, fw_early = _run_fused_pass(
             predictor, inference_state, frame_files, input_video_path,
             width, height, motion, init_areas, outputs_per_frame,
@@ -506,8 +511,9 @@ def main() -> None:
             pass_tag="FWD",
         )
     except RuntimeError:
-        # 崩溃瞬间的完整证据：分配器状态 + 整卡占用，便于区分
-        # 自身增长 / 碎片化 / 外部抢占三种 OOM 成因
+        # Full evidence at the moment of the crash: allocator state + whole-card usage,
+        # which helps tell apart the three OOM causes
+        # (self growth / fragmentation / external preemption)
         print("\n" + "!" * 60)
         print("! CRASH: dumping CUDA memory summary")
         print("!" * 60)

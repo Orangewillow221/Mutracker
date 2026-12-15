@@ -1,4 +1,4 @@
-# TrackAnyPoint Web GUI Guide
+# Mutracker Web GUI Guide
 
 ## 1. Prerequisites
 
@@ -68,7 +68,7 @@ Resolution order: `SAM3_CHECKPOINT` > `<repo>/checkpoints/sam3.pt` > `~/.cache/m
 ## 2. Starting the Web Service
 
 ```bash
-cd /path/to/trackanypoint
+cd /path/to/Mutracker
 
 # Activate the web-service env first (must be eloftr_web: it ships cv2; an env without cv2 makes segmentation preview return 500)
 conda activate eloftr_web
@@ -102,7 +102,7 @@ ss -ltnp | grep ':8899'
 kill $(ss -ltnp 2>/dev/null | grep ':8899' | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
 
 # Fallback: match the command line
-pkill -f "tap_web --host 0.0.0.0 --port 8899"
+pkill -f "python -m tap_web --host 0.0.0.0 --port 8899"
 
 # Confirm the port is released (no output means stopped)
 ss -ltnp | grep ':8899'

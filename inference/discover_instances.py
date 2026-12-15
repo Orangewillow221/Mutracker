@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""单帧自动发现同类实例（SAM3 的 PCS / visual-prompt 能力）。
+"""Single-frame automatic discovery of same-class instances (SAM3's PCS / visual-prompt capability).
 
-流程：用户在一只动物上打了点（或已经有该帧的分割 mask）→ 取这只的框当样例 →
-一次前向得到这一帧上所有同类实例的掩码、分数和"最靠内"的代表点。
-另外提供 action=auto_seed：按同一批文字候选自动挑提示词与播种帧，产出 prompt_points。
-产出的只是**候选点**，供前端确认后才写入 prompt_points，本脚本不碰任何标注文件。
+Flow: the user clicks points on one animal (or a segmentation mask for that frame already
+exists) -> take that animal's box as the exemplar -> one forward pass yields the masks,
+scores and "innermost" representative points of all same-class instances on that frame.
+It also provides action=auto_seed: automatically pick the prompt and seeding frame from the
+same text candidates, producing prompt_points.
+The output is only **candidate points**, written to prompt_points only after the front end
+confirms them; this script never touches any annotation file.
 
-两种用法：
-  单次：--frames_dir ... --frame 123 --source_id 1 --out_json out.json
-  常驻：--serve（从 stdin 逐行读 JSON 请求、逐行写 JSON 结果）
-        常驻是为了避免每次点击都重新加载 SAM3（加载一次要几十秒）。
+Two usages:
+  one-shot: --frames_dir ... --frame 123 --source_id 1 --out_json out.json
+  server:   --serve (read JSON requests line by line from stdin, write JSON results line by line)
+            Server mode avoids reloading SAM3 on every click (a load takes tens of seconds).
 """
 from __future__ import annotations
 
@@ -27,7 +30,7 @@ KIT = REPO_ROOT / "segmentation" / "sam3_kit"
 if str(KIT) not in sys.path:
     sys.path.insert(0, str(KIT))
 
-# 与 CLI / GUI 共用同一套权重解析优先级（standalone 未传 --ckpt_path 时的兜底）
+# Shares the same checkpoint resolution priority as the CLI / GUI (fallback when standalone and no --ckpt_path)
 from checkpoint_resolver import resolve_sam3_ckpt
 
 _FRAME_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
@@ -52,7 +55,7 @@ def mask_bbox(m: np.ndarray) -> List[float]:
 
 
 def segment_exemplar(proc, state: Dict, points: np.ndarray, min_area: int) -> tuple[np.ndarray, float]:
-    """先用 SAM3 的点提示分割出样例动物，再从候选中选质量最高的 mask。"""
+    """First segment the exemplar animal with a SAM3 point prompt, then pick the highest-quality mask among the candidates."""
     masks, scores, _ = proc.model.predict_inst(
         state,
         point_coords=points,
@@ -79,7 +82,7 @@ def segment_exemplar(proc, state: Dict, points: np.ndarray, min_area: int) -> tu
 
 
 def interior_point(mask: np.ndarray) -> tuple[int, int, float]:
-    """掩码内部点：到边界距离最大的像素。比框中心稳，重叠时也不会落到别人身上。"""
+    """Point inside the mask: the pixel farthest from the boundary. More stable than the box center, and it will not land on someone else when masks overlap."""
     d = cv2.distanceTransform(mask.astype(np.uint8), cv2.DIST_L2, 5)
     y, x = np.unravel_index(int(np.argmax(d)), d.shape)
     return int(x), int(y), float(d[y, x])
@@ -94,10 +97,10 @@ def mask_iou(a: np.ndarray, b: np.ndarray) -> float:
 
 def load_processor(ckpt: str, gpu: str, conf: float):
     import os
-    # 必须在 CUDA 初始化前设置，否则 --gpu_id 不生效
+    # Must be set before CUDA initialization, otherwise --gpu_id has no effect
     if gpu is not None:
         os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu)
-    import torch  # noqa: F401  仅在 GPU 侧导入
+    import torch  # noqa: F401  only imported on the GPU side
     from sam3.model_builder import build_sam3_image_model
     from sam3.model.sam3_image_processor import Sam3Processor
 
@@ -114,8 +117,9 @@ def handle(req: Dict, proc, ckpt: str, gpu: str) -> Dict:
     if req.get("action") == "auto_seed":
         from text_seed import run_auto_seed
 
-        # 长时间任务：把进度按 {"_progress": {...}} 行写回 stdout，
-        # 服务端读到这类行会转给前端进度条，而不是当作最终结果。
+        # Long-running task: write progress back to stdout as {"_progress": {...}} lines;
+        # the server forwards such lines to the front-end progress bar instead of treating
+        # them as the final result.
         def _emit(p):
             print(json.dumps({"_progress": p}, ensure_ascii=False), flush=True)
 
@@ -142,7 +146,7 @@ def handle(req: Dict, proc, ckpt: str, gpu: str) -> Dict:
     min_area = int(req.get("min_area", 50))
     state = proc.set_image(Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)))
 
-    # ---- 1) 找到"样例"的框；点提示先分割出这一只，再取真实 mask 外接框 ----
+    # ---- 1) Find the "exemplar" box; for a point prompt segment this animal first, then take the real mask's bounding box ----
     source = None
     exemplar_score: Optional[float] = None
     box_px: Optional[List[float]] = None
@@ -171,7 +175,7 @@ def handle(req: Dict, proc, ckpt: str, gpu: str) -> Dict:
                          f"check that the annotation points or mask are valid)")
     box_norm = [(x0 + x1) / 2 / W, (y0 + y1) / 2 / H, (x1 - x0) / W, (y1 - y0) / H]
 
-    # ---- 2) 单次前向拿到全部同类实例 ----
+    # ---- 2) Get all same-class instances with a single forward pass ----
     proc.confidence_threshold = conf
     proc.reset_all_prompts(state)
     proc.add_geometric_prompt(box_norm, True, state)
@@ -188,7 +192,7 @@ def handle(req: Dict, proc, ckpt: str, gpu: str) -> Dict:
                 preds.append(m)
     sc = [float(v) for v in scores] if scores is not None else [0.0] * len(preds)
 
-    # ---- 3) 掩码级 NMS：同一只被输出两次时只留分数高的 ----
+    # ---- 3) Mask-level NMS: keep only the higher score when the same animal is output twice ----
     order = sorted(range(len(preds)), key=lambda i: -sc[i])
     keep: List[int] = []
     for i in order:
@@ -207,9 +211,9 @@ def handle(req: Dict, proc, ckpt: str, gpu: str) -> Dict:
             "area": int(m.sum()),
             "bbox": [round(v, 1) for v in bb],
         })
-    instances.sort(key=lambda d: d["x"])  # 从左到右编号，便于人眼核对
+    instances.sort(key=lambda d: d["x"])  # number left to right, easy to check by eye
 
-    # ---- 4) 叠加图：给用户肉眼确认"是不是把所有动物都找到了" ----
+    # ---- 4) Overlay image: let the user visually confirm that all animals were found ----
     preview = None
     if req.get("overlay_out"):
         ov = bgr.copy()
@@ -266,7 +270,8 @@ def main():
     args = ap.parse_args()
 
     if args.serve:
-        # 冷启动加载 SAM3 可能要 1–2 分钟；先报一条进度，让父进程/前端知道这里没卡死
+        # Cold-starting SAM3 can take 1-2 minutes; emit a progress line first so the parent
+        # process / front end knows it is not stuck here
         print(json.dumps({"_progress": {"pct": 0,
                "label": "Loading SAM3 model (cold start, may take 1–2 min)"}},
               ensure_ascii=False), flush=True)
@@ -281,7 +286,7 @@ def main():
             try:
                 req = json.loads(line)
                 res = handle(req, proc, args.ckpt_path, args.gpu_id)
-            except Exception as e:  # 单个请求失败不影响常驻进程
+            except Exception as e:  # a single failed request does not affect the resident process
                 res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
             print(json.dumps(res, ensure_ascii=False), flush=True)
         return

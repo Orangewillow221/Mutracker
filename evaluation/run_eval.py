@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""评估 CLI（在 sleap 环境运行）：读 project config，对所有带 GT 的测试视频算指标。"""
+"""Evaluation CLI (run in the sleap environment): read the project config and compute metrics for all test videos that have GT."""
 from __future__ import annotations
 
 import argparse
@@ -34,11 +34,11 @@ def main() -> int:
         if args.only and v.name != args.only:
             continue
         if v.gt is None:
-            print(f"[skip] {v.name} 未提供 gt")
+            print(f"[skip] {v.name} has no gt")
             continue
         match_dir = match_root / v.name
         if not match_dir.is_dir():
-            raise FileNotFoundError(f"缺少预测目录 {match_dir}，请先运行 inference")
+            raise FileNotFoundError(f"missing prediction directory {match_dir}; run inference first")
         r = evaluate_video(v.frames, v.gt, match_dir, v.anchor_points,
                            v.anchor_frame, len(cfg.ids), n_kp, args.stddev)
         pairs.append(r.pop("_pair"))
@@ -49,10 +49,10 @@ def main() -> int:
               f"HOTA(end)={r['hota_endpoints']:.3f}", flush=True)
 
     if not rows:
-        print("没有可评估的视频（测试视频需要 gt）")
+        print("No videos to evaluate (test videos need gt)")
         return 1
 
-    # 汇总：等权均值 + 帧加权
+    # Summary: equal-weight mean + frame-weighted
     def wmean(key):
         wsum = sum(r["n_frames"] for r in rows)
         return sum(r[key] * r["n_frames"] for r in rows) / wsum
@@ -72,7 +72,7 @@ def main() -> int:
     print("\nSUMMARY (mean / frame-weighted):")
     for k, v in summary.items():
         print(f"  {k:16} mean={v['mean']:.3f}  wframe={v['wframe']:.3f}")
-    print(f"\n写出 {out_dir}")
+    print(f"\nWrote {out_dir}")
     return 0
 
 

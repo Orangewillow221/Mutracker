@@ -1,9 +1,9 @@
-"""FastAPI 应用入口。
+"""FastAPI application entry point.
 
-职责：
-- 实例化 FastAPI、挂载路由、serve 前端静态文件
-- 提供 CLI main() 函数（被 __main__.py 调用）
-- 暴露 create_app() 方便测试时单独拿 app 实例
+Responsibilities:
+- Instantiate FastAPI, mount routers, serve frontend static files
+- Provide the CLI main() function (called by __main__.py)
+- Expose create_app() so tests can obtain an app instance directly
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-# 确保 trackanypoint 仓库根在 sys.path
+# Make sure the mutracker repo root is on sys.path
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
@@ -28,7 +28,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    """启动时把仍在跑的 GPU 任务重新纳回内存并恢复监视（服务被重启后）。"""
+    """On startup, re-adopt still-running GPU jobs into memory and resume monitoring (after a service restart)."""
     from . import monitor
     from .jobs import get_job_manager
 
@@ -41,13 +41,13 @@ async def _lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     app = FastAPI(
-        title="trackanypoint Web",
+        title="Mutracker Web",
         description="Multi-object keypoint tracking — Web GUI",
         version="0.1.0",
         lifespan=_lifespan,
     )
 
-    # CORS（开发期方便；生产可收紧）
+    # CORS (convenient during development; can be tightened in production)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -56,8 +56,10 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    # 内存日志：重渲染 / 导入 / 长任务请求各记一行，便于把内存峰值归因到具体接口。
-    # 周期快照由 monitor.start()（lifespan）负责，两者写同一个文件。
+    # Memory log: one line each for re-render / import / long-running requests, so
+    # memory peaks can be attributed to a specific endpoint.
+    # Periodic snapshots are handled by monitor.start() (lifespan); both write to
+    # the same file.
     _HEAVY = ("/seg_overlay/", "/seg_thumb/", "/render_video",
               "/download_zip", "/videos/import_file", "/auto_seed")
 
@@ -80,7 +82,7 @@ def create_app() -> FastAPI:
             monitor.log_request(request.method, path, response.status_code, dt, rss0 or None)
         return response
 
-    # 引入路由
+    # Register routers
     from .routers import annotate, jobs, pipeline, projects, results, gpus, correct, tasks, discover
     app.include_router(tasks.router, prefix="/api/tasks", tags=["tasks"])
     app.include_router(projects.router, prefix="/api/projects", tags=["projects"])
@@ -92,12 +94,12 @@ def create_app() -> FastAPI:
     app.include_router(gpus.router, prefix="/api/gpus", tags=["gpus"])
     app.include_router(correct.router, prefix="/api/correct", tags=["correct"])
 
-    # 健康检查
+    # Health check
     @app.get("/api/health")
     def health():
         return {"status": "ok", "repo": str(_REPO_ROOT)}
 
-    # 挂载前端静态文件（如果存在）
+    # Mount frontend static files (if present)
     _frontend_dist = Path(__file__).resolve().parent.parent / "frontend" / "dist"
     if (_frontend_dist / "index.html").is_file():
         if (_frontend_dist / "assets").is_dir():
@@ -105,16 +107,18 @@ def create_app() -> FastAPI:
 
         @app.get("/{full_path:path}")
         async def serve_spa(full_path: str):
-            """SPA fallback —— 非 API 路径返回前端页面。
-            默认英文（index_en.html）；中文在 /index.html，页面内可切换并记住选择。
-            HTML 返回加 no-cache，避免浏览器用旧版前端缓存。"""
+            """SPA fallback — serve the frontend page for non-API paths.
+            Defaults to English (index_en.html); Chinese lives at /index.html, and the
+            page can switch and remember the choice.
+            HTML responses are no-cache to avoid the browser using a stale frontend."""
             f = (_frontend_dist / full_path).resolve()
-            # resolve 后必须仍在 dist 内，避免 ../ 绕过静态目录读到仓库其他文件
+            # After resolve it must still be inside dist, preventing ../ from escaping
+            # the static directory and reading other repo files
             if full_path and f.is_file() and f.is_relative_to(_frontend_dist.resolve()):
                 r = FileResponse(f)
             else:
                 r = FileResponse(_frontend_dist / "index_en.html")
-            # HTML 强制不缓存，JS/CSS 可以缓存
+            # Force no caching for HTML; JS/CSS may be cached
             if full_path == "" or f.suffix.lower() in (".html", ".htm") or not full_path:
                 r.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
             return r
@@ -125,7 +129,7 @@ def create_app() -> FastAPI:
 def main() -> None:
     import uvicorn
 
-    ap = argparse.ArgumentParser(description="trackanypoint Web GUI")
+    ap = argparse.ArgumentParser(description="Mutracker Web GUI")
     ap.add_argument("--host", default=os.environ.get("TAP_WEB_HOST", "127.0.0.1"),
                     help="Bind address (default 127.0.0.1, SSH tunnel only; 0.0.0.0 exposes it on the LAN)")
     ap.add_argument("--port", type=int, default=int(os.environ.get("TAP_WEB_PORT", "8000")))
@@ -133,7 +137,7 @@ def main() -> None:
                     help="Workspace root directory (default <repo>/workspace)")
     args = ap.parse_args()
 
-    # 把 workspace 路径注入到 config 模块
+    # Inject the workspace path into the config module
     from . import configs as _cfg
     if args.workspace:
         _cfg.DEFAULT_WORKSPACE = Path(args.workspace)

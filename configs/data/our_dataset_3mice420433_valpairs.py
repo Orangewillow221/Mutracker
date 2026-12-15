@@ -9,7 +9,7 @@ from configs.data.base import cfg
 TRAIN_BASE_PATH = "data/megadepth/index"
 cfg.DATASET.TRAINVAL_DATA_SOURCE = "MegaDepth"
 cfg.DATASET.TRAIN_DATA_ROOT = "data/ourdataset/3mice420433_material"
-# 加速：对齐 mouse_fast sampled500（3 ID 时约 500×3=1500；可按显存改）
+# Speed-up: match mouse_fast sampled500 (about 500x3=1500 for 3 IDs; adjust for VRAM)
 cfg.DATASET.TRAIN_SUBSAMPLE_SIZE = 1500
 cfg.DATASET.TRAIN_SUBSAMPLE_SEED = 66
 cfg.DATASET.TRAIN_NPZ_ROOT = f"{TRAIN_BASE_PATH}/scene_info_0.1_0.7"

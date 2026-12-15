@@ -1,16 +1,16 @@
-"""分割修正点（帧级额外 prompt）读写。
+"""Read/write segmentation correction points (frame-level extra prompts).
 
-存储：<project>/annotations/video_<video>_correct_points.json
+Storage: <project>/annotations/video_<video>_correct_points.json
   {
     "corrections": [
       {"frame_idx": 120,
-       "id_points":  {"3": [[x, y], ...]},   # 正点
-       "neg_points": {"3": [[x, y], ...]}}   # 负点
+       "id_points":  {"3": [[x, y], ...]},   # positive points
+       "neg_points": {"3": [[x, y], ...]}}   # negative points
     ]
   }
 
-修正点在「运行」页触发 stage=correct 任务后，由
-segmentation/sam3_kit/sam3_correct_frame.py 消费。
+Correction points are consumed by segmentation/sam3_kit/sam3_correct_frame.py
+after a stage=correct job is triggered from the "Run" page.
 """
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ def get_corrections(project: str, video: str):
 
 @router.post("/{project}/{video}")
 def upsert_correction(project: str, video: str, body: Dict[str, Any]):
-    """新增/覆盖某一帧的修正点。body: {frame_idx, id_points, neg_points}"""
+    """Add or overwrite the correction points of one frame. body: {frame_idx, id_points, neg_points}"""
     frame_idx = body.get("frame_idx")
     if frame_idx is None:
         raise HTTPException(400, "frame_idx is required")

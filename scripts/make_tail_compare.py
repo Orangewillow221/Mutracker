@@ -1,9 +1,9 @@
-"""生成“尾部身体内点隐藏”前后对比（独立实验脚本，不接入流水线）。
+"""Before/after comparison of "hiding tail points that fall inside the body" (standalone experiment script, not wired into the pipeline).
 
-左：平滑后的原始点；右：当尾部 10-12 号点中有任意一个落在身体内部时，
-把整条尾（10-12）隐藏（用灰色空心圈标出被隐藏的位置）。
+Left: the smoothed original points; right: when any of tail points 10-12 falls inside the body,
+the whole tail (10-12) is hidden (the hidden positions are marked with gray hollow circles).
 
-用法：
+Usage:
     python scripts/make_tail_compare.py \
         --name 3_part01 --ids 2,5 \
         --ranges 1380:1420,1490:1510 \
@@ -56,7 +56,7 @@ def mask_path(mdir: Path, fr: int, i: int):
 
 
 def thickness_flags(root: Path, mdir: Path, i: int, tau: float, min_run: int):
-    """返回 {frame: (bad_tail, [per-point flags], [thickness])}。"""
+    """Return {frame: (bad_tail, [per-point flags], [thickness])}."""
     fs = sorted(glob.glob(str(root / f"id_{i:02d}" / "frameB_*_pred.txt")),
                 key=lambda p: int(re.search(r"frameB_(\d+)", p).group(1)))
     recs = {}
@@ -90,24 +90,24 @@ def thickness_flags(root: Path, mdir: Path, i: int, tau: float, min_run: int):
 
 def draw_panel(img, P, i, masks, bad, hide, label, labels=True):
     out = img.copy()
-    # 目标 ID 的 mask 轮廓
+    # Mask contour of the target ID
     mp = masks.get(i)
     if mp is not None:
         cs, _ = cv2.findContours((mp > 0).astype(np.uint8), cv2.RETR_EXTERNAL,
                                  cv2.CHAIN_APPROX_SIMPLE)
         cv2.drawContours(out, cs, -1, (255, 0, 0), 3)
-    # 其他 ID 的点，小黄点
+    # Other IDs' points, small yellow dots
     for j, Pj in masks["_pts"].items():
         if j == i:
             continue
         for k in range(len(Pj)):
             cv2.circle(out, (int(Pj[k, 0]), int(Pj[k, 1])), 4, (0, 220, 255), -1)
-    # 目标 ID 的点
+    # Points of the target ID
     for k in range(len(P)):
         x, y = int(round(P[k, 0])), int(round(P[k, 1]))
         is_tail = k in (9, 10, 11)
         if hide and is_tail:
-            # 灰色空心圈：表示这个点被隐藏
+            # Gray hollow circle: marks this point as hidden
             cv2.circle(out, (x, y), 12, (160, 160, 160), 2)
             cv2.line(out, (x - 7, y - 7), (x + 7, y + 7), (160, 160, 160), 2)
             cv2.line(out, (x - 7, y + 7), (x + 7, y - 7), (160, 160, 160), 2)
@@ -129,14 +129,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", required=True)
     ap.add_argument("--ids", default="2,5")
-    ap.add_argument("--ranges", required=True, help="如 1380:1420,1490:1510")
+    ap.add_argument("--ranges", required=True, help="e.g. 1380:1420,1490:1510")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--tau-thick", type=float, default=0.45)
     ap.add_argument("--min-run", type=int, default=2)
-    ap.add_argument("--zoom-margin", type=int, default=80, help="裁剪框在 mask 外扩的像素")
-    ap.add_argument("--height", type=int, default=720, help="对比图/视频的统一高度")
+    ap.add_argument("--zoom-margin", type=int, default=80, help="Pixels the crop box extends beyond the mask")
+    ap.add_argument("--height", type=int, default=720, help="Unified height of comparison images/videos")
     ap.add_argument("--fps", type=float, default=10.0)
-    ap.add_argument("--repeat", type=int, default=2, help="每帧重复次数，方便看清")
+    ap.add_argument("--repeat", type=int, default=2, help="How many times each frame is repeated, for easier viewing")
     a = ap.parse_args()
 
     repo = Path(__file__).resolve().parents[1]
@@ -159,7 +159,7 @@ def main():
             frames = [f for f in sorted(recs) if s <= f <= e]
             if not frames:
                 continue
-            # 整个片段使用固定裁剪框，避免画面随鼠移动而抖动
+            # Use a fixed crop box for the whole segment, so the view does not jitter as the mouse moves
             xs, ys = [], []
             for fr in frames:
                 mp = mask_path(mdir, fr, i)
@@ -217,7 +217,7 @@ def main():
                 sc = a.height / both.shape[0]
                 both = cv2.resize(both, None, fx=sc, fy=sc,
                                   interpolation=cv2.INTER_AREA if sc < 1 else cv2.INTER_CUBIC)
-                # libx264 + yuv420p 要求宽高为偶数
+                # libx264 + yuv420p requires even width and height
                 if both.shape[1] % 2:
                     both = both[:, :-1]
                 if both.shape[0] % 2:
@@ -233,7 +233,7 @@ def main():
             shutil.rmtree(tmp, ignore_errors=True)
             print(f"[compare] {out_mp4}")
 
-            # 关键帧对比图
+            # Keyframe comparison images
             for fr in frames:
                 if not bad.get(fr, False):
                     continue

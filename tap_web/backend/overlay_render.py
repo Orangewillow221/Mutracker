@@ -1,19 +1,21 @@
-"""分割 mask 叠加渲染（进程内实现）。
+"""Segmentation mask overlay rendering (in-process implementation).
 
-cv2 装在 eloftr_web 环境里（与流水线 eloftr_sam3 的 cv2 4.12 对齐），
-Web 服务直接在本进程完成渲染，省掉每次请求起子进程 + `import cv2`
-的约 0.3s 固定开销。
+cv2 is installed in the eloftr_web environment (aligned with cv2 4.12 in the
+eloftr_sam3 pipeline), so the web service renders directly in this process,
+avoiding the ~0.3s fixed cost of spawning a subprocess and running
+`import cv2` on every request.
 
-坐标约定：输出图默认与原帧同分辨率（max_width=0）。标注/修正视图按
-`img.naturalWidth` 换算点击坐标，**绝不能**给它们传 max_width；缩略图
-只允许用于只读预览。
+Coordinate convention: output images default to the same resolution as the
+original frame (max_width=0). The annotation/correction views map click
+coordinates against `img.naturalWidth`, so they must **never** be given
+max_width; thumbnails may only be used for read-only previews.
 """
 from __future__ import annotations
 
 import cv2
 import numpy as np
 
-# BGR 调色板，与前端 ID_COLORS 一一对应（标注点与 mask 同色）
+# BGR palette, one-to-one with the frontend ID_COLORS (annotation points share the mask color)
 PALETTE = [
     (68, 68, 239), (246, 130, 59), (94, 197, 34), (8, 179, 234),
     (247, 85, 168), (22, 115, 249), (166, 184, 20), (153, 72, 236),
@@ -24,26 +26,30 @@ PALETTE = [
 def render_overlay(frame_path: str, mask_paths: list[str], ids: list[str],
                    alpha: float, max_width: int = 0,
                    video: str = "", filename: str = "") -> bytes:
-    """把一帧的所有 ID mask 叠加到原图上，返回 PNG 字节。
+    """Blend all ID masks of one frame onto the original image and return PNG bytes.
 
-    max_width > 0 时先把原图与 mask 缩到该宽度（只读预览用）。
+    When max_width > 0, the image and masks are first downscaled to that width
+    (for read-only previews).
     """
     img = cv2.imread(frame_path)
     if img is None:
         raise RuntimeError(f"Failed to read frame: {frame_path}")
 
-    # 先把原图缩到目标宽度，mask 随后跟着缩；轮廓与文字都按目标分辨率绘制
+    # Downscale the image to the target width first so masks follow; contours and
+    # text are drawn at the target resolution
     if max_width and img.shape[1] > max_width:
         nh = max(1, int(round(img.shape[0] * max_width / img.shape[1])))
         img = cv2.resize(img, (max_width, nh), interpolation=cv2.INTER_AREA)
 
-    # 先把所有 mask 画到同一条彩色层上，再只对 mask 像素做叠混：
-    # 背景保持原图不做任何变暗，alpha 只控制 mask 的不透明度。
-    # （早先逐个 addWeighted 回同一张图会把背景亮度乘以 (1-alpha)^ID数，整帧发黑）
+    # Draw all masks onto one color layer first, then blend only the mask pixels:
+    # the background stays untouched (no darkening); alpha only controls mask opacity.
+    # (Blending each mask back into the same image with addWeighted multiplied the
+    # background brightness by (1-alpha)^N-ids, making the whole frame black)
     colored = np.zeros_like(img)
     union = np.zeros(img.shape[:2], dtype=np.uint8)
     for i, mp in enumerate(mask_paths):
-        # 按真实 ID 取色（与前端 idColor(id)=(id-1)%N 一致），避免某 ID 缺失时颜色整体错位
+        # Pick the color by real ID (matching frontend idColor(id)=(id-1)%N) so
+        # colors do not shift when some ID is missing
         try:
             cidx = (int(ids[i]) - 1) % len(PALETTE)
         except (ValueError, IndexError):
@@ -73,8 +79,9 @@ def render_overlay(frame_path: str, mask_paths: list[str], ids: list[str],
     cv2.putText(overlay, ' '.join(ids), (8, 42),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1, cv2.LINE_AA)
 
-    # 缩略图用稍高的 PNG 压缩级别（传输量降 ~40%）；原尺寸路径保持默认参数，
-    # 输出与既有实现逐字节一致。
+    # Thumbnails use a slightly higher PNG compression level (~40% less transfer);
+    # the full-size path keeps default params so output is byte-identical to the
+    # existing implementation.
     if max_width:
         ok, buf = cv2.imencode('.png', overlay, [cv2.IMWRITE_PNG_COMPRESSION, 3])
     else:

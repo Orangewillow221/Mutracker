@@ -1,14 +1,18 @@
-"""轨迹视频渲染子进程脚本：把预测点叠加到帧序列，直接编码成 H.264 mp4。
+"""Trajectory video rendering subprocess script: overlay predicted points onto the
+frame sequence and encode directly to H.264 mp4.
 
-放到子进程里跑有两个原因：避免占用 Web 服务进程，且渲染用到的 cv2/numpy
-只装在流水线或 eloftr_web 环境里（Web 服务可能不是那个解释器）。
+Running in a subprocess serves two purposes: it keeps the web service process free,
+and the cv2/numpy used for rendering are only installed in the pipeline or
+eloftr_web environment (the web service may not run on that interpreter).
 
-性能（mouse 2048x1536 / 15000 帧实测）：
-- cv2.imread 单线程 28 ms/帧（420 s）；8 线程 6.3 ms/帧（95 s）
-- 先写 mp4v 再由 ffmpeg 转码是两遍编码（53 ms/帧）；直接把 BGR 帧喂给
-  libx264 单遍约 11 ms/帧，省掉整次中转
-所以这里用「线程池有界预读 + ffmpeg stdin 直灌」，整段视频从十几分钟
-降到几分钟，且输出天然是 yuv420p + faststart，浏览器可直接播放。
+Performance (measured on mouse 2048x1536 / 15000 frames):
+- cv2.imread single-threaded 28 ms/frame (420 s); 8 threads 6.3 ms/frame (95 s)
+- Writing mp4v first and transcoding with ffmpeg is two encoding passes
+  (53 ms/frame); feeding BGR frames straight to libx264 is a single pass at about
+  11 ms/frame, saving the whole intermediate step
+So this uses "bounded thread-pool prefetch + direct feed to ffmpeg stdin", cutting a
+whole video from a dozen-plus minutes down to a few minutes, and the output is
+natively yuv420p + faststart, playable directly in browsers.
 """
 from __future__ import annotations
 
@@ -27,7 +31,7 @@ import numpy as np
 PRED_RE = re.compile(r"frameB_(\d+)_id_(\d+)_pred\.txt$")
 CYCLE_RE = re.compile(r"frameB_(\d+)_id_(\d+)_cycle\.txt$")
 
-# BGR，与前端 ID 配色一致
+# BGR, consistent with the frontend ID color scheme
 PALETTE = [
     (255, 51, 102), (255, 153, 51), (255, 204, 51), (102, 204, 51),
     (51, 204, 204), (51, 153, 255), (153, 102, 255), (255, 102, 204),
@@ -36,7 +40,7 @@ PALETTE = [
 
 
 def _ffmpeg_has_encoder(name: str) -> bool:
-    """当前环境里的 ffmpeg 是否带某个编码器（够用即可，失败按缺失处理）。"""
+    """Whether the ffmpeg in this environment has a given encoder (a best-effort check; failures count as missing)."""
     try:
         out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"],
                              capture_output=True, text=True, timeout=15).stdout
@@ -50,10 +54,11 @@ def _ffmpeg_has_encoder(name: str) -> bool:
 
 
 def _video_codec_args() -> list:
-    """优先 libx264（带 preset）；缺失时退回内建 mpeg4。
+    """Prefer libx264 (with preset); fall back to built-in mpeg4 when it is missing.
 
-    精简版 ffmpeg 没有编译 x264，`-preset` 这个 AVOption 就不存在，
-    会直接报 "Unrecognized option 'preset'"。退回 mpeg4 可保证仍能出片。
+    Minimal ffmpeg builds do not compile x264, so the `-preset` AVOption does not
+    exist and ffmpeg reports "Unrecognized option 'preset'" directly. Falling back to
+    mpeg4 still guarantees an output video.
     """
     if _ffmpeg_has_encoder("libx264"):
         return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
@@ -70,7 +75,7 @@ def _color(id_str: str) -> tuple:
 
 
 def _id_dir(match_dir: Path, id_str: str) -> Path:
-    """推理脚本按 id_%02d 建目录，前端可能传 "1" 也可能传 "01"。"""
+    """The inference script creates directories as id_%02d, but the frontend may pass "1" or "01"."""
     try:
         padded = match_dir / f"id_{int(id_str):02d}"
         if padded.is_dir():
@@ -83,7 +88,8 @@ def _id_dir(match_dir: Path, id_str: str) -> Path:
 def load_preds(match_dir: Path, ids: list[str], n_frames: int) -> dict:
     """frame_idx -> {id: [(x, y) | None, ...]}
 
-    nan 行保留为 None 占位，保证下标与 *_cycle.txt / *_mconf.txt 的行序一致。
+    nan lines are kept as None placeholders so indices stay aligned with the line
+    order of *_cycle.txt / *_mconf.txt.
     """
     per_frame: dict[int, dict[str, list]] = {}
     for id_str in ids:
@@ -104,11 +110,12 @@ def load_preds(match_dir: Path, ids: list[str], n_frames: int) -> dict:
                     continue
                 try:
                     x, y = float(p[0]), float(p[1])
-                    # nan/inf 行必须转成 None：否则后续 int(x) 会抛
-                    # "cannot convert float NaN to integer"，没有 cycle 检查时也会崩。
+                    # nan/inf lines must become None: otherwise int(x) later raises
+                    # "cannot convert float NaN to integer", and it crashes even
+                    # without cycle checks.
                     pts.append((x, y) if np.isfinite(x) and np.isfinite(y) else None)
                 except ValueError:
-                    pts.append(None)   # nan nan / 非数字
+                    pts.append(None)   # nan nan / not a number
             if any(pt is not None for pt in pts):
                 per_frame.setdefault(fi, {})[id_str] = pts
     return per_frame
@@ -116,14 +123,17 @@ def load_preds(match_dir: Path, ids: list[str], n_frames: int) -> dict:
 
 def load_cycles(match_dir: Path, ids: list[str], n_frames: int, thr: float,
                 min_run: int = 10, median_w: int = 3) -> dict:
-    """frame_idx -> {id: [bool, ...]}：True 表示该点被判为遮挡。
+    """frame_idx -> {id: [bool, ...]}: True means the point is judged occluded.
 
-    逐帧 cycle 抖动很大，直接阈值会让空心点闪。这里先对每个点在时间上做
-    median_w 帧中值，再按「连续段」判定：一段连续超阈值的长度 >= min_run
-    时，**整段**都标遮挡（不是只标第 min_run 帧之后）；更短的段丢弃。
-    时间滤波只用于判定，不改写任何 sidecar。
+    Per-frame cycle values jitter a lot, and thresholding directly makes hollow points
+    flicker. So each point is first temporally median-filtered over median_w frames,
+    then judged by "runs": when one contiguous over-threshold run is at least min_run
+    long, the **whole run** is marked occluded (not just from the min_run-th frame
+    onward); shorter runs are dropped.
+    Temporal filtering is only used for the decision and never rewrites any sidecar.
 
-    没有 cycle sidecar 时返回空 dict，渲染器就退回「全部实心」的老行为。
+    Returns an empty dict when there is no cycle sidecar, and the renderer then falls
+    back to the old "all filled" behavior.
     """
     per_frame: dict[int, dict[str, list]] = {}
     for id_str in ids:
@@ -145,7 +155,7 @@ def load_cycles(match_dir: Path, ids: list[str], n_frames: int, thr: float,
                     v = float(tok)
                     vals.append(v if np.isfinite(v) else np.nan)
                 except ValueError:
-                    vals.append(np.nan)   # nan = 该点本来就是 nan，按可见处理
+                    vals.append(np.nan)   # nan = the point was already nan; treat as visible
             if vals:
                 raw[fi] = vals
         if not raw:
@@ -191,10 +201,11 @@ def load_cycles(match_dir: Path, ids: list[str], n_frames: int, thr: float,
 
 
 def iter_frames(frame_files: list[Path], workers: int, prefetch: int = 24):
-    """有界预读：解码在线程池里并行，主线程按顺序消费。
+    """Bounded prefetch: decoding runs in parallel in a thread pool, the main thread
+    consumes frames in order.
 
-    线程池满额提交 15000 个任务会把 140 GB 原始帧堆在内存里，所以窗口固定
-    为 prefetch 帧（9.4 MB/帧，约 220 MB 上限）。
+    Submitting all 15000 tasks at once would pile 140 GB of raw frames in memory, so
+    the window is fixed at prefetch frames (9.4 MB/frame, about 220 MB upper bound).
     """
     with ThreadPoolExecutor(max_workers=workers) as ex:
         q: deque = deque()
@@ -223,7 +234,7 @@ def main() -> int:
     ap.add_argument("--trail", type=int, default=0)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--progress-every", type=int, default=1000,
-                    help="每渲染多少帧打一行进度（Web 端按总帧数的 1%% 传入）")
+                    help="How many frames to render between progress lines (the web side passes 1%% of the total frame count)")
     ap.add_argument("--cycle-thr", type=float, default=12.0,
                     help="Mark a point as occluded when cycle distance > this value (832 px space)")
     ap.add_argument("--cycle-min-run", type=int, default=10,
@@ -284,14 +295,16 @@ def main() -> int:
     )
 
     trails: dict[str, list] = {i: [] for i in ids}
-    # 可视化点半径比线宽略大，便于在原始分辨率视频里看清
+    # The visualization point radius is slightly larger than the line width so it is
+    # clearly visible in full-resolution video
     point_r = a.thickness + 6
     n = len(frame_files)
     blank = None
     try:
         for i, img in enumerate(iter_frames(frame_files, max(1, a.workers))):
             if img is None:
-                # 坏帧补黑帧，保证输出帧数与帧序列一一对应
+                # Fill a bad frame with a black frame so the output frame count stays
+                # one-to-one with the frame sequence
                 if blank is None or blank.shape[:2] != (H, W):
                     blank = np.zeros((H, W, 3), dtype="uint8")
                 img = blank
@@ -313,8 +326,9 @@ def main() -> int:
                         p0 = (int(trails[id_str][j - 1][0]), int(trails[id_str][j - 1][1]))
                         p1 = (int(trails[id_str][j][0]), int(trails[id_str][j][1]))
                         cv2.line(img, p0, p1, col, max(1, a.thickness // 2), cv2.LINE_AA)
-                # 整只 ID 在当前帧被全部标记时，几乎必然是匹配/平滑失败而非真遮挡；
-                # 这种情况退回空心绘制，避免整个个体从画面里消失。
+                # When a whole ID is marked in the current frame, it is almost certainly
+                # a matching/smoothing failure rather than real occlusion; fall back to
+                # hollow drawing so the entire individual does not vanish from the video.
                 n_pts = len(own_pts)
                 all_occluded = n_pts > 0 and all(
                     j < len(own_flags) and own_flags[j] for j in range(n_pts))
@@ -327,7 +341,7 @@ def main() -> int:
                     if occluded and a.hide_occluded and not all_occluded:
                         continue
                     if occluded:
-                        # 遮挡：空心点（只画环，不填充）
+                        # Occluded: hollow point (draw only the ring, no fill)
                         cv2.circle(img, c, point_r, col, max(1, a.thickness - 1), cv2.LINE_AA)
                         cv2.circle(img, c, point_r, (255, 255, 255), 1, cv2.LINE_AA)
                     else:

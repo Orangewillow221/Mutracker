@@ -1,7 +1,7 @@
-"""通用评估核心：标准 GT CSV + EloFTR 预测目录 -> RMSE / HOTA。
+"""Generic evaluation core: standard GT CSV + EloFTR prediction directory -> RMSE / HOTA.
 
-不依赖 DLC/SLEAP 工程，只依赖 sleap_io/sleap_nn（环境 environments/environment_sleap.yml）。
-度量函数复用历史验证过的 metrics_lib（匈牙利重匹配 + 缺失插值 + keypoint-HOTA）。
+Independent of the DLC/SLEAP projects; only depends on sleap_io/sleap_nn (environment environments/environment_sleap.yml).
+Metric functions reuse the historically validated metrics_lib (Hungarian re-matching + missing-value interpolation + keypoint-HOTA).
 """
 from __future__ import annotations
 
@@ -30,13 +30,13 @@ def _skeleton(n_kp: int) -> Skeleton:
 
 
 def _frame_path(frames_dir: Path, frame: int) -> Path:
-    # 依次尝试 6 位 / 5 位 / 无补零帧名（7worm 帧图为 5 位命名）
+    # Try 6-digit / 5-digit / unpadded frame names in turn (7worm frame images use 5-digit names)
     for fmt in (f"{frame:06d}", f"{frame:05d}", str(frame)):
         for ext in (".png", ".jpg", ".jpeg", ".bmp"):
             p = frames_dir / f"{fmt}{ext}"
             if p.exists():
                 return p
-    raise FileNotFoundError(f"找不到帧 {frame:06d}（尝试过 png/jpg/...）于 {frames_dir}")
+    raise FileNotFoundError(f"frame {frame:06d} not found (tried png/jpg/...) in {frames_dir}")
 
 
 def build_gt_labels(frames_dir: Path, gt_csv: Path, n_ids: int, n_kp: int

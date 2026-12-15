@@ -1,4 +1,4 @@
-"""通用工具：日志、子进程、断点标记。"""
+"""Shared utilities: logging, subprocesses, stage markers."""
 from __future__ import annotations
 
 import datetime as _dt
@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Sequence
 
-if TYPE_CHECKING:          # 仅用于类型注解，避免 config → util 的循环导入
+if TYPE_CHECKING:          # for type annotations only, avoiding a config -> util circular import
     from .config import ProjectConfig
 
 
@@ -19,15 +19,15 @@ def log(stage: str, msg: str) -> None:
 
 
 def gui_notice(code: str, key: str, **params) -> None:
-    """给 Web Job 发一条可去重的自动处理通知；原日志仍保留在任务日志文件中。"""
+    """Send a deduplicatable auto-handling notice to the Web Job; the original log stays in the job log file."""
     payload = {"code": code, "key": key, **params}
     print(f"[gui-notice] {json.dumps(payload, ensure_ascii=False, sort_keys=True)}", flush=True)
 
 
 def parse_only(only) -> set[str] | None:
-    """把 --only 归一化成视频名集合：支持 "a" / "a,b" / ["a","b"] / None。
+    """Normalize --only into a set of video names: supports "a" / "a,b" / ["a","b"] / None.
 
-    None 或空集合表示「全部视频」，调用方据此决定是否跳过整个阶段。
+    None or an empty set means "all videos"; the caller decides whether to skip the whole stage accordingly.
     """
     if not only:
         return None
@@ -38,19 +38,19 @@ def parse_only(only) -> set[str] | None:
 
 def run_cmd(cmd: Sequence[str], log_path: Path | None = None,
             env_extra: dict | None = None, cwd: Path | None = None) -> None:
-    """运行子进程，**实时**把 stdout+stderr 同时写到 log_path 和当前 stdout。
+    """Run a subprocess and stream stdout+stderr in **real time** to both log_path and the current stdout.
 
-    使用 shell=True + env 前缀方式传递环境变量，
-    避免 subprocess env= 在沙箱下 GPU 设备权限传递的问题。
-    必须流式读取：分割/推理动辄几十分钟，憋到结束才输出的话
-    GUI 上既看不到日志也无法估算进度。
+    Uses shell=True with an env prefix to pass environment variables,
+    avoiding issues with subprocess env= under the sandbox regarding GPU device permission propagation.
+    Streaming is mandatory: segmentation/inference can take tens of minutes, and buffering until the end
+    would leave the GUI with no logs and no progress estimate.
     """
     import os
     log_path = Path(log_path) if log_path else None
     if log_path:
         log_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # 构建 shell 命令：env vars 作为前缀，确保 GPU 设备可见性正确传递
+    # Build the shell command: env vars as a prefix to ensure GPU device visibility is propagated correctly
     parts = []
     envs = {"PYTHONUNBUFFERED": "1"}
     if env_extra:
@@ -60,7 +60,7 @@ def run_cmd(cmd: Sequence[str], log_path: Path | None = None,
     for c in cmd:
         parts.append(shlex.quote(str(c)))
     shell_cmd = " ".join(parts)
-    # cwd 需要在 shell 命令前 cd 进入
+    # cwd must be entered with cd before the shell command
     if cwd:
         shell_cmd = f"cd {shlex.quote(str(cwd))} && {shell_cmd}"
 
@@ -88,8 +88,8 @@ def run_cmd(cmd: Sequence[str], log_path: Path | None = None,
 
 
 def stage_done(marker_dir: Path, stage: str, fingerprint: str | None = None) -> bool:
-    """检查阶段是否已完成。若提供 fingerprint，标记文件名包含指纹，
-    配置变更后旧标记自动失效。"""
+    """Check whether a stage is done. If fingerprint is given, the marker file name contains the fingerprint,
+    so old markers are automatically invalidated after a config change."""
     if fingerprint:
         return (marker_dir / f"{stage}_{fingerprint}.done").exists()
     return (marker_dir / f"{stage}.done").exists()
@@ -104,7 +104,7 @@ def mark_done(marker_dir: Path, stage: str, fingerprint: str | None = None) -> N
 
 
 def config_fingerprint(cfg: ProjectConfig, stage: str) -> str:
-    """根据阶段对应的 config 段生成 8 位指纹；配置变更时指纹变化，旧标记自动失效。"""
+    """Generate an 8-char fingerprint from the config section for the stage; the fingerprint changes when the config changes, invalidating old markers."""
     import hashlib, json
     section_map = {
         "segment": "segmentation",
@@ -114,14 +114,14 @@ def config_fingerprint(cfg: ProjectConfig, stage: str) -> str:
     sec_name = section_map.get(stage, stage)
     sec = dict(cfg.sec(sec_name)) if hasattr(cfg, 'sec') else {}
     if stage == "prepare":
-        # workers 只是性能参数，不影响产物，不参与指纹
+        # workers is only a performance parameter and does not affect artifacts, so it is excluded from the fingerprint
         sec.pop("workers", None)
     if stage == "train":
-        # 续训 / 保存策略只是执行选项，不改变训练结果，不参与指纹
+        # Resume / save strategy are execution options only and do not change training results, so they are excluded from the fingerprint
         sec.pop("ckpt_save", None)
         sec.pop("resume_from", None)
-        # backbone 归一化：repvgg 与「不写」等价，不参与指纹（避免 GUI 保存设置
-        # 时补上默认值让已有训练标记失效）；大小写差异也不该产生不同指纹。
+        # backbone normalization: repvgg is equivalent to "not written", so it is excluded from the fingerprint (avoids the GUI
+        # filling in a default when saving settings and invalidating existing training markers); case differences should not produce different fingerprints.
         bb = str(sec.get("backbone") or "repvgg").strip().lower()
         if bb == "repvgg":
             sec.pop("backbone", None)
@@ -129,7 +129,7 @@ def config_fingerprint(cfg: ProjectConfig, stage: str) -> str:
             sec["backbone"] = bb
     data = {"ids": cfg.ids, "name": cfg.name, "sec": sec}
     if stage == "prepare":
-        # 训练视频集合变化（增删视频、换帧目录）也要重建数据集
+        # A change in the training video set (adding/removing videos, changing frame directories) also requires rebuilding the dataset
         data["train_videos"] = [
             {"name": v.name, "frames": str(v.frames)} for v in cfg.train_videos
         ]

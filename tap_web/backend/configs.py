@@ -1,16 +1,19 @@
-"""Workspace 抽象：解耦 repo 路径，让 GUI 可以在任意目录跑。
+"""Workspace abstraction: decouples repo paths so the GUI can run in any directory.
 
-设计思路：
-- 一个 workspace 是一个顶层目录，里面每个项目是一个子目录。
-- 项目目录内置 outputs/ logs/ data/ annotations/，不依赖 repo 结构。
-- ProjectConfig 需要做两件事：
-  1. 接受一个可选的 workspace_root，替代硬编码的 REPO_ROOT/outputs/<name>
-  2. prepare 阶段写入的 generated_*.py dataset config 移到项目目录，不再写回 repo
+Design notes:
+- A workspace is a top-level directory; each project inside it is a subdirectory.
+- A project directory contains outputs/ logs/ data/ annotations/ and does not
+  depend on the repo layout.
+- ProjectConfig needs to do two things:
+  1. Accept an optional workspace_root instead of hardcoded REPO_ROOT/outputs/<name>
+  2. Move generated_*.py dataset configs written during the prepare stage into the
+     project directory instead of writing them back to the repo
 
-本模块提供：
-- Workspace / Project 抽象类
-- 对 tap.config.ProjectConfig 的薄包装（WorkspaceConfig）
-- 路径解析（保证所有硬编码的项目产物都落到项目目录内）
+This module provides:
+- The Workspace / Project abstraction classes
+- A thin wrapper over tap.config.ProjectConfig (WorkspaceConfig)
+- Path resolution (ensuring all hardcoded project artifacts land inside the
+  project directory)
 """
 from __future__ import annotations
 
@@ -22,22 +25,23 @@ from typing import Any, Dict, List, Optional
 import yaml
 
 
-# 默认 workspace：仓库根下的 workspace/，与 configs、checkpoints 同级，
-# 项目产物跟着仓库走。可通过 TAP_WORKSPACE 或 --workspace 覆盖；
-# 从 pip 安装运行时请用 TAP_WORKSPACE 指到可写目录。
+# Default workspace: workspace/ at the repo root, sibling of configs and
+# checkpoints, so project artifacts follow the repo. Can be overridden via
+# TAP_WORKSPACE or --workspace; when installed via pip, point TAP_WORKSPACE at a
+# writable directory.
 DEFAULT_WORKSPACE = Path(__file__).resolve().parents[2] / "workspace"
 
 
 @dataclass
 class ProjectPaths:
-    """一个项目在 workspace 内的标准目录结构。"""
+    """Standard directory layout of a project inside a workspace."""
     root: Path                      # <workspace>/<project_name>
     cfg: Path                       # project.yaml
-    outputs: Path                   # 所有阶段产物（替代 REPO_ROOT/outputs/<name>）
-    logs: Path                      # 训练日志、任务日志
-    data: Path                      # 用户放入的原始帧目录、视频
+    outputs: Path                   # all stage artifacts (replaces REPO_ROOT/outputs/<name>)
+    logs: Path                      # training logs, job logs
+    data: Path                      # user-provided raw frame directories, videos
     annotations: Path               # prompt_points.json / anchor_points.json
-    configs_data: Path              # prepare 生成的 generated_*.py dataset config
+    configs_data: Path              # generated_*.py dataset config produced by prepare
 
     @classmethod
     def create(cls, project_root: Path) -> "ProjectPaths":
@@ -57,7 +61,7 @@ class ProjectPaths:
 
 
 class Workspace:
-    """workspace 根目录，管理多个项目。"""
+    """Workspace root directory, manages multiple projects."""
 
     def __init__(self, root: Optional[Path | str] = None):
         self.root = Path(root) if root else DEFAULT_WORKSPACE
@@ -70,10 +74,11 @@ class Workspace:
         )
 
     def _project_root(self, name: str) -> Optional[Path]:
-        """项目名 → workspace 下的项目目录。
+        """Project name -> project directory inside the workspace.
 
-        只接受单层目录名：拒绝 "/"、"\\"、".."、绝对路径等写法，避免
-        get/delete 被构造成 workspace 之外的路径（例如 name=".."）。
+        Only single-level directory names are accepted: "/", "\\", ".." and
+        absolute paths are rejected so get/delete cannot be tricked into paths
+        outside the workspace (e.g. name="..").
         """
         if not name or name in (".", "..") or "/" in name or "\\" in name \
                 or Path(name).is_absolute():
@@ -103,7 +108,7 @@ class Workspace:
 
 def write_default_project_yaml(paths: ProjectPaths, name: str, ids: List[int],
                                training_hint: Optional[str] = None) -> Path:
-    """写一个最小可用的 project.yaml，留空 videos 给 GUI 填。"""
+    """Write a minimal usable project.yaml, leaving videos empty for the GUI to fill in."""
     default: Dict[str, Any] = {
         "dataset": {
             "name": name,
@@ -121,12 +126,12 @@ def write_default_project_yaml(paths: ProjectPaths, name: str, ids: List[int],
         },
         "training": {
             "epochs": 600,
-            "batch_size": 4,     # per-GPU；单卡 48GB 可跑 bs4（峰值约 42GB）
-            "model_config": "eloftr_full_sparse",   # 加速版（稀疏 query，结果等价但更快）；原版为 eloftr_full
-            "backbone": "repvgg",            # repvgg（默认）| hrnet
+            "batch_size": 4,     # per-GPU; a single 48GB card can run bs4 (peak ~42GB)
+            "model_config": "eloftr_full_sparse",   # accelerated variant (sparse query, same results but faster); the original is eloftr_full
+            "backbone": "repvgg",            # repvgg (default) | hrnet
         },
         "inference": {
-            "search_radius_px": 0,   # 距离限制默认关闭；auto=自动（相邻帧位移 p99.9×2），数值=固定像素
+            "search_radius_px": 0,   # distance limit disabled by default; auto = automatic (adjacent-frame displacement p99.9 x 2), a number = fixed pixels
             "ckpt": "best",
         },
         "evaluation": {

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""global100 方案评估：全局前 100 帧训练，余 210 帧均分 5 个跨视频 chunk 测试。
+"""global100 scheme evaluation: train on the first 100 global frames, test on the remaining 210 frames split evenly into 5 cross-video chunks.
 
-与 eval_rmse_hota_n_sweep.py 的区别：
-  - 测试单元是 test1..test5（chunks.csv 描述），每 chunk 42 帧、全局帧号 100..309；
-    test1/3/4 跨越原始 seq 边界，时间轴用全局帧号，插值可跨接缝。
-  - GT / DLC / SLEAP 预测按 (src_seg, local_idx) 取，LabeledFrame.frame_idx=全局帧号。
-  - EloFTR 以每个 chunk 首帧为 anchor 重新传播（match_zzzworm_chunk{c}_...），
-    chunk 内本地帧 0..41，本地 0 = anchor。
+Differences from eval_rmse_hota_n_sweep.py:
+  - Test units are test1..test5 (described by chunks.csv), 42 frames per chunk, global frame numbers 100..309;
+    test1/3/4 cross original seq boundaries, the time axis uses global frame numbers, and interpolation can bridge the seams.
+  - GT / DLC / SLEAP predictions are taken by (src_seg, local_idx), LabeledFrame.frame_idx = global frame number.
+  - EloFTR re-propagates with each chunk's first frame as anchor (match_zzzworm_chunk{c}_...),
+    local frames 0..41 inside the chunk, local 0 = anchor.
 
-指标口径与 n_sweep 完全一致：RMSE(OKS rematch→对齐→插值) + per-kp HOTA×2。
+Metric definitions are exactly the same as n_sweep: RMSE(OKS rematch -> align -> interpolate) + per-kp HOTA x2.
 """
 from __future__ import annotations
 
@@ -78,7 +78,7 @@ def build_chunk_gt(
     frame_dirs: Dict[str, Path],
     interpolate_missing: bool,
 ) -> Tuple[Labels, Dict[Tuple[str, str], int]]:
-    """构造 chunk GT Labels（可跨源视频），frame_idx=全局帧号。"""
+    """Build the chunk GT Labels (may span source videos), frame_idx = global frame number."""
     skeleton = proto.build_skeleton()
     tracks = [Track(name=n) for n in proto.TRACK_NAMES]
     track_by = {t.name: t for t in tracks}
@@ -119,7 +119,7 @@ def build_chunk_gt(
             for i in range(proto.N_INDIV)
             if not np.all(np.isnan(pts[i]))
         ]
-        # frame_idx 用全局帧号（video 仅作元数据，指标按 frame_idx 配对/插值）
+        # frame_idx uses the global frame number (video is metadata only; metrics pair/interpolate by frame_idx)
         lfs.append(LabeledFrame(video=videos[src], frame_idx=global_idx, instances=insts))
     return Labels(
         labeled_frames=lfs, videos=list(videos.values()),
@@ -133,7 +133,7 @@ def _pred_labels_from_pts(
     skeleton: sio.Skeleton,
     per_frame_pts: Dict[Tuple[str, str], List[Tuple[str, np.ndarray, float]]],
 ) -> Labels:
-    """通用预测 Labels 构造：per_frame_pts[(src,name)] = [(track_name, (3,2), score)]。"""
+    """Generic prediction Labels construction: per_frame_pts[(src,name)] = [(track_name, (3,2), score)]."""
     names_by_src: Dict[str, List[str]] = {}
     for _g, src, _l, name in rows:
         names_by_src.setdefault(src, []).append(name)
@@ -174,7 +174,7 @@ def load_dlc_chunk_pts(
     dlc_projects: Path,
     mode: str = "plain",
 ) -> Dict[Tuple[str, str], List[Tuple[str, np.ndarray, float]]]:
-    """读各源视频的 DLC fullseq csv -> chunk 帧的实例点（track=源视频 individual i）。"""
+    """Read each source video's DLC fullseq csv -> instance points for the chunk frames (track = source video individual i)."""
     from visualize_predictions import load_dlc_pred
 
     projects_root = dlc_projects if mode == "plain" else Path(f"{dlc_projects}_sa")
@@ -213,7 +213,7 @@ def load_sleap_chunk_pts(
     n: int,
     sleap_pred: Path,
 ) -> Dict[Tuple[str, str], List[Tuple[str, np.ndarray, float]]]:
-    """读各源视频 predictions.slp，保留 track_* 身份（加源前缀）。"""
+    """Read each source video's predictions.slp, keeping the track_* identity (prefixed with the source)."""
     cache: Dict[str, Dict[int, List[Tuple[str, np.ndarray, float]]]] = {}
     out: Dict[Tuple[str, str], List[Tuple[str, np.ndarray, float]]] = {}
     for _g, src, local, name in rows:
@@ -245,7 +245,7 @@ def load_eloftr_chunk(
     tag: Optional[str],
     dot_tag: str = "nodot",
 ) -> Labels:
-    """chunk EloFTR 预测：本地 0=anchor，1..41=frameB_{local:06d}_pred。"""
+    """Chunk EloFTR predictions: local 0 = anchor, 1..41 = frameB_{local:06d}_pred."""
     cnum = int(chunk.replace("test", ""))
     match_dir = find_eloftr_match_dir(f"chunk{cnum}", match_root, tag, dot_tag=dot_tag)
     if match_dir is None:
@@ -307,9 +307,9 @@ def main() -> int:
         type=Path,
         default=Path(os.environ.get("TAP_EVAL_DATA", "data/ourdataset/zzzworm_global100")),
     )
-    ap.add_argument("--eloftr-tag", default=None, help="match 目录时间戳（默认取最新）")
+    ap.add_argument("--eloftr-tag", default=None, help="match directory timestamp (default: latest)")
     ap.add_argument("--eloftr-dot-tag", default="nodot",
-                    help="match 目录 dot 段（nodot/dot_cross_r8/dot_tilted_cross_r12）")
+                    help="match directory dot segment (nodot/dot_cross_r8/dot_tilted_cross_r12)")
     ap.add_argument("--methods", nargs="+", default=METHODS_DEFAULT)
     ap.add_argument("--oks-stddev", type=float, default=0.1)
     ap.add_argument("--out", type=Path, default=None)

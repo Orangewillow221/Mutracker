@@ -44,7 +44,7 @@ def save_points_to_txt(point_lists, output_dir='./test_result_txt'):
     os.makedirs(output_dir, exist_ok=True)
     for i, points in enumerate(point_lists):
         assert points.ndim == 2 and points.shape[1] == 2, \
-            f"第{i}个数组形状{points.shape}不符合要求，应为(N,2)"
+            f"array {i} has shape {points.shape} which is invalid, expected (N,2)"
         filename = f"{output_dir}/points_{i:03d}.txt"
         np.savetxt(filename, points, fmt='%.6f', delimiter=' ')
 
@@ -265,7 +265,7 @@ class PL_LoFTR(pl.LightningModule):
             self.warmup = True
             torch.cuda.synchronize()
 
-        # 计时的前向传播
+        # Timed forward pass
         if self.config.LOFTR.HALF:
             self.start_event.record()
             self.matcher(batch)
@@ -280,7 +280,7 @@ class PL_LoFTR(pl.LightningModule):
                 torch.cuda.synchronize()
                 self.total_ms += self.start_event.elapsed_time(self.end_event)
 
-        # 生成可视化图像（参考 validation_step 的风格）
+        # Generate visualization figures (following the style of validation_step)
         figures = make_matching_figures(batch, self.config, mode=self.config.TRAINER.PLOT_MODE)
         txts=make_matching_txts(batch, self.config, mode=self.config.TRAINER.PLOT_MODE)
 
@@ -290,19 +290,19 @@ class PL_LoFTR(pl.LightningModule):
         }
 
     def test_epoch_end(self, outputs):
-        # 收集所有可视化图像（参考 validation_epoch_end 的风格）
+        # Collect all visualization figures (following the style of validation_epoch_end)
         _figures = [o['figures'] for o in outputs]
         figures = {k: flattenList(gather(flattenList([_me[k] for _me in _figures]))) for k in _figures[0]}
         # points = [o['txts'] for o in outputs]
         points = [txt for o in outputs for txt in o['txts']]
         save_points_to_txt(points)
         if self.trainer.global_rank == 0:
-            # 打印平均匹配时间
+            # Print the average matching time
             num_pairs = len(outputs)
             avg_time = self.total_ms / num_pairs if num_pairs > 0 else 0
             print(f'Averaged Matching time over {num_pairs} pairs: {avg_time:.2f} ms')
 
-            # 保存可视化图像到文件
+            # Save visualization figures to files
             vis_dir = Path(self.config.TRAINER.get('TEST_VIS_DIR', './test_visualizations'))
             vis_dir.mkdir(parents=True, exist_ok=True)
 
@@ -336,7 +336,7 @@ class PL_LoFTR(pl.LightningModule):
             self.warmup = True
             torch.cuda.synchronize()
 
-        # 计时的前向传播
+        # Timed forward pass
         if self.config.LOFTR.HALF:
             self.start_event.record()
             self.matcher(batch)
@@ -351,7 +351,7 @@ class PL_LoFTR(pl.LightningModule):
                 torch.cuda.synchronize()
                 self.total_ms += self.start_event.elapsed_time(self.end_event)
 
-        # 生成可视化图像（参考 validation_step 的风格）
+        # Generate visualization figures (following the style of validation_step)
         figures = make_matching_figures(batch, self.config, mode=self.config.TRAINER.PLOT_MODE)
         txts=make_matching_txts(batch, self.config, mode=self.config.TRAINER.PLOT_MODE)
 

@@ -1,6 +1,6 @@
-"""2mice 段 2_90s：独立分段训练（对齐 mouse_fast 每段独立脚本）。
+"""2mice segment 2_90s: independent per-segment training (matching the per-segment mouse_fast scripts).
 
-默认用现有 flat material；TRAIN_SUBSAMPLE_SIZE=1000 约等于单鼠 sampled500×2ID，加速训练。
+Uses the existing flat material by default; TRAIN_SUBSAMPLE_SIZE=1000 is roughly single-mouse sampled500 x 2 IDs, for faster training.
 """
 
 from configs.data.base import cfg
@@ -8,7 +8,7 @@ from configs.data.base import cfg
 TRAIN_BASE_PATH = "data/megadepth/index"
 cfg.DATASET.TRAINVAL_DATA_SOURCE = "MegaDepth"
 cfg.DATASET.TRAIN_DATA_ROOT = "data/ourdataset/multi_mouse_material_2mice_fixed"
-# 加速：全量 1988 crop 随机抽 1000（约 500/ID），与 mouse_fast sampled500 同思路
+# Speed-up: randomly sample 1000 of the 1988 crops (~500/ID), same idea as mouse_fast sampled500
 cfg.DATASET.TRAIN_SUBSAMPLE_SIZE = 1000
 cfg.DATASET.TRAIN_SUBSAMPLE_SEED = 66
 cfg.DATASET.TRAIN_NPZ_ROOT = f"{TRAIN_BASE_PATH}/scene_info_0.1_0.7"

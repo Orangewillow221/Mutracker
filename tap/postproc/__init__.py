@@ -1,6 +1,6 @@
-"""推理后处理：轨迹平滑。
+"""Post-inference processing: trajectory smoothing.
 
-``smooth.py`` / ``spatial_smooth.py`` 与 topology_smooth_export 逐字节一致
-（算法不做任何改动）；``run_match.py`` 只把 run.py 的 I/O 换成我们的
-``id_XX/frameB_*_pred.txt`` 目录结构。
+``smooth.py`` / ``spatial_smooth.py`` are byte-for-byte identical to topology_smooth_export
+(no algorithmic changes); ``run_match.py`` only replaces run.py's I/O with our
+``id_XX/frameB_*_pred.txt`` directory structure.
 """

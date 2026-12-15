@@ -45,7 +45,7 @@ def save_points_to_txt(point_lists, output_dir='./test_result_txt'):
     os.makedirs(output_dir, exist_ok=True)
     for i, points in enumerate(point_lists):
         assert points.ndim == 2 and points.shape[1] == 2, \
-            f"第{i}个数组形状{points.shape}不符合要求，应为(N,2)"
+            f"array {i} has shape {points.shape} which is invalid, expected (N,2)"
         filename = f"{output_dir}/points_{i:03d}.txt"
         np.savetxt(filename, points, fmt='%.6f', delimiter=' ')
 
@@ -73,8 +73,8 @@ class PL_LoFTR(pl.LightningModule):
         # Pretrained weights
         if pretrained_ckpt:
             state_dict = torch.load(pretrained_ckpt, map_location='cpu')['state_dict']
-            # 本仓库训练出的 ckpt 键名带 matcher. 前缀（PL_LoFTR.state_dict），
-            # 而这里加载到 self.matcher；不去前缀会被 strict=False 静默全部忽略。
+            # Checkpoints trained in this repo have keys prefixed with matcher. (PL_LoFTR.state_dict),
+            # while here they are loaded into self.matcher; without stripping the prefix, strict=False silently ignores them all.
             if state_dict and all(k.startswith('matcher.') for k in state_dict):
                 state_dict = {k[len('matcher.'):]: v for k, v in state_dict.items()}
             msg = self.matcher.load_state_dict(state_dict, strict=False)
@@ -247,10 +247,10 @@ class PL_LoFTR(pl.LightningModule):
         return ret_dict, rel_pair_names
     
     def on_train_epoch_start(self):
-        """每 epoch 开始时，若启用 per-epoch 子采样则刷新训练样本集。"""
+        """At the start of each epoch, refresh the training sample set if per-epoch subsampling is enabled."""
         train_ds = getattr(self, 'train_dataset', None)
         if train_ds is None:
-            # data_ours 在 setup 时创建；尝试从 datamodule 取
+            # data_ours creates it during setup; try to obtain it from the datamodule
             dm = getattr(self.trainer, 'datamodule', None)
             train_ds = getattr(dm, 'train_dataset', None) if dm else None
         if train_ds is not None and hasattr(train_ds, 'resample'):
@@ -289,7 +289,7 @@ class PL_LoFTR(pl.LightningModule):
         return nn_endpoint_errors(batch, prefer_native=True)
 
     def validation_step(self, batch, batch_idx, dataloader_idx: int = 0):
-        # 前向 + 计时
+        # Forward + timing
         if self.config.LOFTR.HALF:
             self.start_event.record()
             self.matcher(batch)
@@ -304,14 +304,14 @@ class PL_LoFTR(pl.LightningModule):
                 torch.cuda.synchronize()
                 self.total_ms += self.start_event.elapsed_time(self.end_event)
 
-        # 可视化（仅对合成 val 集做；真实 val 只统计 RMSE）
+        # Visualization (only for the synthetic val set; the real val set only reports RMSE)
         figures = {self.config.TRAINER.PLOT_MODE: []}
         if int(dataloader_idx) == 0:
             val_plot_interval = max(self.trainer.num_val_batches[0] // self.n_vals_plot, 1)
             if batch_idx % val_plot_interval == 0:
                 figures = make_matching_figures(batch, self.config, mode=self.config.TRAINER.PLOT_MODE)
 
-        # 用增强生成的 GT 配对（kpts0 <-> kpts1）算 NN 端点误差，单位：像素
+        # Compute NN endpoint errors from the GT pairs produced by augmentation (kpts0 <-> kpts1), unit: pixels
         errs = self._nn_endpoint_errors(batch)
 
         return {
@@ -459,7 +459,7 @@ class PL_LoFTR(pl.LightningModule):
             self.warmup = True
             torch.cuda.synchronize()
 
-        # 计时的前向传播
+        # Timed forward pass
         if self.config.LOFTR.HALF:
             self.start_event.record()
             self.matcher(batch)
@@ -474,29 +474,29 @@ class PL_LoFTR(pl.LightningModule):
                 torch.cuda.synchronize()
                 self.total_ms += self.start_event.elapsed_time(self.end_event)
 
-        # 生成可视化图像（参考 validation_step 的风格）
+        # Generate visualization figures (following the style of validation_step)
         figures = make_matching_figures(batch, self.config, mode=self.config.TRAINER.PLOT_MODE)
-        txts=make_matching_txts(batch, self.config, mode=self.config.TRAINER.PLOT_MODE)#T长度的列表,内容为N,2的numpy数组
+        txts=make_matching_txts(batch, self.config, mode=self.config.TRAINER.PLOT_MODE)#list of length T, holding N,2 numpy arrays
 
         return {
             'figures': figures,
             'txts':txts,
         }
 
-    def test_epoch_end(self, outputs):#end部分得到的是等同于batch数量的字典
-        # 收集所有可视化图像（参考 validation_epoch_end 的风格）
+    def test_epoch_end(self, outputs):#each element of the end part is a dict equivalent to a batch
+        # Collect all visualization figures (following the style of validation_epoch_end)
         _figures = [o['figures'] for o in outputs]
         figures = {k: flattenList(gather(flattenList([_me[k] for _me in _figures]))) for k in _figures[0]}
         # points = [o['txts'] for o in outputs]
         points = [txt for o in outputs for txt in o['txts']]
         save_points_to_txt(points)
         if self.trainer.global_rank == 0:
-            # 打印平均匹配时间
+            # Print the average matching time
             num_pairs = len(outputs)
             avg_time = self.total_ms / num_pairs if num_pairs > 0 else 0
             print(f'Averaged Matching time over {num_pairs} pairs: {avg_time:.2f} ms')
 
-            # 保存可视化图像到文件
+            # Save visualization figures to files
             vis_dir = Path(self.config.TRAINER.get('TEST_VIS_DIR', './test_visualizations'))
             vis_dir.mkdir(parents=True, exist_ok=True)
 
@@ -530,7 +530,7 @@ class PL_LoFTR(pl.LightningModule):
             self.warmup = True
             torch.cuda.synchronize()
 
-        # 计时的前向传播
+        # Timed forward pass
         if self.config.LOFTR.HALF:
             self.start_event.record()
             self.matcher(batch)
@@ -545,7 +545,7 @@ class PL_LoFTR(pl.LightningModule):
                 torch.cuda.synchronize()
                 self.total_ms += self.start_event.elapsed_time(self.end_event)
 
-        # 生成可视化图像（参考 validation_step 的风格）
+        # Generate visualization figures (following the style of validation_step)
         figures = make_matching_figures(batch, self.config, mode=self.config.TRAINER.PLOT_MODE)
         txts=make_matching_txts(batch, self.config, mode=self.config.TRAINER.PLOT_MODE)
 

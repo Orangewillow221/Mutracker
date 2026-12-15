@@ -215,9 +215,10 @@ def blackout_other_except_current(
 ) -> None:
     """Fill pixels where other_mask is on but current_mask is off (overlap keeps img).
 
-    fill_img 给定时按像素填充（纯净背景），否则退回到标量灰度。
-    dilate_px > 0 时先把 other_mask 膨胀，吃掉 mask 边界上 1~2px 的抗锯齿残留，
-    否则填完仍会看到一条细黑边；当前目标 mask 不膨胀，重叠区永远保留原图。
+    When fill_img is given, fill per pixel (clean background), otherwise fall back to a scalar gray value.
+    When dilate_px > 0, other_mask is dilated first to swallow the 1-2px anti-aliasing residue on the
+    mask boundary, otherwise a thin dark edge still shows after filling; the current target mask is not
+    dilated, so overlapping regions always keep the original image.
     """
     if other_mask.shape[:2] != img.shape[:2] or current_mask.shape[:2] != img.shape[:2]:
         return
@@ -236,10 +237,11 @@ _BG_FILL_CACHE: Dict[Tuple[str, int, int], np.ndarray] = {}
 
 
 def background_fill_for(img: np.ndarray, path: Optional[str]) -> Optional[np.ndarray]:
-    """纯净背景（prepare 阶段提取的 background.jpg）对齐到当前帧尺寸。
+    """Align the clean background (background.jpg extracted in the prepare stage) to the current frame size.
 
-    训练是「目标贴到真实背景上」，推理把其他 ID 填回同一张背景，
-    比平涂均值更接近训练分布。读取失败返回 None，由调用方回退均值。
+    Training pastes the target onto the real background, so filling other IDs back with the same
+    background at inference time is closer to the training distribution than a flat mean. Returns
+    None on read failure and the caller falls back to the mean.
     """
     if not path:
         return None
@@ -432,20 +434,20 @@ def parse_args() -> argparse.Namespace:
         choices=["black", "bg_mean", "bg_image"],
         default="black",
         help="Fill for suppressed other-id pixels: black (0), mean gray outside union of --ids masks, "
-             "or per-pixel clean background (bg_image，与训练「目标贴真实背景」一致).",
+             "or per-pixel clean background (bg_image, matching training's 'paste target onto real background').",
     )
     p.add_argument(
         "--background_path",
         type=str,
         default=None,
-        help="Clean background image (prepare 的 background.jpg)。other_id_fill=bg_image 时使用，"
-             "缺失或读取失败自动回退 bg_mean。",
+        help="Clean background image (the prepare stage's background.jpg). Used when other_id_fill=bg_image;"
+             " if missing or unreadable it automatically falls back to bg_mean.",
     )
     p.add_argument(
         "--blackout_dilate_px",
         type=int,
         default=2,
-        help="填充前把被抹掉的 mask 膨胀多少像素（默认 2，吃掉抗锯齿边界残留；当前目标 mask 不膨胀）",
+        help="How many pixels to dilate the erased masks before filling (default 2, swallows anti-aliased boundary residue; the current target mask is not dilated)",
     )
     p.add_argument(
         "--draw_edge_input",
@@ -630,7 +632,7 @@ def mask_file_index(frame_num: int, offset: int, scale: int) -> int:
 def output_frame_tag(frame_num: int, scale: int, offset: int = 0) -> int:
     """Logical DLC frame index for frameA_/frameB_ output names (matches GT csv when scale>1).
 
-    offset: 物理帧号 → 逻辑帧号的偏移（帧文件从 00001 起时 offset=1）。
+    offset: physical frame number -> logical frame number offset (offset=1 when frame files start at 00001).
     """
     if int(scale) <= 1:
         return int(frame_num) - int(offset)
@@ -638,7 +640,7 @@ def output_frame_tag(frame_num: int, scale: int, offset: int = 0) -> int:
 
 
 def mask_ids_in_frame(masks_dir: Path, mask_idx: int) -> List[int]:
-    """锚点帧里实际存在的 mask ID（按文件名枚举，不依赖 dataset.ids）。"""
+    """Mask IDs actually present in the anchor frame (enumerated from file names, not relying on dataset.ids)."""
     out: List[int] = []
     for p in Path(masks_dir).glob(f"frame_{mask_idx:06d}_id_*.png"):
         m = re.fullmatch(r"frame_\d+_id_(\d+)\.png", p.name)
@@ -652,21 +654,25 @@ def align_ids_to_mask_ids(
     masks_dir: Path,
     mask_idx: int,
 ) -> tuple[Dict[int, np.ndarray], Dict[int, int]]:
-    """把 anchor 点的 ID 对齐到 anchor 帧 mask 的 ID。
+    """Align the IDs of the anchor points to the IDs of the anchor-frame masks.
 
-    分割 mask 与推理 anchor 点是两次独立标注，ID 编号可能对不上（例如 2 和 4 画反了，
-    或只有一只动物时标注 ID 与 mask ID 不同）。以 mask 为准：某个 ID 的点落在哪个
-    mask 里最多，就认为它属于该 mask 的 ID，再做一对一（贪心）匹配。判定不可靠时原样返回。
+    The segmentation masks and the inference anchor points are two independent annotations, so
+    their ID numbering may not match (e.g. 2 and 4 were drawn swapped, or with a single animal
+    the annotation ID differs from the mask ID). Masks win: whichever mask an ID's points fall
+    into most often is taken as that ID's mask, then a one-to-one (greedy) match is built. If the
+    decision is unreliable, everything is returned unchanged.
 
-    注意：候选 mask 必须按锚点帧实际存在的文件枚举，不能只看调用方传进来的 ID，
-    否则「标注 ID 不在 mask 集合里」（单 ID 项目最容易遇到）会直接放弃对齐并在后续
-    读 mask 时失败。
+    Note: candidate masks must be enumerated from the files actually present in the anchor frame,
+    not just from the IDs the caller passed in; otherwise "annotation ID not in the mask set"
+    (most common in single-ID projects) would abandon alignment outright and then fail when
+    reading masks later.
 
-    返回 (remap 后的 kpts, remap)。remap 的键是标注 ID、值是锚点帧 mask ID；空表示未调整。
-    调用方必须用 remap 把后续处理的 ID 列表（anchor 图 / mask / 输出目录）一起换掉。
+    Returns (remapped kpts, remap). remap keys are annotation IDs and values are anchor-frame mask
+    IDs; empty means no adjustment. The caller must apply remap to the rest of the ID lists
+    (anchor image / mask / output directory) as well.
     """
-    src_ids = [u for u in kpts_by_id if len(kpts_by_id[u])]   # 有坐标的标注 ID
-    tgt_ids = mask_ids_in_frame(masks_dir, mask_idx)           # 锚点帧真实存在的 mask
+    src_ids = [u for u in kpts_by_id if len(kpts_by_id[u])]   # annotation IDs that have coordinates
+    tgt_ids = mask_ids_in_frame(masks_dir, mask_idx)           # masks really present in the anchor frame
     if not src_ids or not tgt_ids:
         print("[id-align] no annotated points or no masks in the anchor frame; skipping auto-align")
         return kpts_by_id, {}
@@ -709,7 +715,7 @@ def align_ids_to_mask_ids(
         used_u.add(u)
         used_o.add(o)
 
-    # 一一映射才算可靠，否则保持原样
+    # Only a one-to-one mapping counts as reliable; otherwise keep everything unchanged
     remap: Dict[int, int] = {}
     taken: set = set()
     for u in src_ids:
@@ -736,17 +742,20 @@ def align_shared_template_id(
     masks_dir: Path,
     mask_idx: int,
 ) -> Dict[int, np.ndarray]:
-    """单模板模式的 ID 对齐：只有一份点，取锚点帧包含这些点最多的 mask ID 当模板。
+    """ID alignment for single-template mode: there is only one set of points, so the mask ID in
+    the anchor frame that contains the most of these points is taken as the template.
 
-    不能复用 align_ids_to_mask_ids：那里未标注的 ID 会默认映射到自己，
-    与已对齐的 ID 撞车后整体放弃对齐（曾导致模板 mask 与模板点不是同一只动物）。
+    align_ids_to_mask_ids cannot be reused here: there, unannotated IDs default to mapping to
+    themselves, which collides with already-aligned IDs and abandons alignment altogether (this
+    once made the template mask and the template points belong to different animals).
     """
     if len(kpts_by_id) != 1:
         return kpts_by_id
     uid = next(iter(kpts_by_id))
     pts = kpts_by_id[uid]
     best, best_n, n_pts = None, 0, len(pts)
-    # 候选按锚点帧实际 mask 枚举：单只动物时标注 ID 可能不在 --ids 里
+    # Candidates are enumerated from the masks actually present in the anchor frame: with a
+    # single animal the annotation ID may not be in --ids
     for oid in sorted(set(ids) | set(mask_ids_in_frame(masks_dir, mask_idx))):
         p = masks_dir / f"frame_{mask_idx:06d}_id_{oid}.png"
         if not p.is_file():
@@ -788,7 +797,8 @@ def main() -> None:
     ids: List[int] = [int(x.strip()) for x in args.ids.split(",") if x.strip()]
     kpts_by_id = parse_id_points(args.id_points)
     if not args.shared_template:
-        # 单模板模式只需 1 只动物的点，其余实例共用，不做逐 ID 校验
+        # Single-template mode only needs points for 1 animal; the other instances share them,
+        # so no per-ID validation is done
         for obj_id in ids:
             if obj_id not in kpts_by_id:
                 raise ValueError(f"Missing explicit points for id={obj_id} in --id_points")
@@ -798,7 +808,8 @@ def main() -> None:
             int(args.anchor_frame), int(args.frame_index_offset), int(args.mask_index_scale)
         )
         if args.shared_template:
-            # 单模板只有一份点，按「点落在哪个 mask 最多」定模板 ID
+            # A single template has only one set of points; the template ID is decided by
+            # "which mask contains the most points"
             _template_src_id = next(iter(kpts_by_id)) if len(kpts_by_id) == 1 else None
             kpts_by_id = align_shared_template_id(kpts_by_id, ids, masks_dir, _anchor_mask_idx)
             _tpl_id = next(iter(kpts_by_id))
@@ -807,14 +818,16 @@ def main() -> None:
                 gui_notice("id_auto_align", f"{out_root.name}:single:{mapping}",
                            video=out_root.name, mode="single", mapping=mapping)
             if _tpl_id not in ids:
-                # 模板点落在的 mask ID 不在 --ids 里（单 ID 时标注 ID 与 mask ID 不一致）。
-                # 不补进来的话，逐帧循环会跳过它，n_done 一直是 0、输出为空。
+                # The mask ID containing the template points is not in --ids (with a single ID the
+                # annotation ID and the mask ID differ). Without adding it, the per-frame loop would
+                # skip it and n_done would stay 0 with empty output.
                 ids = sorted(set(ids) | {_tpl_id})
         else:
             kpts_by_id, _id_map = align_ids_to_mask_ids(kpts_by_id, masks_dir, _anchor_mask_idx)
             if _id_map:
-                # 标注 ID 可能被对齐到别的 mask ID：后续 anchor/mask/输出目录必须用对齐后的 ID，
-                # 否则会读到别的实例的 mask（单 ID 项目里表现为直接失败或跟错动物）
+                # Annotation IDs may be aligned to other mask IDs: anchor/mask/output directories
+                # must then use the aligned IDs, otherwise another instance's mask is read
+                # (in single-ID projects this shows up as a hard failure or tracking the wrong animal)
                 ids = [_id_map.get(i, i) for i in ids]
                 changed = {u: t for u, t in _id_map.items() if u != t}
                 if changed:
@@ -835,8 +848,9 @@ def main() -> None:
     model = PL_LoFTR.load_from_checkpoint(args.ckpt_path, config=config, strict=False)
     model.eval().to(device)
 
-    # 匹配矩阵约束：距离窗和/或 mask；无参数模块，推理时替换 coarse/fine matching，
-    # 权重与训练路径不受影响。mask 约束在 conf 矩阵的候选维度上处理，不改输入图像。
+    # Match-matrix constraints: distance window and/or mask; a parameter-free module that replaces
+    # coarse/fine matching at inference time, leaving weights and the training path untouched. The
+    # mask constraint acts on the candidate dimension of the conf matrix and does not modify the input image.
     use_constraint = args.search_radius_px is not None and float(args.search_radius_px) > 0
     use_mask_constraint = bool(args.match_mask)
     if use_mask_constraint and not getattr(model.matcher, 'sparse_query', False):
@@ -846,7 +860,7 @@ def main() -> None:
     if use_constraint or use_mask_constraint:
         from src.loftr.utils.fine_matching_constrained import FineMatchingWithConstraint
         if getattr(model.matcher, 'sparse_query', False):
-            # 加速版：使用与稀疏 coarse 配套的 constrained 实现
+            # Accelerated version: use the constrained implementation that pairs with sparse coarse matching
             from src.loftr.utils.coarse_matching_constrained_sparse import (
                 CoarseMatchingWithConstraint as CoarseMatchingConstraintImpl)
             from src.loftr.utils.fine_matching_constrained_sparse import (
@@ -873,7 +887,7 @@ def main() -> None:
     end_frame = args.end_frame if args.end_frame is not None else max_frame
 
     anchor_frame = int(args.anchor_frame)
-    # 尝试 6 位和 5 位补零命名（000000.png / 00000.png），再回退到任意后缀
+    # Try 6-digit and 5-digit zero padding (000000.png / 00000.png), then fall back to any extension
     anchor_path = None
     for fmt in (f"{anchor_frame:06d}", f"{anchor_frame:05d}", str(anchor_frame)):
         for ext in (".jpg", ".png", ".jpeg"):
@@ -895,7 +909,7 @@ def main() -> None:
     original_size = (imgA_orig.shape[1], imgA_orig.shape[0])  # W,H
 
     # Pre-save anchor kpts per id
-    # 单模板模式下 kpts_by_id 只有模板那一只的键，其余实例沿用同一套模板点
+    # In single-template mode kpts_by_id has only the template animal's key; other instances reuse the same template points
     mask_scale = int(args.mask_index_scale)
     out_anchor_tag = output_frame_tag(anchor_frame, mask_scale, int(args.output_frame_offset))
     _any_kpts = kpts_by_id[next(iter(kpts_by_id))]
@@ -932,9 +946,10 @@ def main() -> None:
             f"min_area={args.centroid_dot_skip_min_area}"
         )
 
-    # ---- 单模板模式（--shared_template）----
-    # 形态相同的动物不必逐只打点：只用其中一只的锚点当模板，跟每一帧的
-    # 每一个实例分别做匹配，输出仍按实例的 mask ID 命名。
+    # ---- Single-template mode (--shared_template) ----
+    # Animals of the same morphology do not need per-animal points: use just one animal's anchor
+    # as the template, match it against every instance of every frame, and still name outputs by
+    # the instance's mask ID.
     shared_template = bool(args.shared_template)
     if shared_template:
         if len(kpts_by_id) != 1:
@@ -946,7 +961,7 @@ def main() -> None:
               f"will match against all frame instances {ids}", flush=True)
     else:
         anchor_ids = list(ids)
-    # 每个实例用哪个模板的锚点/参考几何
+    # Which template's anchor/reference geometry each instance uses
     tmpl_of: Dict[int, int] = {i: (anchor_ids[0] if shared_template else i) for i in ids}
 
     anchor_masks: Dict[int, np.ndarray] = {}
@@ -990,14 +1005,16 @@ def main() -> None:
                     blackout_other_except_current(imgA_used, read_mask_bin(p_o), maskA,
                                                   fill_value=fa, fill_img=bg_anchor,
                                                   dilate_px=int(args.blackout_dilate_px))
-        # 与训练同步：描边在 resize 之后的 832 画布上做，宽度由同一个 edge_width 控制
+        # In sync with training: edges are drawn on the 832 canvas after resizing, with width controlled by the same edge_width
         imgA_edge = None
 
         # ---- Centroid dot on ANCHOR input ----
-        # 与训练 background.py 完全一致：黑点画在 resize 后的 832 画布上、灰度化之前，
-        # 质心取 INTER_NEAREST resize 后的 mask，半径=训练 ELOFTR_CENTROID_DOT_RADIUS。
-        # 坍塌帧（anchor-time 与其他 id 的 IoU >= 阈值或面积过小）跳过画点；判定仍在
-        # 原分辨率 mask 上做（阈值 min_area/IoU 以原分辨率像素定义）。
+        # Exactly like training's background.py: the dark dot is drawn on the resized 832 canvas
+        # before grayscale conversion, the centroid comes from the INTER_NEAREST-resized mask, and
+        # the radius = the training ELOFTR_CENTROID_DOT_RADIUS.
+        # Collapsed frames (anchor-time IoU with another id >= threshold or area too small) skip the
+        # dot; the decision is still made on original-resolution masks (min_area/IoU thresholds are
+        # defined in original-resolution pixels).
         anchor_skip_dot = (
             not cdot_enabled
             or should_skip_centroid_dot(
@@ -1027,7 +1044,7 @@ def main() -> None:
             )
             draw_centroid_dot_on_gray(imgA_r, maskA_r, radius_px=cdot_radius, marker_type=args.centroid_dot_marker)
             if not args.masked_only:
-                anchor_vis_unmasked[obj_id] = imgA_r  # vis 与模型输入同构（含 832 空间的点）
+                anchor_vis_unmasked[obj_id] = imgA_r  # vis is isomorphic to the model input (including points in 832 space)
         anchor_inputs[obj_id] = imgA_r
 
     anchor_geom_u: Dict[int, np.ndarray] = {}
@@ -1039,20 +1056,22 @@ def main() -> None:
     mconf_min_warned = False
     mask_geom_warned = False
 
-    # 链式约束状态：每个实例上一帧逐关键点结果（832 空间）；首帧用模板的锚点关键点作中心
-    # （单模板模式下所有实例共享同一个模板点集作为初值）
+    # Chain-constraint state: each instance's per-keypoint result from the previous frame (832 space);
+    # the first frame uses the template's anchor keypoints as centers
+    # (in single-template mode all instances share the same template point set as the initial value)
     prev_kpts_832: Dict[int, np.ndarray] = {}
     if use_constraint:
-        # 链式约束的初值必须是「该实例自己在锚点帧的位置」。此前被统一成
-        # kpts_by_id[anchor_ids[0]]，导致逐 ID 模式下所有 ID、单模板模式下所有
-        # 实例都从同一个动物的坐标出发搜索，点会被拉错位（看上去是散的）。
+        # The chain constraint's initial value must be "this instance's own position in the anchor
+        # frame". It used to be unified to kpts_by_id[anchor_ids[0]], which made every ID in per-ID
+        # mode and every instance in single-template mode search from the same animal's coordinates,
+        # pulling points out of place (they looked scattered).
         if shared_template:
             t_pts = resize_points(kpts_by_id[anchor_ids[0]], original_size, target_size).astype(np.float32)
             m_t = cv2.resize((anchor_masks[anchor_ids[0]] > 0).astype(np.uint8), target_size,
                              interpolation=cv2.INTER_NEAREST)
             ys_t, xs_t = np.nonzero(m_t)
             c_t = np.array([xs_t.mean(), ys_t.mean()], np.float32) if len(xs_t) else np.zeros(2, np.float32)
-            off = t_pts - c_t  # 模板关键点相对模板质心的偏移
+            off = t_pts - c_t  # offset of the template keypoints relative to the template centroid
             for obj_id in ids:
                 init = t_pts.copy()
                 mp = masks_dir / f"frame_{anchor_mask_idx:06d}_id_{obj_id}.png"
@@ -1066,14 +1085,15 @@ def main() -> None:
                 init[:, 1] = np.clip(init[:, 1], 0, target_size[1] - 1)
                 prev_kpts_832[obj_id] = init.astype(np.float32)
         else:
-            # 逐 ID：每个 ID 用自己的锚点当约束中心
+            # Per ID: each ID uses its own anchor as the constraint center
             for obj_id in ids:
                 prev_kpts_832[obj_id] = resize_points(
                     kpts_by_id[obj_id], original_size, target_size
                 ).astype(np.float32)
 
-    # 后台预取：读下一帧原图 + 该帧所有 ID 的 mask，与当前帧的匹配计算重叠。
-    # mouse 2048×1536 实测读帧 27 ms + 5 个 mask 60 ms，可完全藏进 GPU 时间里。
+    # Background prefetch: read the next frame's original image + that frame's masks for all IDs,
+    # overlapping with the current frame's matching computation.
+    # Measured on mouse 2048x1536: 27 ms per frame read + 60 ms for 5 masks, which can hide entirely inside GPU time.
     def load_frame_bundle(frame_num: int):
         img_path = None
         for fmt in (f"{frame_num:06d}", f"{frame_num:05d}", str(frame_num)):
@@ -1105,7 +1125,7 @@ def main() -> None:
                 masks[oid] = mm
         return img, masks, idx
 
-    # 锚点图上的描边是常量（整个视频共用一张锚点图），循环外算一次
+    # Edges on the anchor image are constant (the whole video reuses one anchor image), computed once outside the loop
     anchor_vis_base = imgA_orig
     if (args.save_vis or args.save_vis_combined) and args.draw_edge_input:
         anchor_vis_base = imgA_orig.copy()
@@ -1120,7 +1140,8 @@ def main() -> None:
     step = int(args.step)
     if step == 0:
         raise ValueError("--step must be non-zero")
-    # 负 step = 反向遍历（模板帧往前），range 的停止值要相应减 1 才能包含 end_frame
+    # Negative step = reverse traversal (backwards from the template frame); range's stop value must
+    # be shifted by 1 accordingly so end_frame is included
     stop = end_frame + (1 if step > 0 else -1)
     frame_seq = [f for f in range(start_frame, stop, step) if f in available]
     prefetch = ThreadPoolExecutor(max_workers=1)
@@ -1152,9 +1173,10 @@ def main() -> None:
         combined_mk1 = []
         combined_color = []
 
-        # visA/visB 只是 --save_vis / --save_vis_combined 的画图底图。默认两个开关都关，
-        # 这段以前每帧无条件执行（2 次全图拷贝 + 10 次描边 + 5 次 mask 重读，
-        # mouse 2048×1536 实测 118 ms/帧），现在只在真要存图时构造。
+        # visA/visB are only the drawing canvases for --save_vis / --save_vis_combined. Both switches
+        # are off by default, and this block used to run unconditionally on every frame (2 full-image
+        # copies + 10 edge draws + 5 mask re-reads, measured at 118 ms/frame on mouse 2048x1536); now
+        # it is only built when images are actually saved.
         visA_base = anchor_vis_base if args.draw_edge_input else imgA_orig
         visB_base = imgB_orig
         if (args.save_vis or args.save_vis_combined) and args.draw_edge_input:
@@ -1189,8 +1211,9 @@ def main() -> None:
             imgB_edge = None
 
             # ---- Centroid dot on frameB input ----
-            # 与训练一致：黑点画在 resize 后的 832 画布上（下方 imgB_r）、灰度化之前；
-            # 坍塌/消失判定仍在原分辨率 mask 上做。
+            # Same as training: the dark dot is drawn on the resized 832 canvas (imgB_r below),
+            # before grayscale conversion; collapse/vanish decisions are still made on
+            # original-resolution masks.
             frameB_skip_dot = False
             if cdot_enabled:
                 other_masks_frameB: List[np.ndarray] = [
@@ -1216,7 +1239,7 @@ def main() -> None:
             if cdot_enabled and not frameB_skip_dot:
                 draw_centroid_dot_on_gray(imgB_r, maskB_r, radius_px=cdot_radius, marker_type=args.centroid_dot_marker)
 
-            # 单模板模式下所有实例共用同一个模板（anchor 输入、关键点、参考几何）
+            # In single-template mode all instances share the same template (anchor input, keypoints, reference geometry)
             _tmpl = tmpl_of[obj_id]
             kptsA = kpts_by_id[_tmpl]
             kptsA_r = resize_points(kptsA, original_size, target_size)
@@ -1231,8 +1254,9 @@ def main() -> None:
                     torch.from_numpy(prev_kpts_832[obj_id]).float().to(device)
                 ]
             if use_mask_constraint:
-                # 当前实例 mask（832 空间，按 maskB_dilate 膨胀）交给匹配器，
-                # 在 coarse/fine conf 矩阵的候选维度上限制匹配范围。
+                # The current instance's mask (832 space, dilated by maskB_dilate) is handed to the
+                # matcher to restrict the matching range on the candidate dimension of the
+                # coarse/fine conf matrix.
                 _mk = dilate_mask(maskB_r, int(args.maskB_dilate))
                 batch["match_mask1"] = torch.from_numpy(_mk.astype(np.uint8)).to(device)
 
@@ -1257,8 +1281,9 @@ def main() -> None:
             else:
                 mconf_all = None
 
-            # 链式更新：用原始 fine 结果（门控之前）作为下一帧约束中心，
-            # 行与 gt_kpt_ids 一一对应；越界/丢失的关键点沿用上一帧中心
+            # Chain update: use the raw fine result (before gating) as the next frame's constraint
+            # center; rows correspond one-to-one with gt_kpt_ids; out-of-range/lost keypoints keep
+            # the previous frame's center
             if use_constraint:
                 gt_kpt_ids_t = batch.get("gt_kpt_ids", None)
                 if gt_kpt_ids_t is not None and int(gt_kpt_ids_t.numel()) == int(mk1_np.shape[0]):
@@ -1273,7 +1298,7 @@ def main() -> None:
             keep = np.ones(n, dtype=bool)
 
             if args.always_return:
-                # 用户要求每个关键点都有返回：跳过所有门控层（mconf/maskB/geom/post_clip）
+                # The user requires every keypoint to be returned: skip all gating layers (mconf/maskB/geom/post_clip)
                 pass
             else:
                 if args.filter_by_maskB:

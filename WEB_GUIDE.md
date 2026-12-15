@@ -1,4 +1,4 @@
-# trackanypoint Web 使用说明
+# Mutracker Web 使用说明
 
 ## 一、前置环境
 
@@ -106,7 +106,7 @@ ss -ltnp | grep ':8899'
 kill $(ss -ltnp 2>/dev/null | grep ':8899' | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
 
 # 兜底：按命令行特征匹配
-pkill -f "tap_web --host 0.0.0.0 --port 8899"
+pkill -f "python -m tap_web --host 0.0.0.0 --port 8899"
 
 # 确认端口已释放（无输出即已停）
 ss -ltnp | grep ':8899'

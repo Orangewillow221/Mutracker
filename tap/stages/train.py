@@ -1,4 +1,4 @@
-"""Stage 3: EloFTR 训练（质心点增广默认关闭）。"""
+"""Stage 3: EloFTR training (centroid-point augmentation off by default)."""
 from __future__ import annotations
 
 import sys
@@ -14,9 +14,9 @@ def run(cfg: ProjectConfig, gpus: str = "0", finetune_epochs: int | None = None)
     markers = cfg.out_root() / ".markers"
     fp = config_fingerprint(cfg, "train")
     tcfg = cfg.sec("training")
-    model_cfg = cfg.model_config()   # 匹配方式 × backbone，空值回退默认
-    # 微调：从本项目 best ckpt 做 weights-only 初始化，跑固定轮数、关闭 warmup。
-    # 与续训互斥（续训恢复 epoch/优化器，max_epochs 是绝对值，无法只跑 20 轮）。
+    model_cfg = cfg.model_config()   # matching variant x backbone, empty falls back to the default
+    # Finetune: weights-only initialization from this project's best ckpt, a fixed number of epochs, warmup disabled.
+    # Mutually exclusive with resume (resume restores epoch/optimizer and max_epochs is absolute, so it cannot run just 20 epochs).
     finetune_epochs = int(finetune_epochs) if finetune_epochs else None
     resume_path = None
     finetune_src = None
@@ -27,8 +27,8 @@ def run(cfg: ProjectConfig, gpus: str = "0", finetune_epochs: int | None = None)
         log("train", f"[finetune] init from {finetune_src}, epochs={finetune_epochs}, "
                      f"lr_scale=0.1, warmup off")
     else:
-        # training.resume_from: off | auto | best | last | 具体 .ckpt 路径
-        # auto = 优先最新的 last.ckpt（含优化器/epoch），没有再退 best
+        # training.resume_from: off | auto | best | last | explicit .ckpt path
+        # auto = prefer the newest last.ckpt (with optimizer/epoch), otherwise fall back to best
         resume_path = _resolve_resume(cfg, tcfg, model_cfg)
         if stage_done(markers, "train", fp) and resume_path is None:
             log("train", f"already done (fingerprint={fp}), skipping")
@@ -41,8 +41,8 @@ def run(cfg: ProjectConfig, gpus: str = "0", finetune_epochs: int | None = None)
     ic = cfg.sec("inference")
     env = {
         "CUDA_VISIBLE_DEVICES": gpus,
-        "ELOFTR_DRAW_CENTROID_DOT": "0",   # 发布方法不含质心点增广
-        # 训练时的目标描边宽度与推理共用同一参数（inference.edge_width）
+        "ELOFTR_DRAW_CENTROID_DOT": "0",   # the released method does not include centroid-point augmentation
+        # Training target edge width shares the same parameter as inference (inference.edge_width)
         "ELOFTR_EDGE_WIDTH": str(ic["edge_width"]) if ic.get("draw_edge", True) else "0",
         "TMPDIR": "/tmp",
         "MASTER_PORT": str(10000 + (hash(cfg.name) % 50000)),
@@ -51,7 +51,7 @@ def run(cfg: ProjectConfig, gpus: str = "0", finetune_epochs: int | None = None)
     model_cfg_path = REPO / "configs" / "loftr" / f"{model_cfg}.py"
     if not model_cfg_path.exists():
         raise FileNotFoundError(f"model config not found: {model_cfg_path}")
-    # backbone 变体使用独立 exp_name，避免与默认 RepVGG 的 ckpt 混在同一 logs 目录
+    # The backbone variant uses its own exp_name, so its ckpt does not mix with the default RepVGG one in the same logs directory
     _exp = exp_name(cfg, model_cfg)
     cmd = [sys.executable, "-u", "train.py",
            str(data_cfg), str(model_cfg_path),
@@ -66,7 +66,7 @@ def run(cfg: ProjectConfig, gpus: str = "0", finetune_epochs: int | None = None)
            "--max_epochs", str(finetune_epochs or tcfg["epochs"]),
            "--thr", "0.1",
            "--deter", "--disable_mp"]
-    # 权重保存策略：best_last（默认，best + last.ckpt）/ best（只存 best）/ topk（旧行为）
+    # Checkpoint saving strategy: best_last (default, best + last.ckpt) / best (best only) / topk (legacy behavior)
     policy = str(tcfg.get("ckpt_save") or "best_last").strip().lower()
     if policy == "best":
         cmd += ["--ckpt_save_top_k", "1", "--no_save_last"]
@@ -76,13 +76,13 @@ def run(cfg: ProjectConfig, gpus: str = "0", finetune_epochs: int | None = None)
         log("train", f"[warn] unknown training.ckpt_save={policy!r}; falling back to best_last")
         cmd += ["--ckpt_save_top_k", "1"]
     if finetune_src is not None:
-        # weights-only：只加载 matcher 权重，epoch/优化器/scheduler 全部重新开始
+        # weights-only: load only matcher weights; epoch/optimizer/scheduler all start over
         cmd += ["--ckpt_path", str(finetune_src), "--no_warmup", "--lr_scale", "0.1"]
     elif resume_path is not None:
-        # PL 1.3.x：通过 --resume_from_checkpoint 恢复权重 + 优化器 + 已跑 epoch
+        # PL 1.3.x: restore weights + optimizer + epochs already run via --resume_from_checkpoint
         cmd += ["--resume_from_checkpoint", str(resume_path)]
         log("train", f"resume from {resume_path} (ckpt_save={policy})")
-    # 随机种子：yaml training.seed 优先，未设置则用模型配置的 TRAINER.SEED（train.py 默认）
+    # Random seed: yaml training.seed takes precedence; if unset, the model config's TRAINER.SEED is used (train.py default)
     if tcfg.get("seed") is not None:
         cmd += ["--seed", str(tcfg["seed"])]
     run_cmd(cmd, log_path=cfg.out_root() / f"train{cfg.variant_tag()}.log", env_extra=env, cwd=REPO)
@@ -91,14 +91,14 @@ def run(cfg: ProjectConfig, gpus: str = "0", finetune_epochs: int | None = None)
 
 
 def exp_name(cfg: ProjectConfig, model_cfg: str | None = None) -> str:
-    """训练实验名：默认 RepVGG 用数据集名；backbone 变体追加变体后缀。"""
+    """Training experiment name: the default RepVGG uses the dataset name; backbone variants append a variant suffix."""
     if model_cfg is None:
         model_cfg = cfg.model_config()
     return cfg.name if model_cfg == "eloftr_full" else f"{cfg.name}_{model_cfg}"
 
 
 def _resolve_finetune_ckpt(cfg: ProjectConfig, model_cfg: str | None = None) -> Path:
-    """微调初始化权重：本项目 best ckpt；没有则退到导入的 inference.ckpt。"""
+    """Finetune initialization weights: this project's best ckpt; if absent, fall back to the imported inference.ckpt."""
     try:
         return resolve_ckpt(cfg, "best", model_cfg)
     except FileNotFoundError:
@@ -117,7 +117,7 @@ def _resolve_finetune_ckpt(cfg: ProjectConfig, model_cfg: str | None = None) -> 
 
 
 def _latest_ckpt(cfg: ProjectConfig, model_cfg: str | None = None) -> Path | None:
-    """最新的可续训权重：优先 last.ckpt（保留优化器/epoch），否则最新的 epoch ckpt。"""
+    """Newest resumable weights: prefer last.ckpt (keeps optimizer/epoch), otherwise the newest epoch ckpt."""
     root = REPO / "logs" / "tb_logs" / exp_name(cfg, model_cfg)
     lasts = [p for p in root.glob("version_*/checkpoints/last.ckpt") if p.is_file()]
     if lasts:
@@ -127,7 +127,7 @@ def _latest_ckpt(cfg: ProjectConfig, model_cfg: str | None = None) -> Path | Non
 
 
 def _resolve_resume(cfg: ProjectConfig, tcfg: dict, model_cfg: str | None = None) -> Path | None:
-    """解析 training.resume_from：off（默认）/ auto / best / last / 具体路径。"""
+    """Resolve training.resume_from: off (default) / auto / best / last / explicit path."""
     spec = str(tcfg.get("resume_from") or "off").strip()
     low = spec.lower()
     if low in ("", "off", "none", "false", "0"):
@@ -168,7 +168,7 @@ def resolve_ckpt(cfg: ProjectConfig, spec: str = "best", model_cfg: str | None =
     ckpts = list(root.glob("version_*/checkpoints/epoch=*.ckpt"))
     if not ckpts:
         raise FileNotFoundError(f"no epoch ckpt under {root}")
-    # 文件名含 val_loss=x.xxx，取最小（非贪婪，避免吃进 .ckpt 的点）
+    # The file name contains val_loss=x.xxx; take the minimum (non-greedy, so it does not swallow the dot of .ckpt)
     def loss(p: Path):
         import re
         m = re.search(r"val_loss=([0-9]+\.[0-9]+)", p.name)

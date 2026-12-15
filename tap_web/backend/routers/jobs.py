@@ -1,4 +1,4 @@
-"""任务管理路由：提交、查询、取消、SSE 日志流。"""
+"""Job management routes: submit, query, cancel, SSE log stream."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -21,12 +21,13 @@ def _parse_only(only: Optional[str]) -> Optional[set[str]]:
 
 
 def _validate_before_submit(project: str, stage: str, only: Optional[str]) -> None:
-    """前置输入校验：在 spawn GPU 子进程之前把能在 Web 同步完成的校验做完。
+    """Input pre-validation: finish, before spawning the GPU subprocess, every check that can be done synchronously in the web service.
 
-    CLI 入口 run_pipeline.py:81 已经会调 ProjectConfig.validate_inputs，
-    但 Web 端原来直接绕过了——导致用户看到"任务已提交"后空转 5-10 秒
-    （子进程启动 + torch import + CUDA init）才报错。这里把校验前置，
-    有问题直接 HTTP 400 返回，不 spawn。
+    The CLI entry run_pipeline.py:81 already calls ProjectConfig.validate_inputs, but
+    the web side used to bypass it -- so the user saw "job submitted" and then waited
+    5-10 idle seconds (subprocess start + torch import + CUDA init) before an error.
+    Validation is moved up front here, so problems return HTTP 400 immediately
+    without spawning.
     """
     cfg_path = _cfg.DEFAULT_WORKSPACE / project / "project.yaml"
     if not cfg_path.is_file():
@@ -39,7 +40,7 @@ def _validate_before_submit(project: str, stage: str, only: Optional[str]) -> No
     stages = None if stage == "all" else [stage]
     problems = pc.validate_inputs(stages=stages, only=_parse_only(only))
     if problems:
-        # 多个问题拼成可读的多行消息，每行一条 [视频] 缺什么
+        # Join multiple problems into a readable multi-line message, one [video] per line missing what
         raise HTTPException(400, "Input validation failed:\n" + "\n".join(problems))
 
 
@@ -64,17 +65,17 @@ def get_job(job_id: str):
 
 @router.post("")
 async def submit_job(body: dict):
-    """提交一个 pipeline 任务。
+    """Submit a pipeline job.
 
     body:
-      project:  str  项目名（必需）
-      stage:    str  segment|prepare|train|infer|eval|all（必需）
-      gpus:     str  "0" 或 "0,1"（默认 "0"）
-      only:     str  可选，只处理某视频名（train 阶段无效）
-      shared_template: bool 可选，infer 用单模板（true）/多模板（false）；缺省按标注自动判断
-      resume:   str  可选，train 续训权重来源 auto|best|last|off；缺省用项目配置
-      finetune_epochs: int 可选，train 从本项目 best ckpt 微调 N 轮；
-                       与 resume 互斥，微调时忽略 resume
+      project:  str  project name (required)
+      stage:    str  segment|prepare|train|infer|eval|all (required)
+      gpus:     str  "0" or "0,1" (default "0")
+      only:     str  optional, process only the named videos (has no effect on the train stage)
+      shared_template: bool optional, infer with a single template (true) / multiple templates (false); auto-detected from annotations when absent
+      resume:   str  optional, train resume weight source auto|best|last|off; project config used when absent
+      finetune_epochs: int optional, train fine-tunes N epochs from this project's best ckpt;
+                       mutually exclusive with resume; resume is ignored when fine-tuning
     """
     project = body.get("project")
     stage = body.get("stage")
@@ -113,8 +114,8 @@ async def submit_job(body: dict):
     if jm.active_for(project) is not None:
         raise HTTPException(409, f"{project} already has a queued/running job; cancel it or wait for it to finish")
 
-    # 前置输入校验：缺 prompt_points / frames 目录不存在 / SAM3 ckpt 缺失 →
-    # HTTP 400 立即返回，不 spawn GPU 子进程（避免用户空等 5-10 秒才报错）
+    # Input pre-validation: missing prompt_points / nonexistent frames dir / missing SAM3 ckpt ->
+    # return HTTP 400 immediately without spawning a GPU subprocess (so the user does not idle for 5-10 seconds before the error)
     _validate_before_submit(project, stage, only)
 
     job = await jm.submit(project_name=project, stage=stage, gpus=gpus, only=only,
@@ -134,7 +135,7 @@ async def cancel_job(job_id: str):
 
 @router.get("/{job_id}/stream")
 def stream_job(job_id: str):
-    """SSE 日志流。前端用 EventSource('.../stream') 订阅。"""
+    """SSE log stream. The frontend subscribes with EventSource('.../stream')."""
     jm = get_job_manager()
     if jm.get(job_id) is None:
         raise HTTPException(404, "job not found")

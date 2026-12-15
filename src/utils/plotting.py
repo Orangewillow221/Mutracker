@@ -6,7 +6,7 @@ import matplotlib
 import torch
 
 def _compute_conf_thresh(data):
-    # 检查是否有dataset_name字段
+    # Check whether the dataset_name field exists
     if 'dataset_name' in data:
         dataset_name = data['dataset_name'][0].lower()
         if dataset_name == 'scannet':
@@ -14,10 +14,10 @@ def _compute_conf_thresh(data):
         elif dataset_name == 'megadepth':
             thr = 1e-4
         else:
-            # 未知数据集，使用默认阈值
+            # Unknown dataset, use the default threshold
             thr = 1e-4
     else:
-        # 自定义数据集，使用默认阈值（适用于大多数场景）
+        # Custom dataset, use the default threshold (suitable for most scenarios)
         thr = 1e-4
     return thr
 
@@ -27,7 +27,7 @@ def _compute_conf_thresh(data):
 def make_matching_figure(
         img0, img1, mkpts0, mkpts1, color,
         kpts0=None, kpts1=None, text=[], dpi=75, path=None):
-    # 数值误差可能使 RGBA 颜色略微越界，统一裁剪到合法区间
+    # Numerical error may push RGBA colors slightly out of range, clip them all into the valid interval
     if color is not None and len(color) > 0:
         color = np.clip(np.asarray(color), 0.0, 1.0)
     # draw image pair
@@ -89,9 +89,9 @@ def _make_evaluation_figure(data, b_id, alpha='dynamic'):
         kpts0 = kpts0 / data['scale0'][b_id].cpu().numpy()[[1, 0]]
         kpts1 = kpts1 / data['scale1'][b_id].cpu().numpy()[[1, 0]]
 
-    # 检查是否有epipolar error信息
+    # Check whether epipolar error information exists
     if 'epi_errs' in data:
-        # 有ground truth的情况 (megadepth/scannet)
+        # Case with ground truth (megadepth/scannet)
         epi_errs = data['epi_errs'][b_mask].detach().cpu().numpy()
         correct_mask = epi_errs < conf_thr
         precision = np.mean(correct_mask) if len(correct_mask) > 0 else 0
@@ -110,25 +110,25 @@ def _make_evaluation_figure(data, b_id, alpha='dynamic'):
             f'Recall({conf_thr:.2e}) ({100 * recall:.1f}%): {n_correct}/{n_gt_matches}'
         ]
     else:
-        # 自定义数据集，没有ground truth
-        # 使用confidence作为颜色映射
+        # Custom dataset without ground truth
+        # Use confidence as the color mapping
         if 'mconf' in data:
-            # 使用confidence信息
+            # Use confidence information
             confidences = data['mconf'][b_mask].detach().cpu().numpy()
             if alpha == 'dynamic':
                 alpha = dynamic_alpha(len(kpts0))
-            # 根据confidence生成颜色: 绿色表示高置信度，红色表示低置信度
-            # TF32 下 dual-softmax 的 conf 可能略微超出 [0,1]，需裁剪
+            # Generate colors from confidence: green means high confidence, red means low confidence
+            # Under TF32 the dual-softmax conf may slightly exceed [0,1], so clip it
             confidences = np.clip(confidences, 0.0, 1.0)
             color = np.zeros((len(confidences), 4))
             color[:, 1] = confidences  # green channel
             color[:, 0] = 1 - confidences  # red channel
             color[:, 3] = alpha  # alpha channel
         else:
-            # 没有confidence信息，使用统一的颜色
+            # No confidence information, use a uniform color
             if alpha == 'dynamic':
                 alpha = dynamic_alpha(len(kpts0))
-            color = np.tile([0, 1, 0, alpha], (len(kpts0), 1))  # 绿色
+            color = np.tile([0, 1, 0, alpha], (len(kpts0), 1))  # green
 
         text = [
             f'#Matches {len(kpts0)}',
@@ -199,7 +199,7 @@ def make_matching_txts(data, config, mode='evaluation'):
                 data, b_id,
                 alpha=config.TRAINER.PLOT_MATCHES_ALPHA)
         figures.append(fig)
-    return figures#列表里是N,2的numpy数组
+    return figures# the list holds N,2 numpy arrays
 
 
 def dynamic_alpha(n_matches,

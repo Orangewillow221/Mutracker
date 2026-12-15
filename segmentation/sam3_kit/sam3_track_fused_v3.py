@@ -140,10 +140,12 @@ def _sample_far_negatives(mask_u8, pos_pts, n=6, min_dist=36.0):
     ys, xs = np.where(mask_u8 > 127)
     if len(xs) == 0:
         return None
-    # pos_pts 可能既是 (N,2) 点集，也常常是【整帧 mask】(uint8/bool, 值 0/255)。
-    # 对整帧 mask 直接 reshape(-1,2) 会把每个像素误当成一个点
-    # （550x944 -> 259600 个伪点），使下面的 (N,P,2) 广播膨胀到 ~6GB / 数十秒。
-    # 因此：浮点数组按点集处理，整数/布尔数组按 mask 处理 → 用 np.where 取真实像素坐标。
+    # pos_pts may be an (N,2) point set, but very often it is a [full-frame mask]
+    # (uint8/bool with values 0/255). Calling reshape(-1,2) on a full-frame mask would
+    # mistake every pixel for a point (550x944 -> 259600 fake points) and blow the
+    # (N,P,2) broadcast below up to ~6GB / tens of seconds. Therefore: float arrays are
+    # treated as point sets, integer/bool arrays as masks -> use np.where to get real
+    # pixel coordinates.
     pa = np.asarray(pos_pts)
     if pa.dtype.kind == "f":
         pos = pa.reshape(-1, 2).astype(np.float32)
@@ -214,23 +216,27 @@ def _build_frame0_prompt(target_id, id_points, all_ids, width, height, extra_neg
 def _frame0_near_neighbor_fix(
     predictor, inference_state, ar, init_masks, width, height,
 ):
-    """Frame-0 近邻 mask 修复（在 frame-0 标定之前执行）。
+    """Frame-0 near-neighbor mask fix (runs before frame-0 calibration).
 
-    初始播种只用正点；若不同 ID 在 frame0 的 mask 距离过近（IoU>=阈值），
-    则对涉及的每个 ID：以自身 prompt 点为正点、把所有近邻 ID 的 prompt 点作为
-    负点，在 frame0 重新分割（add_new_points clear_old_points=True，直接替换
-    该 ID 在 frame0 的条件点）。迭代至多 N 轮直到不存在近邻对。
+    Initial seeding uses positive points only; if different IDs have masks that are too
+    close on frame0 (IoU>=threshold), then for every affected ID: use its own prompt
+    points as positives and all nearby IDs' prompt points as negatives to re-segment on
+    frame0 (add_new_points clear_old_points=True, directly replacing that ID's
+    conditioning points on frame0). Iterate at most N rounds until no near-neighbor pair
+    remains.
 
-    接受门控（此时尚未做标定，故用相对面积，不依赖 TINY_AREA）：
-      新 mask 面积 >= max(80, 0.4*旧面积)，且与各近邻的最大 IoU 不比旧值
-      高 0.05 以上 —— 防止负点把虫打没或越修越粘连。
+    Acceptance gate (calibration has not run yet, so relative areas are used and
+    TINY_AREA is not relied on):
+      new mask area >= max(80, 0.4*old area), and the max IoU against each near neighbor
+      is not more than 0.05 above the old value -- this prevents negatives from wiping
+      the animal out or from making it more stuck together after the fix.
 
-    环境变量：
-      SAM3_FRAME0_FIX=0         关闭（默认开启）
-      SAM3_FRAME0_NEAR_IOU      近邻 IoU 阈值（默认 EARLY_IOU）
-      SAM3_FRAME0_FIX_ROUNDS    最大迭代轮数（默认 3）
+    Env vars:
+      SAM3_FRAME0_FIX=0         disable (enabled by default)
+      SAM3_FRAME0_NEAR_IOU      near-neighbor IoU threshold (default EARLY_IOU)
+      SAM3_FRAME0_FIX_ROUNDS    max number of rounds (default 3)
 
-    返回 (修复后 masks dict, 累计接受的重分割次数)。
+    Returns (fixed masks dict, total number of accepted re-segmentations).
     """
     if os.environ.get("SAM3_FRAME0_FIX", "1") not in ("1", "true", "True"):
         print("[frame0-fix] disabled (SAM3_FRAME0_FIX=0)")
@@ -280,7 +286,7 @@ def _frame0_near_neighbor_fix(
                 np.ones(len(pos), dtype=np.int32),
                 np.zeros(len(neg), dtype=np.int32),
             ])
-            pts, labs = _cap_prompt_points(pts, labs)  # <=16 点，正点优先
+            pts, labs = _cap_prompt_points(pts, labs)  # <=16 points, positives take priority
 
             old = masks[oid]
             old_area = int((old > 127).sum())

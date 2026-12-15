@@ -1,7 +1,7 @@
-"""历史评估模块的路径常量桩。
+"""Path constant stubs for the legacy evaluation modules.
 
-通用流程不使用 DLC/SLEAP 路径；这些常量只在原文件的命令行 main() 里用到，
-给占位值即可保证模块导入成功。
+The generic flow does not use DLC/SLEAP paths; these constants are only used by main() in the
+original files, so placeholder values are enough to keep the modules importable.
 """
 from pathlib import Path
 

@@ -1,6 +1,7 @@
-"""同步长任务进度查询（选锚 / 渲染视频 / 训练曲线解析）。
+"""Progress query for synchronous long tasks (anchor selection / video rendering / training curve parsing).
 
-这些操作不走 Job 队列，前端在等待 HTTP 响应时轮询这里。
+These operations do not go through the job queue, so the frontend polls here while
+waiting for the HTTP response.
 """
 from __future__ import annotations
 

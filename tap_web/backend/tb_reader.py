@@ -1,21 +1,25 @@
-"""子进程辅助：读取 tensorboard events 文件，把 scalar 指标导出为 JSON。
+"""Subprocess helper: read tensorboard events files and export scalar metrics as JSON.
 
-Web 服务自身的 python 没装 tensorboard，但跑训练用的 eloftr_sam3 环境有。
-这个脚本由 web 后端通过 subprocess 调用（用 pipeline_python 执行），
-从 stdout 拿到 JSON 后返回给前端。
+The web service's own python does not have tensorboard installed, but the
+eloftr_sam3 training environment does. This script is invoked by the web backend
+via subprocess (running under pipeline_python), and the JSON on stdout is
+returned to the frontend.
 
-用法:
+Usage:
     python tb_reader.py <log_dir> [max_age_seconds] [out_json]
-输出（stdout，或给了 out_json 时写文件）:
+Output (stdout, or a file when out_json is given):
     {"runs": [{"run": "version_0", "scalars": {"train/loss": [{"step":0,"value":1.2}], ...}}], "error": null}
-进度: 每个 run 解析前后向 stderr 打一行 "[tb] 解析 <run> <done>/<total>"。
+Progress: prints one line to stderr before and after parsing each run: "[tb] parsing <run> <done>/<total>".
 
-缓存说明：
-每个 version 目录下写 .tap_curves_cache.json。events 文件动辄数百 MB
-（val 可视化图会以 DT_STRING tensor 形式写进 events），完整解析要 100s 级，
-不缓存的话每次打开"曲线"页都要重跑，且容易撞上接口超时导致曲线空白。
-- events 文件 size+mtime 未变 → 直接返回缓存（毫秒级）
-- 文件在增长（训练中）→ 距上次解析不足 max_age 秒时先返回旧缓存，避免频繁重解析
+Caching notes:
+A .tap_curves_cache.json file is written under each version directory. events
+files are often hundreds of MB (val visualization images are written into events
+as DT_STRING tensors), and a full parse takes ~100s; without caching every visit
+to the "curves" page would re-parse and easily hit request timeouts, leaving the
+curves blank.
+- events file size+mtime unchanged -> return the cache directly (milliseconds)
+- file still growing (training in progress) -> return the old cache if less than
+  max_age seconds have passed since the last parse, to avoid frequent re-parsing
 """
 from __future__ import annotations
 
@@ -41,8 +45,9 @@ def read_run(run_dir: Path) -> dict:
 
     ea = EventAccumulator(
         str(run_dir),
-        # scalars 上限 1000：reservoir 采样，保证大训练日志（>1GB）也能在数秒内返回。
-        # 前端画图 1000 点足够平滑；如需全量可自行解析 tfevents。
+        # Cap scalars at 1000: reservoir sampling keeps large training logs (>1GB)
+        # returning within seconds. 1000 points is smooth enough for frontend
+        # plotting; parse tfevents yourself if full data is needed.
         size_guidance={"scalars": 1000},
     )
     ea.Reload()
@@ -60,7 +65,7 @@ def read_run(run_dir: Path) -> dict:
 
 
 def read_run_cached(run_dir: Path, max_age: float) -> tuple[dict, str]:
-    """返回 (scalars, status)。status: cache | stale | parsed | empty"""
+    """Return (scalars, status). status: cache | stale | parsed | empty"""
     ev = _event_file(run_dir)
     if ev is None:
         return {}, "empty"
@@ -81,7 +86,8 @@ def read_run_cached(run_dir: Path, max_age: float) -> tuple[dict, str]:
         if cached.get("src_size") == size and cached.get("src_mtime") == mtime:
             return cached["scalars"], "cache"
         if max_age > 0 and (time.time() - float(cached.get("parsed_at") or 0)) < max_age:
-            # 文件还在写（训练中）：先给旧数据，避免每次刷新都重解析 100s
+            # File is still being written (training): serve old data first to avoid
+            # re-parsing for 100s on every refresh
             return cached["scalars"], "stale"
 
     scalars = read_run(run_dir)
@@ -99,7 +105,7 @@ def main() -> int:
     out_path = Path(sys.argv[3]) if len(sys.argv) > 3 else None
 
     def emit(payload: dict) -> None:
-        """有 out 参数时写文件（Web 端据此读 JSON），否则打到 stdout。"""
+        """Write to a file when out is given (the web side reads JSON from it), otherwise print to stdout."""
         text = json.dumps(payload)
         if out_path is not None:
             try:
@@ -116,26 +122,28 @@ def main() -> int:
     if not log_dir.is_dir():
         emit({"runs": [], "error": f"log_dir not found: {log_dir}"})
         return 0
-    # 训练中文件持续增长，强制重解析的间隔（秒）；0 = 每次都重解析
+    # Minimum interval (seconds) to force a re-parse while the file keeps growing
+    # during training; 0 = re-parse every time
     max_age = float(sys.argv[2]) if len(sys.argv) > 2 else 300.0
 
     runs = []
-    # 按 mtime 升序遍历 version_*，让前端展示顺序稳定
+    # Traverse version_* in ascending mtime so the frontend display order is stable
     version_dirs = sorted(
         [p for p in log_dir.iterdir() if p.is_dir() and p.name.startswith("version_")],
         key=lambda p: p.stat().st_mtime,
     )
     todo = [vd for vd in version_dirs if _event_file(vd) is not None]
     for i, vd in enumerate(todo):
-        # 首次解析大 events 文件可达 100s 级，逐 run 报进度给 Web 前端
-        print(f"[tb] 解析 {vd.name} {i}/{len(todo)}", file=sys.stderr, flush=True)
+        # The first parse of a large events file can take ~100s, so report progress
+        # per run to the web frontend
+        print(f"[tb] parsing {vd.name} {i}/{len(todo)}", file=sys.stderr, flush=True)
         try:
             scalars, status = read_run_cached(vd, max_age)
         except Exception as e:
             runs.append({"run": vd.name, "scalars": {}, "error": repr(e)})
             continue
         runs.append({"run": vd.name, "scalars": scalars, "status": status})
-        print(f"[tb] 解析 {vd.name} {i + 1}/{len(todo)}", file=sys.stderr, flush=True)
+        print(f"[tb] parsing {vd.name} {i + 1}/{len(todo)}", file=sys.stderr, flush=True)
 
     emit({"runs": runs, "error": None})
     return 0

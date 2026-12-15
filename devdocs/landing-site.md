@@ -10,8 +10,8 @@
 
 - **站点是什么**：论文/项目主页（品牌名 **μTracker**），介绍「单帧提示的多动物关键点跟踪」，含 Abstract、Demos、Usage、Method、Results、Citation，以及 Tutorial / Datasets / Approach 三个子页。
 - **技术栈**：Jekyll（GitHub Pages 的 `github-pages` gem），kramdown + SCSS + 原生 JS。**没有 Node 构建、没有前端框架、没有 CI workflow**。
-- **部署模型**：预期通过 GitHub Pages 发布，源为仓库 `main` 分支的 `docs/` 目录，站点地址配置为 `https://liuzichen221.github.io/TrackAnypoint`。
-- **当前线上状态：不可用**。`https://liuzichen221.github.io/TrackAnypoint/` 返回 GitHub 的 404「Site not found」，`https://github.com/liuzichen221/TrackAnypoint` 未登录访问也是 404（仓库为私有）。GitHub Free 的私有仓库不能开 Pages，所以**线上页面从未真正发布**。见 §11。
+- **部署模型**：预期通过 GitHub Pages 发布，源为仓库 `main` 分支的 `docs/` 目录，站点地址配置为 `https://liuzichen221.github.io/Mutracker`。
+- **当前线上状态：不可用**。`https://liuzichen221.github.io/Mutracker/` 返回 GitHub 的 404「Site not found」，`https://github.com/liuzichen221/Mutracker` 未登录访问也是 404（仓库为私有）。GitHub Free 的私有仓库不能开 Pages，所以**线上页面从未真正发布**。见 §11。
 - **当前本地预览**：`http://<server>:8900`，由 `python3 -m http.server 8900 --bind 0.0.0.0`（PID 1858274）提供，内容目录 `/mnt/vdc1/zichen_liu/tmp/preview`，但该目录是 **2026-11-24 10:39 的旧构建**，不含 `docs/Tutorial.md` 里未提交的 `bg_image` 文案修改。重建方法见 §4。
 - **本机没有 Ruby / Jekyll / bundle**。现有可用方案是用一个 Python 脚本模拟 Jekyll 构建（§4.3），脚本位于仓库外 `/mnt/vdc1/zichen_liu/tmp/shots/build_preview.py`，**随时可能被清理**，完整代码已抄录在本文档 §4.3。
 - **唯一未提交改动**：`docs/Tutorial.md` 一行（`blackout_other_ids` 说明改为 `bg_image` 语义）。除此之外 `docs/` 与 HEAD 一致。
@@ -31,7 +31,7 @@
 | 不在范围内 | 不做用户登录、不做评论、不做分析统计、不做搜索 |
 | 与仓库其它文档的关系 | `README.md` / `README_EN.md` / `WEB_GUIDE*.md` 是 GitHub 上的说明；`docs/Tutorial.md` 是网站版教程，内容与 GUI 行为重叠，**GUI 改动后需人工同步 Tutorial** |
 
-站点标题与仓库名不一致是历史原因：仓库叫 `TrackAnypoint`，站点品牌叫 **μTracker**（`_config.yml` 的 `title`、导航 brand、页脚、JSON-LD 都写 μTracker）。改品牌时这几个地方要一起改。
+站点标题与仓库名不一致是历史原因：仓库叫 `Mutracker`，站点品牌叫 **μTracker**（`_config.yml` 的 `title`、导航 brand、页脚、JSON-LD 都写 μTracker）。改品牌时这几个地方要一起改。
 
 ---
 
@@ -69,7 +69,7 @@ docs/
 
 - Source: **Deploy from a branch**
 - Branch: `main`，Folder: **`/docs`**
-- 站点 URL: `https://liuzichen221.github.io/TrackAnypoint/`（`url` + `baseurl` 拼出来的）
+- 站点 URL: `https://liuzichen221.github.io/Mutracker/`（`url` + `baseurl` 拼出来的）
 
 阻塞点：仓库私有（未登录访问 404）。GitHub Free 的私有仓库不支持 Pages，因此线上 404。要真正上线，需要三选一：
 
@@ -81,7 +81,7 @@ docs/
 
 ### 2.3 `baseurl` 规则（改模板时最容易错的一点）
 
-线上站点挂在子路径 `/TrackAnypoint`，所以**所有站内链接/资源必须写成**：
+线上站点挂在子路径 `/Mutracker`，所以**所有站内链接/资源必须写成**：
 
 ```liquid
 {{ site.baseurl }}/Tutorial/
@@ -94,7 +94,7 @@ docs/
 - 模板（layout/include/首页 HTML）里的站内链接一律带 `{{ site.baseurl }}`；
 - Markdown 页面正文里如果写站内绝对路径，也要带 `{{ site.baseurl }}`（Liquid 在 Markdown 之前执行）；
 - 只有外链（`https://github.com/...`）和纯锚点（`#citation`）不需要；
-- 本地 Python 预览脚本会把 `baseurl` 置空，所以本地看到的是 `/Tutorial/`，这**是故意的**（见 §4.3）。不要在本地预览里检查"链接是否带 `/TrackAnypoint`"，那要在模拟生产路径时检查（§4.4）。
+- 本地 Python 预览脚本会把 `baseurl` 置空，所以本地看到的是 `/Tutorial/`，这**是故意的**（见 §4.3）。不要在本地预览里检查"链接是否带 `/Mutracker`"，那要在模拟生产路径时检查（§4.4）。
 
 ---
 
@@ -131,7 +131,7 @@ docs/
 
 ### 4.1 方式 A：线上 GitHub Pages（最终形态，目前 404）
 
-见 §2.2。推送到 `main` 后由 Pages 自动构建 `docs/`，产物在 `https://liuzichen221.github.io/TrackAnypoint/`。没有本地步骤，反馈只有 Pages 构建日志。
+见 §2.2。推送到 `main` 后由 Pages 自动构建 `docs/`，产物在 `https://liuzichen221.github.io/Mutracker/`。没有本地步骤，反馈只有 Pages 构建日志。
 
 ### 4.2 方式 B：Ruby / Jekyll 本地预览（本机未安装）
 
@@ -147,7 +147,7 @@ bundle exec jekyll build --baseurl ""
 
 说明：
 
-- `--baseurl ""` 让本地 `http://127.0.0.1:4000/` 直接可用；不置空则要访问 `http://127.0.0.1:4000/TrackAnypoint/`，且很多资源会 404。
+- `--baseurl ""` 让本地 `http://127.0.0.1:4000/` 直接可用；不置空则要访问 `http://127.0.0.1:4000/Mutracker/`，且很多资源会 404。
 - 构建产物在 `docs/_site/`。**`_site/`、`.jekyll-cache/`、`.sass-cache/` 都没有写进 `.gitignore`**，构建后务必删除或补 ignore，避免误提交。
 - 本机当前 `ruby`/`jekyll`/`bundle` 均不存在，系统 Python 也没有 `venv`（`ensurepip` 缺失），所以这条路目前只能在别的机器上走。
 
@@ -311,7 +311,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8900/
 curl -s http://127.0.0.1:8900/Tutorial/ | grep -c 'bg_image'   # 应 ≥1
 ```
 
-模拟线上子路径（检查 `{{ site.baseurl }}` 是否漏写）：构建时临时把 `site["baseurl"]` 设为 `"/TrackAnypoint"`、输出到 `.../prodlike/TrackAnypoint`，再 serve `.../prodlike`，访问 `http://127.0.0.1:8901/TrackAnypoint/`。或者直接 grep 产物里的站内链接：
+模拟线上子路径（检查 `{{ site.baseurl }}` 是否漏写）：构建时临时把 `site["baseurl"]` 设为 `"/Mutracker"`、输出到 `.../prodlike/Mutracker`，再 serve `.../prodlike`，访问 `http://127.0.0.1:8901/Mutracker/`。或者直接 grep 产物里的站内链接：
 
 ```bash
 grep -o 'href="/[^"]*"' /mnt/vdc1_zichen_liu/tmp/preview/index.html | sort -u
@@ -588,7 +588,7 @@ grep -rn '{%\|{{' /mnt/vdc1_zichen_liu/tmp/preview --include='*.html' | grep -v 
 
 - [ ] 顶部导航四个链接可用，当前页 `is-active` 下划线正确；
 - [ ] 首页 `.section-nav` 滚动高亮随区块变化；点击锚点不被导航遮挡；
-- [ ] 所有内部链接路径正确（线上应为 `/TrackAnypoint/...`）；
+- [ ] 所有内部链接路径正确（线上应为 `/Mutracker/...`）；
 - [ ] demo 槽位：有视频则出现播放器，无视频则占位且无 JS 报错；
 - [ ] 所有 `.fig img` 可点开 lightbox，Esc 可关；
 - [ ] Copy 按钮在 https/localhost 下可用；
@@ -602,7 +602,7 @@ grep -rn '{%\|{{' /mnt/vdc1_zichen_liu/tmp/preview --include='*.html' | grep -v 
 
 - [ ] 仓库可见性/Pages 设置正确（§2.2）；
 - [ ] `_config.yml` 的 `url`/`baseurl` 与实际地址一致；
-- [ ] 构建产物中所有站内链接都以 `/TrackAnypoint` 开头；
+- [ ] 构建产物中所有站内链接都以 `/Mutracker` 开头；
 - [ ] Pages 构建日志无 Liquid/Sass 报错；
 - [ ] 线上抽查首页、Tutorial、Datasets、404、demo HEAD；
 - [ ] 提交 `Gemfile.lock`（若恢复 Ruby 构建）；
@@ -636,5 +636,5 @@ grep -rn '{%\|{{' /mnt/vdc1_zichen_liu/tmp/preview --include='*.html' | grep -v 
 - 本地预览服务 8900 是用户手动起的进程，重启前先 `ss -lntp | grep 8900` 确认，停掉旧 PID 再起新的，避免端口占用。
 - 改完任何模板/Liquid 后，务必用 Python 构建器跑一遍并看 `UNRESOLVED` 输出；改 SCSS 后确认 `css/style.css` 生成且非空。
 - 若引入新语法（kramdown IAL、脚注、`{% link %}`、collections），先确认线上 Jekyll 支持且本地预览脚本能处理，否则会出现"本地正常、线上异常"。
-- 品牌名是 **μTracker**，仓库名是 **TrackAnypoint**；新增文案时站内统一用 μTracker。
+- 品牌名是 **μTracker**，仓库名是 **Mutracker**；新增文案时站内统一用 μTracker。
 - 站点相关事实以本文件为准；GUI 相关事实见 [gui-web.md](gui-web.md)。

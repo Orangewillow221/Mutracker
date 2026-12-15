@@ -1,5 +1,5 @@
-# 7worm 数据集：5 clip 原视频 × 614+ 帧 × 7 只线虫 × 3 关键点
-# 分割在原视频帧上进行（7wormcut/seqN_frames/），GT 帧号 ×10 映射
+# 7worm dataset: 5 clip source videos x 614+ frames x 7 nematodes x 3 keypoints
+# Segmentation runs on the source video frames (7wormcut/seqN_frames/); GT frame numbers are mapped by x10
 dataset:
   name: 7worm
   ids: [1, 2, 3, 4, 5, 6, 7]
@@ -58,7 +58,7 @@ preparation:
 
 training:
   epochs: 1200
-  batch_size: 4     # per-GPU；单卡 48GB 可跑
+  batch_size: 4     # per-GPU; runs on a single 48GB card
   seed: 42
 
 inference:
@@ -69,7 +69,7 @@ inference:
   edge_width: 2
   maskB_dilate: 6
   thr: 0.1
-  step: 1           # 逐帧传播
+  step: 1           # propagate frame by frame
   always_return: true
   ckpt: best
   centroid_dot:

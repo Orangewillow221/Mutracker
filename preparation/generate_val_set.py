@@ -6,37 +6,36 @@ object onto a centered background and resizing to ``--target_size``, sample
 (or optionally load) keypoints once, then for each pair generate ``img1`` by
 augmenting the object and pasting onto a random background.
 
-**只有一帧人工 GT 时**，无法把别的视频帧当成真对应（缺少同语义标注）。本脚本在
-**不改变 img0 / kpts0** 的前提下，通过下面开关加大 **img1** 的难度与多样性：
+**When only one frame of manual GT exists**, other video frames cannot serve as true correspondences (the same semantic annotation is missing). This script, **without changing img0 / kpts0**, increases the difficulty and diversity of **img1** via the switches below:
 
-- ``--aug_tier``：在训练默认配置上叠加强度档（更强网格畸变、光学畸变必出等）。
-- ``--probe_geom_passes``：对物体 crop **串联多轮**几何增强（关键点全程跟踪），
-  等价于更复杂的形变组合。
-- ``--probe_post_blur_max``：在最终 832 图上对 **img1 仅做**轻度高斯模糊（不改坐标），
-  增加外观难度。
-- ``--template_indices``：在**多个源物体**上各建一套 ``img0``+mask 采样点，按列表
-  **轮询**分配 ``num_samples``（每对仍来自同一源物体，GT 由增广链导出，合法）。
-- ``--kpt_sampling spread``：在 mask 前景上做**最远点贪心**采样，使少量点（如 12 个）
-  在物体上更分散；与 ``--num_keypoints 12`` 合用。
-- ``--kpt_sampling uniform``：在 mask 包围盒上划分网格，**每格取一个前景点**（空间上更均匀），
-  适合 ``--num_keypoints 50`` 这类稠密对应。
-- ``--all_images``：对 ``source_dir`` 下**每一张**物体图生成若干对（见 ``--aug_per_image``），
-  ``num_samples`` 被覆盖为 ``帧数 * aug_per_image``。
-- ``--aug_per_image K``（需配合 ``--all_images``）：每张源图固定 ``img0``，对同一套关键点
-  **独立随机**生成 ``K`` 个 ``img1``（即每张图随机增广 ``K`` 次）；输出目录下标
-  ``out_idx // K`` 为源帧下标，``out_idx % K`` 为该帧的第几次增广。
-- ``--foreground_crop``：（可选）按掩码包围盒裁成 patch 再增广。**默认不用**：此时直接使用
-  ``source_dir`` 里的整帧图与对应 ``*_mask.png``，与标注一致、不会被 bbox 裁断。
-  若仍开启裁切，可配合 ``--foreground_bbox_dilate`` 先膨胀再算 bbox，减轻细长肢体贴边被切掉的问题。
+- ``--aug_tier``: stack an intensity tier on top of the training default config (stronger grid distortion, optical distortion always applied, etc.).
+- ``--probe_geom_passes``: apply **several chained rounds** of geometric augmentation to the object crop (keypoints tracked throughout),
+  equivalent to more complex deformation combinations.
+- ``--probe_post_blur_max``: apply a **light Gaussian blur to img1 only** on the final 832 image (coordinates unchanged),
+  raising appearance difficulty.
+- ``--template_indices``: build one set of ``img0``+mask sample points on **multiple source objects** and **round-robin** the
+  ``num_samples`` across the list (each pair still comes from the same source object, GT is derived from the augmentation chain, which is valid).
+- ``--kpt_sampling spread``: **farthest-point greedy** sampling over the mask foreground, so that a few points (e.g. 12)
+  are more spread out on the object; use together with ``--num_keypoints 12``.
+- ``--kpt_sampling uniform``: divide the mask bounding box into a grid and **take one foreground point per cell** (more spatially uniform),
+  suitable for dense correspondences such as ``--num_keypoints 50``.
+- ``--all_images``: generate several pairs for **every** object image under ``source_dir`` (see ``--aug_per_image``);
+  ``num_samples`` is overridden as ``frame count * aug_per_image``.
+- ``--aug_per_image K`` (requires ``--all_images``): fix ``img0`` per source image and generate ``K`` ``img1`` samples for the same keypoint set
+  with **independent randomness** (i.e. K random augmentations per image); in the output directory index,
+  ``out_idx // K`` is the source frame index and ``out_idx % K`` is which augmentation of that frame.
+- ``--foreground_crop``: (optional) crop to a patch by the mask bounding box before augmenting. **Off by default**: in that case the full frame
+  and its corresponding ``*_mask.png`` from ``source_dir`` are used as-is, consistent with the annotation and never cut off by a bbox.
+  If cropping is still enabled, combine with ``--foreground_bbox_dilate`` to dilate before computing the bbox, which reduces long thin limbs being cut at the edge.
 
 Output layout::
 
     <output_dir>/
         000000/
-            img0.png            # 该对的模板（单源时各对相同；多源时随 template 轮询变化）
+            img0.png            # the template for this pair (identical across pairs for a single source; varies with template round-robin for multiple sources)
             img1.png            # augmented probe for this pair
             keypoints.txt       # one line per kp:  "x0 y0 x1 y1"
-            pair_meta.json      # optional: --write_pair_meta -> 源 jpg / mask 文件名
+            pair_meta.json      # optional: --write_pair_meta -> source jpg / mask file names
         ...
         meta.txt
 
@@ -47,11 +46,11 @@ Example::
         --output_dir data/our_val_pairs \\
         --num_samples 200 --seed 12345 --template_idx 0
 
-    # 更强 probe（推荐在只有固定 img0+GT 时试）
+    # stronger probe (recommended when only a fixed img0+GT is available)
     python scripts/generate_val_set.py ... \\
         --aug_tier hard --probe_geom_passes 2 --probe_post_blur_max 5
 
-    # 多原图 + 12 个分散点
+    # multiple source images + 12 spread-out points
     python scripts/generate_val_set.py ... \\
         --template_indices 0,1,2,3,4 --num_keypoints 12 --min_keypoints 8 \\
         --kpt_sampling spread
@@ -554,13 +553,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument('--write_pair_meta', action='store_true',
                    help='Write pair_meta.json per pair (source image and mask filenames).')
     p.add_argument('--draw_centroid_dot', action='store_true',
-                   help='画一个固定红色实心质心点（mask 质心，默认 3px 半径）到 val 对 img0/img1 '
-                        '的物体 crop 上，需与训练推理开关一致。')
+                   help='Draw a fixed solid red centroid dot (mask centroid, default 3px radius) onto the object crop of the val pair '
+                        'img0/img1; must match the training and inference switches.')
     p.add_argument('--centroid_dot_marker', type=str, default='circle',
                      choices=['circle', 'cross', 'star', 'diamond', 'square', 'tilted_cross'],
-                     help='质心标记形状（默认 circle）。')
+                     help='Centroid marker shape (default circle).')
     p.add_argument('--centroid_dot_radius_px', type=int, default=_DOT_RADIUS,
-                   help='质心点半径 px（默认 3）。train / inference 应相同。')
+                   help='Centroid dot radius in px (default 3). train / inference should use the same value.')
     return p.parse_args()
 
 
@@ -642,8 +641,8 @@ def main() -> int:
 
     if len(set(template_id_list)) > 1 and user_template_kpts is not None:
         logging.error(
-            '--template_kpts_file 仅适用于单一模板；多源请去掉该参数或只用 '
-            '一个 --template_indices 下标。'
+            '--template_kpts_file only works with a single template; for multiple sources remove that argument or use only '
+            'one --template_indices entry.'
         )
         return 1
 

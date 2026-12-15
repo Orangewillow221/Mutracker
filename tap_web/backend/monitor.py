@@ -1,13 +1,18 @@
-"""Web 服务内存监测。
+"""In-memory monitoring for the web service.
 
-定期把 Web 进程、其后代进程（GPU 任务 / ffmpeg）和整机内存写入日志，
-供 OOM / 卡死之后定位问题；重渲染或慢请求会单独记一行，便于归因到具体接口。
+Periodically logs the web process, its descendant processes (GPU jobs / ffmpeg)
+and whole-machine memory, to help diagnose problems after an OOM or a hang.
+Re-renders and slow requests get their own line so they can be attributed to a
+specific endpoint.
 
-日志默认 <repo>/tap_web/logs/web_memory.log，可用环境变量 TAP_WEB_MEMLOG 覆盖。
+The log defaults to <repo>/tap_web/logs/web_memory.log and can be overridden
+with the TAP_WEB_MEMLOG environment variable.
 
-也可以独立运行，监控已经在跑的旧进程（无需重启 Web 服务）：
+It can also run standalone to monitor an already-running old process (no need to
+restart the web service):
     python -m tap_web.backend.monitor --pid 518871
-被监控进程退出（例如重启）后，独立监控会自动记录一行并退出。
+Once the monitored process exits (e.g. a restart), the standalone monitor writes
+one final line and exits.
 """
 from __future__ import annotations
 
@@ -25,7 +30,8 @@ _LOG_PATH: Optional[Path] = None
 _MAX_BYTES = 20 * 1024 * 1024
 _INTERVAL = 10.0
 
-# Web 进程 RSS 超过 4 GiB、子进程合计超过 32 GiB，或整机可用低于 8 GiB 时打 WARN
+# Log WARN when web process RSS exceeds 4 GiB, children total exceeds 32 GiB,
+# or machine available memory drops below 8 GiB
 _WARN_WEB_KB = 4 * 1024 * 1024
 _WARN_CHILD_KB = 32 * 1024 * 1024
 _WARN_AVAIL_KB = 8 * 1024 * 1024
@@ -43,7 +49,7 @@ def default_log_path() -> Path:
 
 
 def _read_status(pid: int) -> Tuple[int, int, str]:
-    """返回 (VmRSS, VmHWM, Name)，单位 KB；进程不存在时返回 (0, 0, "")。"""
+    """Return (VmRSS, VmHWM, Name) in KB; returns (0, 0, "") if the process does not exist."""
     rss = hwm = 0
     name = ""
     try:
@@ -61,7 +67,7 @@ def _read_status(pid: int) -> Tuple[int, int, str]:
 
 
 def _ppid_map() -> Dict[int, int]:
-    """pid → ppid，用于找 Web 进程的全部后代（任务经 job_runner 再 fork 出真实进程）。"""
+    """pid -> ppid, used to find all descendants of the web process (jobs fork the real process through job_runner)."""
     out: Dict[int, int] = {}
     try:
         entries = os.scandir("/proc")
@@ -113,7 +119,7 @@ def _g(kb: float) -> str:
 
 
 def _top_procs(pp: Dict[int, int], n: int = 3) -> str:
-    """当前 RSS 最大的几个进程（>0.5 GiB），用来直接看出是谁在吃内存。"""
+    """The few processes with the largest current RSS (>0.5 GiB), showing at a glance who is eating memory."""
     rows: List[Tuple[int, str, int]] = []
     for pid in pp:
         rss, _, name = _read_status(pid)
@@ -124,7 +130,7 @@ def _top_procs(pp: Dict[int, int], n: int = 3) -> str:
 
 
 def snapshot(root_pid: Optional[int] = None) -> str:
-    """一行完整快照：Web 进程、后代合计、整机内存、Top 进程。"""
+    """One-line full snapshot: web process, descendants total, machine memory, top processes."""
     pid = root_pid or os.getpid()
     rss, hwm, _ = _read_status(pid)
     pp = _ppid_map()
@@ -171,7 +177,7 @@ def self_rss_kb() -> int:
 
 def log_request(method: str, path: str, status: int, seconds: float,
                 rss_before_kb: Optional[int] = None, root_pid: Optional[int] = None) -> None:
-    """记录一次重请求耗时与内存变化（由 app.py 的中间件调用）。"""
+    """Log the duration and memory change of a heavy request (called from the app.py middleware)."""
     pid = root_pid or os.getpid()
     rss_now, hwm, _ = _read_status(pid)
     if rss_before_kb:
@@ -193,7 +199,7 @@ def _loop(pid: int, interval: float, stop_when_gone: bool) -> None:
 
 
 def start(interval: float = _INTERVAL, log_path: Optional[Path] = None) -> Optional[Path]:
-    """Web 服务启动时调用：开一个 daemon 线程周期写日志。重复调用无副作用。"""
+    """Called when the web service starts: spawn a daemon thread that logs periodically. Repeated calls have no side effects."""
     global _STARTED, _LOG_PATH, _INTERVAL
     if _STARTED:
         return _LOG_PATH

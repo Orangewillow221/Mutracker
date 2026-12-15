@@ -1,14 +1,15 @@
-"""任务执行器：asyncio 子进程 + 流式日志 + 任务表 + SSE 推送。
+"""Job executor: asyncio subprocess + streaming logs + job table + SSE push.
 
-设计：
-- Job：一条 segment/prepare/train/infer/eval 或 all 任务
-- 状态：pending → running → (done | failed | cancelled)
-- 日志：asyncio.create_subprocess_exec 实时读 stdout/stderr，逐行 append
-- SSE：前端 EventSource 订阅 /api/jobs/{id}/stream
-- GPU 并发：Semaphore(1)，同一时刻只跑一个 GPU 任务
-- 取消：terminate → 等 5s → kill
-- 解释器：优先 TAP_PYTHON，其次自动探测本机带 torch 的 conda 环境（默认 eloftr_sam3），
-  因为 run_pipeline 依赖 torch/SAM3；Web 服务自身的 python 通常没有 torch。
+Design:
+- Job: one segment/prepare/train/infer/eval or all job
+- Status: pending -> running -> (done | failed | cancelled)
+- Logs: asyncio.create_subprocess_exec reads stdout/stderr in real time, appending line by line
+- SSE: the frontend EventSource subscribes to /api/jobs/{id}/stream
+- GPU concurrency: Semaphore(1), only one GPU job runs at a time
+- Cancel: terminate -> wait 5s -> kill
+- Interpreter: prefer TAP_PYTHON, then auto-detect the local conda env with torch
+  (default eloftr_sam3), because run_pipeline depends on torch/SAM3; the web
+  service's own python usually does not have torch.
 """
 from __future__ import annotations
 
@@ -26,41 +27,44 @@ from typing import Dict, List, Optional
 
 STAGES = ["segment", "prepare", "train", "infer", "correct", "cycle", "smooth"]
 
-# 内存中每任务保留的日志行上限（与前端 JOB_LOG_MAX 对齐）：
-# 避免长任务/恢复认领时一次性把整份大日志灌进内存并灌给 SSE，撑爆浏览器。
+# Upper bound on log lines kept in memory per job (aligned with the frontend
+# JOB_LOG_MAX): prevents a long job or recovery adoption from pumping a whole large
+# log into memory and over SSE at once, which would crash the browser.
 MAX_LOG_LINES = 2000
 JOB_RUNNER = Path(__file__).resolve().parent / "job_runner.py"
 
-# tqdm 进度条（segment/correct 的 frame loading、propagate in video、train epoch 等）：
+# tqdm progress bars (segment/correct's frame loading, propagate in video, train epoch, etc.):
 #   "frame loading (JPEG):  12%|█▏        | 1800/15000 [00:03<00:20,  8.1it/s]"
 #   "propagate in video:  80%|████████  | 1654/2058 [06:12<01:24, 1.08s/it]"
-# tqdm 用 \r 刷新、不换行，所以下一行 print 会和它粘在同一行：
+# tqdm refreshes with \r and does not emit a newline, so the next print line sticks to it:
 #   "... 3/15000 [00:00<39:07, 6.39it/s]    ID1: 4 pos + 0 neg -> 18791 px"
 _TQDM_OPEN_RE = re.compile(r"(\d+)/(\d+)\s*\[")
 _TQDM_HINTS = ("it/s", "s/it", "%|")
 
-# tqdm 重绘进度条时会写控制序列，浏览器 `<pre>` 里显示成乱码：
-#   "\x1b[A"（光标上移，重绘多行进度条时每次刷新一条）
-#   "\x1b[?25l"（隐藏光标）、"\x1b]0;标题\x07"（改窗口标题）等
+# tqdm writes control sequences when redrawing progress bars, which show up as
+# garbage in the browser's `<pre>`:
+#   "\x1b[A" (cursor up, one line per refresh when redrawing multi-line bars)
+#   "\x1b[?25l" (hide cursor), "\x1b]0;title\x07" (set window title), etc.
 _ANSI_RE = re.compile(
-    r"\x1b\[[0-9;?]*[A-Za-z]"                  # CSI：光标移动 / 清行 / 光标显隐
-    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"      # OSC：设置标题等
-    r"|\x1b[()][A-Za-z0-9]"                    # 字符集切换
+    r"\x1b\[[0-9;?]*[A-Za-z]"                  # CSI: cursor movement / clear line / cursor visibility
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"      # OSC: set title, etc.
+    r"|\x1b[()][A-Za-z0-9]"                    # charset switching
 )
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
 def _clean_line(line: str) -> str:
-    """去掉 ANSI 转义与不可打印控制符（保留制表符），返回可安全显示的一行。"""
+    """Strip ANSI escapes and non-printable control characters (keeping tabs) and return a safely displayable line."""
     line = _ANSI_RE.sub("", line)
     line = _CTRL_RE.sub("", line)
     return line.rstrip("\r")
 
 
 def _split_progress(line: str):
-    """拆 tqdm 进度条。返回 (cur, total, rest)；非进度行返回 None。
+    """Split a tqdm progress bar. Returns (cur, total, rest); returns None for non-progress lines.
 
-    rest 是同一行里粘在进度条后面的真实日志（tqdm 用 \\r 刷新、print 直接接写）。
+    rest is the real log text stuck after the progress bar on the same line (tqdm
+    refreshes with \\r and print writes straight after it).
     """
     m = _TQDM_OPEN_RE.search(line)
     if m is None or not any(h in line for h in _TQDM_HINTS):
@@ -102,14 +106,14 @@ def _conda_base() -> Optional[Path]:
 
 
 def _detect_pipeline_python() -> str:
-    """找本机带 torch 的解释器：当前解释器 → 常用环境名 → 名字含 eloftr/sam3 的环境。"""
+    """Find the interpreter on this machine that has torch: current interpreter -> common env names -> envs whose names contain eloftr/sam3."""
     if _has_torch(sys.executable):
         return sys.executable
     base = _conda_base()
     if base is not None:
         envs = base / "envs"
         if envs.is_dir():
-            preferred = ["eloftr_sam3", "eloftr", "trackanypoint"]
+            preferred = ["eloftr_sam3", "eloftr", "mutracker"]
             names = sorted(d.name for d in envs.iterdir() if d.is_dir())
             ordered = [n for n in preferred if n in names] + [
                 n for n in names
@@ -123,10 +127,11 @@ def _detect_pipeline_python() -> str:
 
 
 def pipeline_python() -> str:
-    """跑流水线用的解释器。
+    """Interpreter used to run the pipeline.
 
-    优先级：TAP_PYTHON > 当前解释器（若带 torch）> 自动探测带 torch 的 conda 环境
-    > 当前解释器。探测结果缓存，避免每次请求都起子进程。
+    Priority: TAP_PYTHON > current interpreter (if it has torch) > auto-detected
+    conda env with torch > current interpreter. The detection result is cached so no
+    subprocess is spawned on every request.
     """
     global _pipeline_python_cache
     env = os.environ.get("TAP_PYTHON")
@@ -138,7 +143,7 @@ def pipeline_python() -> str:
 
 
 def sleep_env() -> str:
-    """eval 阶段用 sleap 环境，缺省回退到流水线解释器。"""
+    """The eval stage uses the sleap environment, falling back to the pipeline interpreter when absent."""
     env = os.environ.get("TAP_PYTHON_SLEAP")
     if env:
         return env
@@ -152,9 +157,9 @@ class Job:
     stage: str
     gpus: str = "0"
     only: Optional[str] = None
-    shared_template: Optional[str] = None   # infer/cycle: "on" 单模板 / "off" 多模板 / None 自动
-    resume: Optional[str] = None            # train: "auto"/"best"/"last"/"off" 续训权重来源
-    finetune_epochs: Optional[int] = None   # train: 从本项目 best ckpt 微调 N 轮（weights-only，无 warmup）
+    shared_template: Optional[str] = None   # infer/cycle: "on" single template / "off" multi template / None auto
+    resume: Optional[str] = None            # train: "auto"/"best"/"last"/"off" resume weight source
+    finetune_epochs: Optional[int] = None   # train: fine-tune N epochs from this project's best ckpt (weights-only, no warmup)
     status: str = "pending"
     created_at: float = field(default_factory=time.time)
     started_at: Optional[float] = None
@@ -163,10 +168,10 @@ class Job:
     log_path: Optional[Path] = None
     pid: Optional[int] = None
     lines: List[str] = field(default_factory=list)
-    total_lines: int = 0            # 历史累计行数（单调递增，供 SSE 定位）
+    total_lines: int = 0            # historical cumulative line count (monotonic, used by SSE for positioning)
     error: Optional[str] = None
     progress: Optional[dict] = None
-    notices: List[dict] = field(default_factory=list)  # 自动处理提示，经 SSE 给前端弹 toast
+    notices: List[dict] = field(default_factory=list)  # auto-processing notices, pushed to the frontend as toasts via SSE
     _notice_keys: set = field(default_factory=set, repr=False)
     _progress_at: float = 0.0
 
@@ -195,8 +200,8 @@ class Job:
 
 
 def _persist_job(job: Job) -> None:
-    """任务结束（done/failed/cancelled）后追加一行到 <workspace>/<project>/logs/jobs_history.jsonl。
-    失败不抛错——持久化只是备份，不影响任务本身。
+    """Append one line to <workspace>/<project>/logs/jobs_history.jsonl after the job ends (done/failed/cancelled).
+    Failures are not raised -- persistence is only a backup and does not affect the job itself.
     """
     try:
         from . import configs as _cfg
@@ -236,7 +241,7 @@ class JobManager:
         return self._jobs.get(job_id)
 
     def refresh_progress(self, job: Job) -> None:
-        """刷新 job.progress（1 秒节流；失败静默，进度只是锦上添花）。"""
+        """Refresh job.progress (throttled to 1 second; failures are silent, progress is only a nicety)."""
         now = time.time()
         if now - job._progress_at < 1.0:
             return
@@ -263,11 +268,12 @@ class JobManager:
 
     @staticmethod
     def _signal_group(pid: int, sig: int) -> None:
-        """向任务进程组发信号；组不存在时回退到单进程。
+        """Send a signal to the job process group; fall back to a single process if the group does not exist.
 
-        任务以 start_new_session 启动，leader 的 pid 即 pgid；
-        run_pipeline 派生的 sh / sam3 python 都在同一组内，
-        必须 killpg 才能整树终结，否则只杀 leader 会把孙进程孤儿化、继续占 GPU。
+        Jobs are started with start_new_session, so the leader's pid is the pgid;
+        the sh / sam3 python spawned by run_pipeline are all in the same group, so
+        killpg is required to terminate the whole tree, otherwise killing only the
+        leader orphans the grandchildren, which keep occupying the GPU.
         """
         try:
             os.killpg(pid, sig)
@@ -294,7 +300,7 @@ class JobManager:
                 except asyncio.TimeoutError:
                     pass
         elif job.pid:
-            # 重启后认领的任务没有 asyncio Process，同样按进程组终止
+            # Jobs adopted after a restart have no asyncio Process; terminate by process group as well
             self._signal_group(job.pid, signal.SIGTERM)
             try:
                 await asyncio.wait_for(self._wait_pid_gone(job.pid), timeout=5)
@@ -307,10 +313,12 @@ class JobManager:
         return True
 
     async def _tail_log(self, job: Job, proc) -> None:
-        """只读尾随日志文件 → job.lines（服务存活期间的实时回显）。
+        """Read-only tail of the log file -> job.lines (live echo while the service is alive).
 
-        任务进程的 stdout 已直落日志文件，这里不参与任务生命周期；
-        从任务启动时的文件末尾开始尾随（跳过历史残留），进程退出后读到 EOF 即返回。
+        The job process's stdout already goes straight to the log file; this does not
+        participate in the job lifecycle. Tailing starts at the file offset recorded
+        when the job started (skipping leftover history), and returns on EOF after the
+        process exits.
         """
         try:
             start = os.path.getsize(job.log_path)
@@ -334,7 +342,7 @@ class JobManager:
 
     @staticmethod
     def _pid_alive(pid: int) -> bool:
-        """按 /proc/pid/cmdline 判断是否为仍在运行的 run_pipeline 任务进程（避免 pid 复用误判）。"""
+        """Check /proc/pid/cmdline to see if this is a still-running run_pipeline job process (avoiding pid-reuse false positives)."""
         if pid <= 0:
             return False
         try:
@@ -353,7 +361,7 @@ class JobManager:
         return _cfg.DEFAULT_WORKSPACE / project / "logs" / "running" / f"{job_id}.json"
 
     def _rc_path(self, project: str, job_id: str) -> Path:
-        """任务退出码 sidecar（由 job_runner.py 写入，服务重启后据此判 done/failed）。"""
+        """Job exit code sidecar (written by job_runner.py; used to decide done/failed after a service restart)."""
         return self._running_marker_path(project, job_id).with_suffix(".rc")
 
     @staticmethod
@@ -407,7 +415,7 @@ class JobManager:
             pass
 
     def _ingest_log(self, job: Job) -> None:
-        """把日志文件新增行读到 job.lines（从记录的偏移继续），供 SSE/进度。"""
+        """Read newly appended lines of the log file into job.lines (resuming from the recorded offset), for SSE/progress."""
         path = job.log_path
         if not path or not path.is_file():
             return
@@ -424,12 +432,15 @@ class JobManager:
 
     @staticmethod
     def _append_line(job: Job, line: str) -> None:
-        """追加一行日志并裁剪到上限，避免内存/SSE 无界增长。
+        """Append one log line and trim to the limit to prevent unbounded memory/SSE growth.
 
-        tqdm 每秒刷数条进度（segment/correct 的 frame loading 一次就有 15000 条），
-        全量回显会把浏览器压垮：纯进度行按 5% 降频保留，精确进度由
-        progress.compute_progress 提供；进度条后面粘着的真实日志内容照常保留。
-        tqdm 重绘用的 ANSI 控制序列（\\x1b[A 等）必须清掉，否则在浏览器里是乱码。
+        tqdm refreshes several progress lines per second (one frame loading pass in
+        segment/correct alone produces 15000), and echoing them all would crush the
+        browser: pure progress lines are kept downsampled to 5% steps, while precise
+        progress comes from progress.compute_progress; real log content stuck after
+        the progress bar is kept as usual.
+        The ANSI control sequences tqdm uses for redrawing (\\x1b[A etc.) must be
+        stripped, otherwise they are garbage in the browser.
         """
         line = _clean_line(line)
         if not line.strip():
@@ -448,7 +459,7 @@ class JobManager:
         if pr is not None:
             cur, total, rest = pr
             if rest:
-                line = rest            # 只丢进度条，真实日志一条不丢
+                line = rest            # drop only the progress bar, never a real log line
             else:
                 step = max(total // 20, 1)
                 if total > 0 and cur != total and cur % step != 0:
@@ -459,7 +470,7 @@ class JobManager:
             job.lines = job.lines[-MAX_LOG_LINES:]
 
     def recover_running(self) -> None:
-        """启动时扫描运行标记，把仍在跑的任务重新纳回内存并恢复监视。"""
+        """On startup, scan the running markers and re-adopt still-running jobs into memory and resume monitoring."""
         from . import configs as _cfg
         ws = _cfg.DEFAULT_WORKSPACE
         if not ws.is_dir():
@@ -480,7 +491,7 @@ class JobManager:
                 if not job_id:
                     continue
                 if not self._pid_alive(pid):
-                    # 任务已结束：清掉标记与退出码 sidecar（历史记录另有 jobs_history）
+                    # Job already finished: remove the marker and exit-code sidecar (history is in jobs_history)
                     self._unlink_quiet(mf)
                     self._unlink_quiet(self._rc_path(proj_dir.name, job_id))
                     continue
@@ -507,12 +518,12 @@ class JobManager:
                 asyncio.create_task(self._monitor_adopted(job, pid))
 
     async def _monitor_adopted(self, job: Job, pid: int) -> None:
-        """监视一个恢复过来的、仍在跑的任务：按 pid 轮询 + 尾随日志。"""
+        """Monitor a recovered, still-running job: poll by pid + tail the log."""
         try:
             while self._pid_alive(pid):
                 self._ingest_log(job)
                 await asyncio.sleep(0.5)
-            self._ingest_log(job)   # 收最后一波日志
+            self._ingest_log(job)   # ingest the last batch of logs
             job.finished_at = time.time()
             rc = self._read_rc(self._rc_path(job.project_name, job.id))
             if rc is not None:
@@ -521,7 +532,7 @@ class JobManager:
                 if rc == 0:
                     job.status = "done"
                 elif rc is None:
-                    # 包装器没来得及写 sidecar（被强杀）：不能当成成功
+                    # The wrapper did not manage to write the sidecar (force-killed): must not be treated as success
                     job.status = "failed"
                     job.error = ("service restarted while the job was running; "
                                  "exit status unavailable (see log)")
@@ -529,14 +540,15 @@ class JobManager:
                     job.status = "failed"
                     job.error = f"exit code {rc}"
         except asyncio.CancelledError:
-            # 服务关闭导致监视协程被取消：任务进程仍在跑，保留标记供下次重启认领
+            # Service shutdown cancelled the monitor coroutine: the job process is still
+            # running, so keep the marker for the next restart to re-adopt
             raise
         except Exception:
             job.status = "failed"
             job.error = "monitor error"
             job.finished_at = time.time()
         finally:
-            # 同样只在任务进程确实结束后才清理标记并落历史
+            # Likewise, only clean up the marker and persist history once the job process has really exited
             if not self._pid_alive(pid):
                 self._remove_running_marker(job.project_name, job.id)
                 self._unlink_quiet(self._rc_path(job.project_name, job.id))
@@ -547,7 +559,7 @@ class JobManager:
         from .project_paths import load_project
 
         log_fh = None
-        async with self._lock:          # 单 GPU 串行
+        async with self._lock:          # single GPU, serialized
             if job.status == "cancelled":
                 return
             try:
@@ -558,7 +570,7 @@ class JobManager:
                 if not cfg_path.exists():
                     raise FileNotFoundError(f"project.yaml not found: {cfg_path}")
 
-                # 项目可绑定外部工作仓库（web.repo_root）；流水线脚本与产物都在那边
+                # A project can be bound to an external working repo (web.repo_root); the pipeline scripts and artifacts live there
                 ref = load_project(job.project_name)
                 runner = ref.repo / "run_pipeline.py"
                 if not runner.is_file():
@@ -571,29 +583,31 @@ class JobManager:
                     "--stage", job.stage,
                     "--gpus", job.gpus,
                 ]
-                # prepare / train 始终按 role 的全量训练集执行，不接受视频筛选
+                # prepare / train always run over the full training set by role and do not accept video filters
                 if job.only and job.stage in ("segment", "infer", "correct", "cycle", "smooth"):
                     cmd += ["--only", job.only]
-                # 推理模式由标注界面决定：单模板标注传 on，多模板标注传 off
+                # The inference mode is decided by the annotation UI: single-template annotation passes on, multi-template passes off
                 if job.shared_template in ("on", "off") and job.stage in ("infer", "cycle"):
                     cmd += ["--shared-template", job.shared_template]
-                # 训练卡勾选「续训」时显式传 auto/off，覆盖 project.yaml 的 training.resume_from
+                # When "resume" is checked on the training card, pass auto/off explicitly to override project.yaml's training.resume_from
                 if job.stage == "train" and job.resume in ("auto", "best", "last", "off"):
                     cmd += ["--resume", job.resume]
                 if job.stage == "train" and job.finetune_epochs:
                     cmd += ["--finetune-epochs", str(job.finetune_epochs)]
-                # train/infer 的前置数据没准备过时自动先跑 prepare（已准备则整段跳过），
-                # 用户不必再单独点一次「准备数据集」。
+                # If the prerequisite data for train/infer has never been prepared, run
+                # prepare first automatically (skipped entirely when already prepared), so
+                # the user does not have to click "prepare dataset" separately.
                 if job.stage in ("train", "infer"):
                     cmd += ["--auto-prepare"]
 
                 env = os.environ.copy()
                 env["CUDA_VISIBLE_DEVICES"] = job.gpus
-                env["PYTHONUNBUFFERED"] = "1"      # 实时日志的关键
+                env["PYTHONUNBUFFERED"] = "1"      # key to real-time logs
                 env["TAP_PYTHON_SLEAP"] = ref.sleap_python() or sleep_env()
 
-                # 包一层 job_runner：任务进程退出时把 exit code 落盘，
-                # Web 服务重启后据此判定 done / failed（拿不到子进程状态时）。
+                # Wrap in job_runner: the job process persists its exit code when it exits,
+                # so after a web service restart done / failed can be decided from it (when
+                # the child process status is unavailable).
                 rc_file = self._rc_path(job.project_name, job.id)
                 rc_file.parent.mkdir(parents=True, exist_ok=True)
                 self._unlink_quiet(rc_file)
@@ -606,9 +620,9 @@ class JobManager:
                 log_fh = open(job.log_path, "a", buffering=1)
                 log_start_offset = os.path.getsize(job.log_path)
 
-                # 任务进程与 Web 服务解耦：
-                #  - stdout 直接重定向到日志文件（不经管道），服务死后日志/任务照常写
-                #  - start_new_session 让其脱离服务进程组/会话，Ctrl+C / kill 服务不波及任务
+                # Decouple the job process from the web service:
+                #  - stdout is redirected straight to the log file (no pipe), so logs/jobs keep working after the service dies
+                #  - start_new_session detaches it from the service's process group/session, so Ctrl+C / killing the service does not affect jobs
                 proc = await asyncio.create_subprocess_exec(
                     *cmd,
                     stdout=log_fh,
@@ -620,10 +634,10 @@ class JobManager:
                 self._procs[job.id] = proc
                 job.pid = proc.pid
 
-                # 写运行标记，服务重启后据此重新认领仍在跑的任务
+                # Write the running marker so still-running jobs can be re-adopted after a service restart
                 self._write_running_marker(job, proc.pid, log_start_offset)
 
-                # 服务存活期间，只读尾随日志文件回显到 job.lines（供前端 SSE/进度）
+                # While the service is alive, tail the log file read-only into job.lines (for frontend SSE/progress)
                 tail_task = asyncio.create_task(self._tail_log(job, proc))
 
                 rc = await proc.wait()
@@ -653,9 +667,11 @@ class JobManager:
                 job.finished_at = time.time()
             finally:
                 proc = self._procs.pop(job.id, None)
-                # 仅当子进程确实结束（正常/失败/取消）时才清理运行标记。
-                # 服务关闭时协程被取消，但任务进程已 start_new_session 脱离会话仍在跑，
-                # 此时必须保留标记，供下次启动 recover_running() 重新认领。
+                # Only clean up the running marker when the child process has really
+                # finished (normally/failed/cancelled).
+                # When the service shuts down the coroutine is cancelled, but the job
+                # process already detached via start_new_session and is still running, so
+                # the marker must be kept for recover_running() on the next startup.
                 if proc is None or proc.returncode is not None:
                     self._remove_running_marker(job.project_name, job.id)
                     self._unlink_quiet(self._rc_path(job.project_name, job.id))
@@ -673,15 +689,16 @@ def get_job_manager() -> JobManager:
 
 
 async def job_sse_stream(job_id: str):
-    """SSE：推日志行 + 状态变更。"""
+    """SSE: push log lines + status changes."""
     jm = get_job_manager()
     job = jm.get(job_id)
     if job is None:
         yield f"event: error\ndata: {json.dumps({'msg': 'job not found'})}\n\n"
         return
 
-    # 用绝对行号定位：job.lines 只保留最近 MAX_LOG_LINES 行，
-    # 裁剪后 base 会上移，按绝对号换算成列表下标即可，避免重复/漏发。
+    # Position by absolute line number: job.lines only keeps the last MAX_LOG_LINES
+    # lines, and base shifts up after trimming, so converting the absolute number to a
+    # list index avoids duplicates or gaps.
     base = job.total_lines - len(job.lines)
     last_sent = base
     while True:
@@ -693,7 +710,8 @@ async def job_sse_stream(job_id: str):
                 pending.append(job.lines[pos])
             last_sent += 1
 
-        # 合并成一条事件：一次轮询可能新增上百行，逐行发会让浏览器每秒重排上百次。
+        # Merge into a single event: one poll can add hundreds of lines, and sending
+        # them one by one would make the browser re-layout hundreds of times per second.
         if pending:
             yield (f"event: log\ndata: "
                    f"{json.dumps({'lines': pending, 'idx': last_sent - 1})}\n\n")

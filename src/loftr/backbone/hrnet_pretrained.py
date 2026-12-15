@@ -6,11 +6,11 @@ already match EloFTR:
   feats_x2: 1/4, C=128 -> block_dims[1]
   feats_c:  1/8, C=256 -> block_dims[2]
 
-权重查找顺序：
-  1. 环境变量 ELOFTR_HRNET_CKPT
-  2. config['pretrained_path']（yacs: LOFTR.BACKBONE.PRETRAINED_PATH）
-  3. HuggingFace 缓存目录中的任意 snapshot
-  4. timm 自动下载（需要网络）
+Weight lookup order:
+  1. Environment variable ELOFTR_HRNET_CKPT
+  2. config['pretrained_path'] (yacs: LOFTR.BACKBONE.PRETRAINED_PATH)
+  3. Any snapshot in the HuggingFace cache directory
+  4. timm auto-download (requires network)
 """
 from __future__ import annotations
 
@@ -37,21 +37,21 @@ def _find_cached_ckpt() -> Path | None:
 
 
 def _freeze_dead_branches(hrnet_model: nn.Module) -> list[str]:
-    """自动检测并冻结不参与所请求特征输出的 timm HRNet 参数。
+    """Automatically detect and freeze timm HRNet parameters that do not participate in the requested feature outputs.
 
-    features_only + out_indices=(0,1,2) 只取到 1/8 特征，但 timm 仍会构建
-    更深的 transition（incre_modules）与 stage4 融合层，这些参数在 forward
-    图中不存在、永远拿不到梯度，DDP 会报
-    "Expected to have finished reduction ... parameters that were not used"。
-    requires_grad=False 的参数不进入 DDP bucket，可彻底解决该问题，且比
-    find_unused_parameters=True 没有额外开销。
+    features_only + out_indices=(0,1,2) only goes up to 1/8 features, but timm still builds
+    deeper transitions (incre_modules) and the stage4 fusion layer; these parameters do not exist
+    in the forward graph and never receive gradients, so DDP reports
+    "Expected to have finished reduction ... parameters that were not used".
+    Parameters with requires_grad=False do not enter DDP buckets, which fully solves the problem,
+    and has no extra overhead compared to find_unused_parameters=True.
     """
     frozen: list[str] = []
     with torch.enable_grad():
         for p in hrnet_model.parameters():
             p.requires_grad_(True)
             p.grad = None
-        # 64x64：HRNet 最深下采样 1/32 -> 2x2，可走完整条 forward
+        # 64x64: HRNet deepest downsample 1/32 -> 2x2, the whole forward pass can run
         dummy = torch.zeros(1, 3, 64, 64)
         outs = hrnet_model(dummy)
         loss = sum(o.sum() for o in outs)
@@ -94,7 +94,7 @@ class HRNetPretrained_8_1_align(nn.Module):
             out_indices=(0, 1, 2),  # 1/2, 1/4, 1/8
         )
         if pretrained:
-            # 解析权重路径：env > config > HF cache；都没有则让 timm 自动下载
+            # Resolve weights path: env > config > HF cache; if none, let timm auto-download
             path = None
             env_ckpt = os.environ.get("ELOFTR_HRNET_CKPT")
             if env_ckpt and Path(env_ckpt).is_file():
@@ -108,7 +108,7 @@ class HRNetPretrained_8_1_align(nn.Module):
                 _load_weights(self.hrnet, path)
             else:
                 logger.info(
-                    "[HRNetPretrained] 本地未找到权重，通过 timm 自动下载 "
+                    "[HRNetPretrained] No local weights found, auto-downloading via timm "
                     "hrnet_w32.ms_in1k ..."
                 )
                 self.hrnet = timm.create_model(
@@ -116,12 +116,12 @@ class HRNetPretrained_8_1_align(nn.Module):
                     out_indices=(0, 1, 2),
                 )
 
-        # 冻结不产出所请求特征的死分支（DDP 要求每个可训练参数都参与反传）
+        # Freeze dead branches that do not produce the requested features (DDP requires every trainable param to be used in backward)
         frozen = _freeze_dead_branches(self.hrnet)
         if frozen:
             logger.info(
-                f"[HRNetPretrained] 冻结 {len(frozen)} 个不参与 1/2/1/4/1/8 "
-                f"特征输出的参数（如 {frozen[0]} 等），避免 DDP unused-parameter 报错"
+                f"[HRNetPretrained] Frozen {len(frozen)} parameters that do not participate in the 1/2/1/4/1/8 "
+                f"feature outputs (e.g. {frozen[0]}), avoiding the DDP unused-parameter error"
             )
 
         # grayscale: first conv is typically conv1 3->64 stride2

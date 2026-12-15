@@ -58,8 +58,9 @@ from sam3_overlap_recovery import (
 )
 from sam3.model_builder import build_sam3_video_model
 
-# 权重解析：全项目统一走 checkpoint_resolver，与 GUI 共用同一套优先级
-# （SAM3_CHECKPOINT 环境变量 → <repo>/checkpoints/sam3.pt → modelscope 缓存）
+# Checkpoint resolution: the whole project goes through checkpoint_resolver, sharing
+# the same priority order with the GUI
+# (SAM3_CHECKPOINT env var -> <repo>/checkpoints/sam3.pt -> modelscope cache)
 from checkpoint_resolver import resolve_sam3_ckpt
 checkpoint_path = str(resolve_sam3_ckpt()[0])
 fps = int(os.environ.get("SAM3_FPS", "50"))
@@ -478,8 +479,9 @@ def _load_points_json(json_path: str) -> None:
     id_points = {int(k): np.array(v, dtype=np.float32) for k, v in pts.items()}
     ALL_IDS = sorted(id_points)
     if len(ALL_IDS) < 2:
-        # 单只动物：两两 collapse / 早期预警等成对逻辑本来就不会触发，
-        # 逐 ID 的 vanish / anomaly 恢复仍可用，不能因此拒绝运行。
+        # Single animal: pairwise logic such as pairwise collapse / early warning never
+        # triggers anyway, yet per-ID vanish / anomaly recovery still works, so this
+        # must not block the run.
         print(f"Single-ID points.json ({ALL_IDS}); pairwise recovery disabled")
     if "ann_frame_idx" in data:
         ann_frame_idx = int(data["ann_frame_idx"])
@@ -794,10 +796,11 @@ def main() -> None:
     print("Inference state ready")
     predictor.clear_all_points_in_video(inference_state)
 
-    # SAM3_SEED_NEG: 初始帧负点取法
-    #   full     = 其他 ID 的全部种子点作负点 (默认, 现状行为)
-    #   centroid = 原版脚本方法: 每个其他 ID 1 个质心负点 + 4 个皿角负点(内缩18px)
-    #   none     = 不取任何负点, 仅正点
+    # SAM3_SEED_NEG: negative-point strategy on the initial frame
+    #   full     = use all seed points of the other IDs as negatives (default, current behavior)
+    #   centroid = legacy script method: 1 centroid negative per other ID + 4 dish-corner
+    #              negatives (inset by 18px)
+    #   none     = no negatives at all, positives only
     seed_neg = os.environ.get("SAM3_SEED_NEG", "full").strip().lower()
     print(f"\nSeeding {len(id_points)} IDs on frame {ann_frame_idx} (seed_neg={seed_neg})...")
     init_masks = {}
@@ -844,7 +847,7 @@ def main() -> None:
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    # SAM3_REFINE_INIT=0 可关闭 frame-0 初始精修 (默认开启)
+    # SAM3_REFINE_INIT=0 disables frame-0 initial refinement (enabled by default)
     refine_init = os.environ.get("SAM3_REFINE_INIT", "1").strip().lower() not in ("0", "false", "off")
     if refine_init:
         print("Refining frame-0 masks if bright bedding spill detected...")

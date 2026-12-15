@@ -1,18 +1,22 @@
-"""自动推荐推理起始锚帧。
+"""Automatically recommend an anchor frame to start inference from.
 
-两种打分策略，可独立选择：
-  - geom  : 纯几何规则，只看 mask 形状（elong/solidity/bend/eccentricity 等
-           12 个特征），z-score 加权。零 GPU 成本，mouse 约 10s。
-  - dense : 先用 geom 粗筛出候选帧（top 30），再按插件 dense_rank_testlike.py
-           的默认语义打分：在 mask PCA 主轴上采 n_points 个查询点，与 n_refs 个
-           均匀抽取的参考帧做 query-based 匹配，统计对齐到采样点 align_thr 内的
-           匹配数，score = z(匹配数) + 0.5 * z(mean conf)。
+Two scoring strategies, selectable independently:
+  - geom  : pure geometric rules, uses only mask shape (elong/solidity/bend/
+           eccentricity etc., 12 features), z-score weighted. Zero GPU cost,
+           about 10s on mouse data.
+  - dense : first pre-screen candidate frames with geom (top 30), then score them
+           with the default semantics of plugin dense_rank_testlike.py: sample
+           n_points query points on the mask PCA principal axis, run query-based
+           matching against n_refs uniformly picked reference frames, count matches
+           aligned within align_thr of the sampled points,
+           score = z(n_matches) + 0.5 * z(mean conf).
 
-插件来源：softgate_infer_pack_0906
-  01_softgate/select_anchor_unsupervised.py  — 几何特征 + score 合成
-  01_softgate/dense_rank_testlike.py          — dense reference 打分
-这里已按 trackanypoint 目录结构做了适配，不依赖插件里的 materialize_testlike
-目录，直接从我们的 per-id SAM3 mask（frame_XXXXXX_id_Y.png）读数据。
+Plugin source: softgate_infer_pack_0906
+  01_softgate/select_anchor_unsupervised.py  — geometric features + score fusion
+  01_softgate/dense_rank_testlike.py          — dense reference scoring
+This version has been adapted to the mutracker directory layout and does not
+depend on the plugin's materialize_testlike directory; it reads data directly from
+our per-id SAM3 masks (frame_XXXXXX_id_Y.png).
 """
 from __future__ import annotations
 
@@ -28,14 +32,15 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
-# inference 模块在仓库根 inference/ 子目录，加到 sys.path 才能 import
+# The inference module lives in the inference/ subdirectory of the repo root;
+# it must be added to sys.path to be importable
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 for _d in (str(_REPO_ROOT), str(_REPO_ROOT / "inference")):
     if _d not in sys.path:
         sys.path.insert(0, _d)
 
 
-# ── 帧与 mask 命名 ────────────────────────────────────────────────────────────
+# ── Frame and mask naming ─────────────────────────────────────────────────────
 
 _FRAME_EXTS = {".png", ".jpg", ".jpeg", ".bmp"}
 _MASK_RE = re.compile(r"^frame_(\d+)_id_(\d+)\.png$")
@@ -43,16 +48,18 @@ _NUM_RE = re.compile(r"^0*(\d+)$")
 
 
 def frame_sort_key(p: Path):
-    """与 sam3_kit.collect_frame_files 一致：按帧号的数值排序。"""
+    """Consistent with sam3_kit.collect_frame_files: sort numerically by frame number."""
     m = _NUM_RE.fullmatch(p.stem)
     return (0, int(m.group(1)), p.name) if m else (1, 0, p.name)
 
 
 def list_frames(frames_dir: Path) -> List[Path]:
-    """列出参与分割/选锚的帧，顺序与 mask 文件名里的 frame_XXXXXX 索引一致。
+    """List the frames used for segmentation / anchor selection, in the same order
+    as the frame_XXXXXX index in mask filenames.
 
-    只收纯数字命名的图（sam3_kit.collect_frame_files 同样只收 stem.isdigit()），
-    并按数值排序：mask 的 frame_idx 是「排序位置」，不是文件名里的数字。
+    Only images with purely numeric names are collected (sam3_kit.collect_frame_files
+    also only takes stem.isdigit()), and they are sorted numerically: the mask's
+    frame_idx is the "sorted position", not the number in the filename.
     """
     return sorted((p for p in frames_dir.iterdir()
                    if p.is_file() and p.suffix.lower() in _FRAME_EXTS
@@ -70,7 +77,7 @@ def list_masks_by_frame(masks_dir: Path, ids: List[int], frame_mask_idx: int) ->
 
 
 def union_mask(masks_dir: Path, ids: List[int], frame_mask_idx: int) -> Optional[np.ndarray]:
-    """单帧所有 ID 的 mask union（uint8 0/1）。没有 mask 返回 None。"""
+    """Union of all ID masks for a single frame (uint8 0/1). Returns None if there is no mask."""
     union: Optional[np.ndarray] = None
     for oid in ids:
         p = masks_dir / f"frame_{frame_mask_idx:06d}_id_{oid}.png"
@@ -84,13 +91,15 @@ def union_mask(masks_dir: Path, ids: List[int], frame_mask_idx: int) -> Optional
     return union
 
 
-# ── 纯几何特征（源自 select_anchor_unsupervised.py） ────────────────────────────
+# ── Pure geometric features (from select_anchor_unsupervised.py) ──────────────
 
 def mask_feats(m: np.ndarray) -> Optional[Dict[str, float]]:
-    """单帧 union mask 的几何特征，逐项与插件 select_anchor_unsupervised.py:mask_feats 一致。
+    """Geometric features of a single frame's union mask, matching plugin
+    select_anchor_unsupervised.py:mask_feats item by item.
 
-    mask 取外轮廓里面积最大的一条（原版行为），不合并多连通分量；
-    contrast / dark_mean / bbox_aspect 由 image_extra_feats 在全图上补。
+    The mask uses the largest-area outer contour (original behavior) without
+    merging multiple connected components; contrast / dark_mean / bbox_aspect are
+    filled in on the full image by image_extra_feats.
     """
     m = (np.asarray(m) > 0).astype(np.uint8) * 255
     cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -122,7 +131,8 @@ def mask_feats(m: np.ndarray) -> Optional[Dict[str, float]]:
     axis_len = float(proj.max() - proj.min())
     occupy = float((m > 0).mean())
 
-    # 骨架弯折：先把外轮廓 approxPolyDP 简化，再看相邻向量的方向变化
+    # Skeleton bending: simplify the outer contour with approxPolyDP first, then
+    # look at direction changes of adjacent vectors
     c2 = cv2.approxPolyDP(c, 1.5, True).reshape(-1, 2).astype(np.float64)
     if len(c2) >= 3:
         vv = np.diff(c2, axis=0, append=c2[:1])
@@ -157,7 +167,7 @@ def mask_feats(m: np.ndarray) -> Optional[Dict[str, float]]:
         "skinny": skinny,
         "occupy": occupy,
         "defect_depth": defect_depth,
-        # 由 image_extra_feats 补
+        # Filled in by image_extra_feats
         "contrast": 0.0,
         "dark_mean": 0.0,
         "bbox_aspect": 1.0,
@@ -165,7 +175,7 @@ def mask_feats(m: np.ndarray) -> Optional[Dict[str, float]]:
 
 
 def image_extra_feats(img: np.ndarray, pct: float = 28.0) -> Dict[str, float]:
-    """整帧暗区统计（原版 image_extra_feats）：contrast / dark_mean / bbox_aspect。"""
+    """Whole-frame dark-region statistics (original image_extra_feats): contrast / dark_mean / bbox_aspect."""
     thr = np.percentile(img, pct)
     pix = img[img < thr].astype(np.float32)
     out = {"contrast": 0.0, "dark_mean": 0.0, "bbox_aspect": 1.0}
@@ -180,7 +190,8 @@ def image_extra_feats(img: np.ndarray, pct: float = 28.0) -> Dict[str, float]:
     return out
 
 
-# expanded 默认权重（选帧不用 RMSE；与插件 EXPANDED_WEIGHTS 完全一致）
+# expanded default weights (frame selection does not use RMSE; exactly matches the
+# plugin's EXPANDED_WEIGHTS)
 EXPANDED_WEIGHTS = {
     "abs": 1.0,
     "elong": 0.2,
@@ -209,11 +220,12 @@ def _upper_med_mu(elong: np.ndarray):
 
 
 def score_rows(rows: List[Dict[str, float]], method: str = "expanded") -> List[float]:
-    """把每行特征 dict 合成一个标量分数（分数越高越像好锚帧）。
+    """Fuse each row's feature dict into a scalar score (higher means more likely a good anchor frame).
 
-    规则逐项照抄插件 select_anchor_unsupervised.py:score_rows：
-      - expanded（默认）: 12 维加权 z-score，μ 取 elong 上半中位数
-      - sweet_upper_med  : -z(|elong-μ|) + 0.5*z(sol) - 0.5*z(bend)
+    Rules copied item by item from plugin select_anchor_unsupervised.py:score_rows:
+      - expanded (default): 12-dim weighted z-score, with mu taken as the upper
+        median of elong
+      - sweet_upper_med   : -z(|elong-mu|) + 0.5*z(sol) - 0.5*z(bend)
     """
     if not rows:
         return []
@@ -270,9 +282,11 @@ def compute_geom_rows(
     workers: int = 8,
     progress: Optional[Callable[[str, int, int], None]] = None,
 ) -> List[Dict[str, Any]]:
-    """纯几何选锚：逐帧算特征与分数，按分数降序返回全部帧（不截断）。
+    """Pure geometric anchor selection: compute features and scores per frame, return
+    all frames sorted by descending score (no truncation).
 
-    progress(label, cur, total): 可选进度回调；每处理约 1% 的帧调用一次。
+    progress(label, cur, total): optional progress callback; called about once every
+    1% of frames processed.
     """
     frame_files = list_frames(frames_dir)
     if not frame_files:
@@ -284,10 +298,11 @@ def compute_geom_rows(
     counter = {"n": 0}
     counter_lock = threading.Lock()
 
-    # 预扫：每帧 union mask + gray 图（线程池并发）
+    # Pre-scan: union mask + gray image for each frame (concurrent via thread pool)
     def collect(idx: int) -> Optional[Tuple[int, np.ndarray, Optional[np.ndarray]]]:
-        # mask 文件名索引 = 帧目录排序位置（SAM3 propagate 的 frame_idx 就是这样命名的），
-        # 与帧文件自身从 0 还是 1 开始无关，不能加 frame_index_offset。
+        # The mask filename index equals the sorted position in the frame directory
+        # (that is how SAM3 propagate names frame_idx), independent of whether frame
+        # files start at 0 or 1, so frame_index_offset must not be added.
         union = union_mask(masks_dir, ids, idx)
         gray = None if union is None else cv2.imread(str(frame_files[idx]), cv2.IMREAD_GRAYSCALE)
         with counter_lock:
@@ -297,10 +312,12 @@ def compute_geom_rows(
             progress("Scanning frame geometry", done, total)
         return None if union is None else (idx, union, gray)
 
-    # 有界预读：线程池里最多同时解码 prefetch 帧（约 workers*4 张图），
-    # 主循环拿到一帧就立刻算特征并释放数组。
-    # 旧写法 list(ex.map(...)) 会把全部帧的 gray + union mask 同时留在内存里，
-    # 1.5 万帧时约 90 GB+（每帧 ~6 MB），足以把整台服务器的内存打爆。
+    # Bounded prefetch: the thread pool decodes at most `prefetch` frames at a time
+    # (roughly workers*4 images), and the main loop computes features and releases
+    # arrays as soon as one frame arrives.
+    # The old form list(ex.map(...)) kept gray + union mask of all frames in memory
+    # at once, which is ~90 GB+ for 15k frames (~6 MB each) and could blow up the
+    # whole server's memory.
     def _iter_results():
         with ThreadPoolExecutor(max_workers=workers) as ex:
             q = deque()
@@ -340,7 +357,7 @@ def compute_geom_rows(
 
 
 def top_entries(rows: List[Dict[str, Any]], top_n: int = 5) -> List[Dict[str, Any]]:
-    """把（已按分数降序的）特征行截成返回给前端的 top_n 条目。"""
+    """Truncate the (already score-descending) feature rows into the top_n entries returned to the frontend."""
     out = []
     for r in rows[:top_n]:
         entry = {"frame_idx": int(r["_frame_idx"]), "score": float(r["score"])}
@@ -360,23 +377,26 @@ def suggest_anchor_geom(
     workers: int = 8,
     progress: Optional[Callable[[str, int, int], None]] = None,
 ) -> List[Dict[str, Any]]:
-    """纯几何选锚（与插件 expanded 规则严格一致）。返回 top_n 推荐，按分数降序。"""
+    """Pure geometric anchor selection (strictly matching the plugin's expanded rules). Returns the top_n recommendations, in descending score order."""
     rows = compute_geom_rows(frames_dir, masks_dir, ids,
                              skip_every=skip_every, workers=workers, progress=progress)
     return top_entries(rows, top_n)
 
 
-# ── 选锚结果缓存 ──────────────────────────────────────────────────────────────
-# 几何选锚要逐帧读 mask + 原图，mouse 级数据（15000 帧 × 5 ID）要十几分钟。
-# 结果只取决于帧目录 / mask 目录的内容与 ID 列表，所以按「目录 mtime + ID」
-# 做签名落到磁盘：同一份分割产物下重复点推荐直接命中，不再重算。
+# ── Anchor selection result cache ─────────────────────────────────────────────
+# Geometric anchor selection reads a mask + original image per frame, which takes
+# a dozen-plus minutes for mouse-scale data (15000 frames x 5 IDs).
+# The result depends only on the contents of the frames / masks directories and
+# the ID list, so a signature of "directory mtime + IDs" is persisted to disk:
+# repeated requests over the same segmentation artifacts hit the cache directly
+# and are not recomputed.
 
 CACHE_VERSION = 1
 
 
 def geom_cache_signature(frames_dir: Path, masks_dir: Path,
                          ids: List[int]) -> Dict[str, Any]:
-    """几何选锚结果的失效签名（目录内容或 ID 变化都会换签名）。"""
+    """Invalidation signature of geometric anchor results (changing directory contents or IDs changes the signature)."""
     def _mtime(p: Path) -> int:
         try:
             return int(p.stat().st_mtime_ns)
@@ -396,7 +416,7 @@ def geom_cache_signature(frames_dir: Path, masks_dir: Path,
 
 
 def load_geom_cache(path: Path, signature: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
-    """读缓存；签名不一致（产物变了）返回 None。"""
+    """Read the cache; returns None if the signature does not match (artifacts changed)."""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -411,7 +431,7 @@ def load_geom_cache(path: Path, signature: Dict[str, Any]) -> Optional[List[Dict
 
 def save_geom_cache(path: Path, signature: Dict[str, Any],
                     rows: List[Dict[str, Any]]) -> None:
-    """原子写缓存；失败静默（缓存只是加速，不影响功能）。"""
+    """Atomically write the cache; failures are silent (the cache only speeds things up, it does not affect functionality)."""
     p = Path(path)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -423,10 +443,10 @@ def save_geom_cache(path: Path, signature: Dict[str, Any],
         pass
 
 
-# ── Dense reference 打分（源自 dense_rank_testlike.py） ─────────────────────────
+# ── Dense reference scoring (from dense_rank_testlike.py) ─────────────────────
 
 def _prepare_model(cfg_path: Path, ckpt_path: Path, device: str = "cuda"):
-    """加载 EloFTR matcher。复用 inference 脚本同样的 PL_LoFTR + config.merge_from_file。"""
+    """Load the EloFTR matcher. Reuses the same PL_LoFTR + config.merge_from_file as the inference scripts."""
     import torch  # noqa: F401
     from src.config.default import get_cfg_defaults
     from src.lightning.lightning_loftr_rmse import PL_LoFTR
@@ -442,7 +462,7 @@ def _prepare_model(cfg_path: Path, ckpt_path: Path, device: str = "cuda"):
 
 
 def _uniform_pick(n: int, k: int) -> List[int]:
-    """在 0..n-1 上均匀抽 k 个索引（与插件 uniform_pick 一致）。"""
+    """Uniformly pick k indices from 0..n-1 (matching the plugin's uniform_pick)."""
     if k >= n:
         return list(range(n))
     if k <= 1:
@@ -451,7 +471,7 @@ def _uniform_pick(n: int, k: int) -> List[int]:
 
 
 def _sample_xy_random(mask: Optional[np.ndarray], n: int, rng, size: Tuple[int, int]) -> np.ndarray:
-    """mask 内均匀随机采 n 个点；无 mask 时退化为规则网格。"""
+    """Uniformly sample n random points inside the mask; falls back to a regular grid when there is no mask."""
     w, h = size
     if mask is not None:
         ys, xs = np.where(mask == 255)
@@ -470,7 +490,7 @@ def _sample_xy_random(mask: Optional[np.ndarray], n: int, rng, size: Tuple[int, 
 
 
 def _sample_xy_axis(mask: Optional[np.ndarray], n: int, size: Tuple[int, int]) -> np.ndarray:
-    """沿 mask PCA 主轴等距采点（头尾方向的关键点链），与插件 sample_xy_axis 一致。"""
+    """Sample points at equal spacing along the mask PCA principal axis (the head-to-tail keypoint chain), matching the plugin's sample_xy_axis."""
     if mask is None:
         return _sample_xy_random(None, n, np.random.default_rng(0), size)
     m = (mask > 127).astype(np.uint8)
@@ -497,7 +517,7 @@ def _sample_xy_axis(mask: Optional[np.ndarray], n: int, size: Tuple[int, int]) -
 
 def _count_axis_kpt_matches(batch: Dict[str, Any], b: int, kpts: np.ndarray,
                             align_thr: float) -> Tuple[int, float]:
-    """统计第 b 个样本上落在采样点 align_thr 内的匹配数与其 mean mconf。"""
+    """Count, for sample b, the matches falling within align_thr of the sampled points and their mean mconf."""
     mk0 = batch.get("mkpts0_f")
     mconf = batch.get("mconf")
     bids = batch.get("m_bids")
@@ -537,12 +557,13 @@ def suggest_anchor_dense(
     seed: int = 0,
     progress: Optional[Callable[[str, int, int], None]] = None,
 ) -> List[Dict[str, Any]]:
-    """Dense 选锚：几何粗筛候选 + EloFTR 参考帧匹配打分。
+    """Dense anchor selection: geometric coarse screening of candidates + EloFTR reference-frame matching scores.
 
-    打分细节与插件 dense_rank_testlike.py 的默认配置对齐：
-    sample_mode=axis / score_mode=axis_kpts / n_points=12 / align_thr=8 / n_refs=10。
+    Scoring details align with the plugin dense_rank_testlike.py default configuration:
+    sample_mode=axis / score_mode=axis_kpts / n_points=12 / align_thr=8 / n_refs=10.
 
-    progress(label, cur, total): 可选进度回调（粗筛逐帧 + 打分逐候选帧）。
+    progress(label, cur, total): optional progress callback (coarse screening per
+    frame + scoring per candidate frame).
     """
     import torch
     from pathlib import Path as _Path
@@ -554,7 +575,8 @@ def suggest_anchor_dense(
     if progress is not None:
         progress("Pre-screening candidate frames", 0, 0)
     N = len(frame_files)
-    # 候选帧：先用几何方法粗筛 → 前 30 个高分帧当候选（每 ~50 帧抽一帧）
+    # Candidate frames: coarse geometric screening first -> top 30 highest-scoring
+    # frames become candidates (sampling one frame every ~50)
     geom_top = suggest_anchor_geom(
         frames_dir, masks_dir, ids, top_n=60,
         skip_every=max(1, N // 200),
@@ -564,7 +586,7 @@ def suggest_anchor_dense(
     if not candidates:
         return []
 
-    # 参考帧：在候选里均匀抽 n_refs 个（与插件 uniform_pick 一致）
+    # Reference frames: uniformly pick n_refs of the candidates (matching the plugin's uniform_pick)
     idxs = _uniform_pick(len(candidates), n_refs)
     refs = ref_frames if ref_frames else [candidates[i] for i in idxs]
     rng = np.random.default_rng(seed)
@@ -574,7 +596,7 @@ def suggest_anchor_dense(
     model = _prepare_model(_Path(cfg_path), _Path(ckpt_path), device)
 
     def _testlike(idx: int) -> Tuple[np.ndarray, Optional[np.ndarray]]:
-        """构造 idx 帧的 testlike（blackout + bg_mean + edge）与其 union mask。"""
+        """Build the testlike image for frame idx (blackout + bg_mean + edge) and its union mask."""
         import multimouse_match_anchor_to_all_frames as inf
         gray = cv2.imread(str(frame_files[idx]), cv2.IMREAD_GRAYSCALE)
         frame_mask_idx = idx
@@ -586,7 +608,7 @@ def suggest_anchor_dense(
             if not mp.is_file():
                 continue
             cur_m = inf.read_mask_bin(mp)
-            # blackout 其他鼠
+            # blackout the other mice
             for oid2 in ids:
                 if oid2 == oid:
                     continue
@@ -610,8 +632,10 @@ def suggest_anchor_dense(
 
     rows: List[Dict[str, Any]] = []
     dev = torch.device(device)
-    # 与插件一致：查询点取 mask 主轴上的 n_points 个点（每帧用各自 mask 采样），
-    # 匹配结果按 query-based 语义回填，再统计落在采样点 align_thr 内的匹配数。
+    # Same as the plugin: query points are n_points samples on the mask principal
+    # axis (each frame sampled with its own mask), matching results are back-filled
+    # with query-based semantics, then matches within align_thr of the sampled
+    # points are counted.
     cache: Dict[int, Tuple[np.ndarray, Optional[np.ndarray]]] = {}
 
     def _prep(idx: int) -> Tuple[torch.Tensor, Optional[np.ndarray]]:
@@ -655,7 +679,7 @@ def suggest_anchor_dense(
 
     if not rows:
         return []
-    # 与插件一致：score = z(匹配数) + 0.5 * z(mean conf)
+    # Same as the plugin: score = z(n_matches) + 0.5 * z(mean conf)
     n_arr = np.array([r["n_matches"] for r in rows], dtype=np.float64)
     c_arr = np.array([r["mean_conf"] for r in rows], dtype=np.float64)
     scores = ((n_arr - n_arr.mean()) / (n_arr.std() + 1e-8)
@@ -667,9 +691,10 @@ def suggest_anchor_dense(
 
 
 def _main() -> int:
-    """Dense 选锚的 CLI 入口。
+    """CLI entry point for dense anchor selection.
 
-    Web 服务跑在无 torch 的环境，dense 由本脚本在流水线环境里以子进程执行。
+    The web service runs in an environment without torch, so dense is executed by
+    this script as a subprocess inside the pipeline environment.
     """
     import argparse
     import json
@@ -682,16 +707,17 @@ def _main() -> int:
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--top-n", type=int, default=5)
     ap.add_argument("--device", default="cuda")
-    ap.add_argument("--n-refs", type=int, default=10, help="参考帧数量")
-    ap.add_argument("--n-points", type=int, default=12, help="mask 主轴采样点数")
-    ap.add_argument("--align-thr", type=float, default=8.0, help="匹配点对齐像素阈值")
+    ap.add_argument("--n-refs", type=int, default=10, help="number of reference frames")
+    ap.add_argument("--n-points", type=int, default=12, help="number of sample points on the mask principal axis")
+    ap.add_argument("--align-thr", type=float, default=8.0, help="pixel threshold for aligning matched points")
     ap.add_argument("--sample-mode", default="axis", choices=["axis", "random"])
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="", help="write JSON here instead of stdout")
     a = ap.parse_args()
 
     def _emit(label: str, cur: int, total: int) -> None:
-        # Web 后端以子进程执行本脚本，按行解析 stderr 更新进度条
+        # The web backend runs this script as a subprocess and parses stderr line by
+        # line to update the progress bar
         print(f"[anchor] {label} {cur}/{total}", file=sys.stderr, flush=True)
 
     ids = [int(x) for x in a.ids.split(",") if x.strip()]

@@ -155,8 +155,8 @@ def compute_supervision_coarse_ours(data, config):
       batch = {
       'image0': Tensor,    # shape: [B, 832, 832]
       'image1': Tensor,    # shape: [B, 832, 832]
-      'keypoints0': List[Tensor],  # 长度为 B 的列表，每个元素形状 [N_i, 2]
-      'keypoints1': List[Tensor],  # 长度为 B 的列表，每个元素形状 [N_i, 2]
+      'keypoints0': List[Tensor],  # list of length B, each element has shape [N_i, 2]
+      'keypoints1': List[Tensor],  # list of length B, each element has shape [N_i, 2]
   }
     """
     if config['LOFTR']['COARSE'].get('SPARSE_QUERY', False):
@@ -173,7 +173,7 @@ def compute_supervision_coarse_ours(data, config):
     b_ids=[]
     i_ids=[]
     j_ids=[]
-    kpt_indices=[]  # 记录每个spv对应原始keypoints中的索引
+    kpt_indices=[]  # records the index of each spv entry in the original keypoints
     kpt0=data['keypoints0']
     kpt1=data['keypoints1']
     assert len(kpt0)==len(kpt1), "batch size unequal"
@@ -190,28 +190,28 @@ def compute_supervision_coarse_ours(data, config):
             p0_rounded = traditional_round(p0_scaled).long()
             p1_rounded = traditional_round(p1_scaled).long()
 
-            # 添加 coarse grid 边界检查
+            # Add coarse grid boundary check
             if (p0_rounded[0] < 0 or p0_rounded[0] >= w0 or
                 p0_rounded[1] < 0 or p0_rounded[1] >= h0 or
                 p1_rounded[0] < 0 or p1_rounded[0] >= w1 or
                 p1_rounded[1] < 0 or p1_rounded[1] >= h1):
-                continue  # 跳过越界的关键点
+                continue  # Skip out-of-bounds keypoints
 
             i_ids.append(int(p0_rounded[0] + p0_rounded[1] * w0))
             j_ids.append(int(p1_rounded[0] + p1_rounded[1] * w1))
             b_ids.append(i)
-            kpt_indices.append(j)  # 记录在该batch的keypoints中的索引
+            kpt_indices.append(j)  # Record the index within this batch's keypoints
     i_ids_tensor = torch.tensor(i_ids, dtype=torch.long, device=device)
     j_ids_tensor = torch.tensor(j_ids, dtype=torch.long, device=device)
     b_ids_tensor = torch.tensor(b_ids, dtype=torch.long, device=device)
     kpt_indices_tensor = torch.tensor(kpt_indices, dtype=torch.long, device=device)
 
-    # 调试输出
+    # Debug output
     # from loguru import logger
-    # logger.info(f"[Supervision] 生成了 {len(i_ids)} 个GT匹配")
-    # logger.info(f"[Supervision] Coarse grid大小: img0={h0}x{w0}, img1={h1}x{w1}")
+    # logger.info(f"[Supervision] generated {len(i_ids)} GT matches")
+    # logger.info(f"[Supervision] Coarse grid size: img0={h0}x{w0}, img1={h1}x{w1}")
     # if len(i_ids) > 0:
-    #     logger.info(f"[Supervision] 前3个匹配: i_ids={i_ids[:3]}, j_ids={j_ids[:3]}")
+    #     logger.info(f"[Supervision] first 3 matches: i_ids={i_ids[:3]}, j_ids={j_ids[:3]}")
 
     conf_matrix_gt[b_ids_tensor, i_ids_tensor, j_ids_tensor] = 1
     data.update(
@@ -220,7 +220,7 @@ def compute_supervision_coarse_ours(data, config):
             'spv_b_ids': b_ids_tensor,
             'spv_i_ids': i_ids_tensor,
             'spv_j_ids': j_ids_tensor,
-            'spv_kpt_indices': kpt_indices_tensor  # 新增:原始keypoint索引
+            'spv_kpt_indices': kpt_indices_tensor  # Added: original keypoint indices
         }
     )
 
@@ -380,12 +380,12 @@ def compute_supervision_fine_ours(data, config, logger=None):
     device = data['image0'].device
     N, _, H0, W0 = data['image0'].shape
 
-    # 获取 coarse-level 匹配
+    # Get coarse-level matches
     b_ids, i_ids, j_ids = data['b_ids'], data['i_ids'], data['j_ids']
     m = b_ids.shape[0]
 
     if m == 0:
-          # 没有 coarse 匹配
+          # No coarse matches
         data.update({
           'conf_matrix_f_gt': torch.zeros(m, WW, WW, device=device),
           'expec_f': torch.zeros(1, 2, device=device),
@@ -405,43 +405,43 @@ def compute_supervision_fine_ours(data, config, logger=None):
         dim=1
     ).float()  # [M', 2]
 
-    mkpts0_c = mkpts0_c_grid * scale_c  # [M', 2] - coarse匹配点的像素坐标
+    mkpts0_c = mkpts0_c_grid * scale_c  # [M', 2] - pixel coordinates of coarse match points
     mkpts1_c = mkpts1_c_grid * scale_c  # [M', 2]
 
-    # 获取 GT keypoints
+    # Get GT keypoints
     kpt0 = data['keypoints0']  # List[Tensor[N_i, 2]]
     kpt1 = data['keypoints1']  # List[Tensor[N_i, 2]]
 
     kpt_ids=data['gt_kpt_ids']#b_ids and kpt_ids can define a gt. kpt0[b_ids][kpt_ids]
 
-    # 存储结果
+    # Store results
     m_ids_list = []
     i_ids_list = []
     j_ids_di_list = []
     j_ids_dj_list = []
     expec_f_gt_list = []
     # loguru_logger.info(f"all match num: {m}")
-    # 遍历每个 coarse 匹配
+    # Iterate over each coarse match
     for idx in range(m):
         b_id = b_ids[idx].item()
         kpt_id=kpt_ids[idx].item()
 
-        # Coarse 匹配点的像素坐标（窗口参考点）
+        # Pixel coordinates of the coarse match point (window reference point)
         anchor0_px = mkpts0_c[idx]  # [2] - (x, y)
         anchor1_px = mkpts1_c[idx]  # [2] - (x, y)
 
-        # 窗口大小（像素）
+        # Window size (pixels)
         window_size_px_0 = W * scale
         window_size_px_1 = W * scale
 
-        # 计算窗口中心（用于范围检查）
-        # 窗口覆盖 [anchor, anchor+window_size)
+        # Compute window center (used for range checks)
+        # The window covers [anchor, anchor+window_size)
         center0_px = anchor0_px
         center1_px = anchor1_px
         half_window_0 = window_size_px_0 / 2
         half_window_1 = window_size_px_1 / 2
 
-        # 获取该 batch 的 GT keypoints
+        # Get the GT keypoints of this batch
         gt_kpt0 = kpt0[b_id][kpt_id]  # [N_gt, 2] - (x, y)
         gt_kpt1 = kpt1[b_id][kpt_id]  # [N_gt, 2] - (x, y)
 
@@ -463,11 +463,11 @@ def compute_supervision_fine_ours(data, config, logger=None):
             (gt_kpt1[1] < center1_px[1] + half_window_1)
         )
 
-        # 两个窗口都要在范围内
+        # Both windows must be within range
         valid_matches = in_window0 & in_window1
 
         if not valid_matches.any():
-            continue  # 没有 GT 点在两个窗口内，跳过
+            continue  # No GT point is inside both windows, skip
         else:
             gt_pt0 = gt_kpt0  # [2] - (x, y)
             gt_pt1 = gt_kpt1  # [2] - (x, y)
@@ -476,41 +476,41 @@ def compute_supervision_fine_ours(data, config, logger=None):
             rel_pt0_px = gt_pt0 - anchor0_px  # [2]
             rel_pt1_px = gt_pt1 - anchor1_px  # [2]
 
-            # 转换为 fine-level 窗口坐标系
-            # 窗口坐标系: [0, W) × [0, W)
-            # 由于 LoFTR 使用中心化的 grid (- W//2 + 0.5)
-            # 我们需要与之对应，将坐标转换为以窗口中心为参考
+            # Convert to fine-level window coordinates
+            # Window coordinate system: [0, W) × [0, W)
+            # Since LoFTR uses a centered grid (- W//2 + 0.5)
+            # we must match it by converting coordinates with the window center as reference
             rel_pt0_f = rel_pt0_px / scale  +W//2- 0.5  # [2]
             rel_pt1_f = rel_pt1_px / scale  +W//2- 0.5  # [2]
 
-            # 或者使用方法2: 直接使用窗口中心作为参考（等价但更直观）
+            # Alternatively, method 2: use the window center directly as the reference (equivalent but more intuitive)
             # rel_pt0_px_center = gt_pt0 - center0_px
             # rel_pt0_f = rel_pt0_px_center / scalef0[idx] + W // 2 - 0.5
 
-            # 四舍五入得到离散位置
+            # Round to obtain discrete positions
             rel_pt0_f_round = traditional_round(rel_pt0_f).long()  # [2]
             rel_pt1_f_round = traditional_round(rel_pt1_f).long()  # [2]
 
-            # 检查是否在窗口范围内 [0, W)
+            # Check whether it is inside the window range [0, W)
             if (rel_pt0_f_round[0] < 0 or rel_pt0_f_round[0] >= W or
                 rel_pt0_f_round[1] < 0 or rel_pt0_f_round[1] >= W or
                 rel_pt1_f_round[0] < 0 or rel_pt1_f_round[0] >= W or
                 rel_pt1_f_round[1] < 0 or rel_pt1_f_round[1] >= W):
-                continue  # 超出窗口范围
+                continue  # Out of the window range
 
-            # 计算索引
-            # i_id_f: 窗口0中的一维位置（0-63）
+            # Compute indices
+            # i_id_f: 1-D position in window0 (0-63)
             i_id_f = rel_pt0_f_round[0] + rel_pt0_f_round[1] * W
 
-            # j_ids_f_di, j_ids_f_dj: 窗口1中的二维位置
-            j_id_f_dj = rel_pt1_f_round[0]  # x -> 列
-            j_id_f_di = rel_pt1_f_round[1]  # y -> 行
+            # j_ids_f_di, j_ids_f_dj: 2-D position in window1
+            j_id_f_dj = rel_pt1_f_round[0]  # x -> column
+            j_id_f_di = rel_pt1_f_round[1]  # y -> row
 
-            # 亚像素偏移（GT 的关键部分！）
-            # 范围：[-0.5, 0.5]
+            # Sub-pixel offset (the key part of GT!)
+            # Range: [-0.5, 0.5]
             expec_gt = rel_pt1_f - rel_pt1_f_round.float()  # [2]
 
-            # 保存结果
+            # Save results
             m_ids_list.append(idx)
             i_ids_list.append(i_id_f.item())
             j_ids_di_list.append(j_id_f_di.item())
@@ -518,7 +518,7 @@ def compute_supervision_fine_ours(data, config, logger=None):
             expec_f_gt_list.append(expec_gt)
     # loguru_logger.info(f"fine gt num: {len(m_ids_list)}")
     if len(m_ids_list) == 0:
-        # 没有找到 fine-level GT
+        # No fine-level GT found
         loguru_logger.warning(f"No groundtruth fine match found for: {data.get('pair_names', 'unknown')}")
         data.update({
             'expec_f': torch.zeros(1, 2, device=device),
@@ -539,10 +539,10 @@ def compute_supervision_fine_ours(data, config, logger=None):
             "j_ids_f_dj": j_ids_f_dj
         })
 
-    # 构建 conf_matrix_f_gt
+    # Build conf_matrix_f_gt
     conf_matrix_f_gt = torch.zeros(m, WW, WW, device=device, dtype=torch.bool)
     if len(m_ids_list) > 0:
-        # j_ids_f: 一维索引（0-63）
+        # j_ids_f: 1-D index (0-63)
         j_ids_f = j_ids_f_di * W + j_ids_f_dj
         conf_matrix_f_gt[m_ids_f, i_ids_f, j_ids_f] = 1
 

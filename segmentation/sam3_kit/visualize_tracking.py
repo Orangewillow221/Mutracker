@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""统一可视化 + 分析: 鱼/线虫同一套代码, 路径全部参数化。
+"""Unified visualization + analysis: same code for fish/worms, all paths parameterized.
 
-用法:
+Usage:
   python3 visualize_tracking.py <frames_dir> <masks_dir> \
       --out <out_dir> --log <track.log> [--log <fix_swap.log>] [--fps 30] [--name 7fish]
 
-输出:
-  area_trajectory.png   每ID面积曲线 + 干预事件竖线
-  max_iou.png           逐帧最大两两IoU + COLLAPSE=0.85
-  centroid_map.png      质心空间轨迹
-  presence_timeline.png mask在场时间线
-  step_trajectory.png   每ID逐帧步长(检测大跳变/ID交换痕迹)
-  overlay_frames/       逐帧叠加PNG
-  overlay.mp4           叠加视频
-帧图按"文件名中的真实帧号"与 mask(frame_XXXXXX)匹配,
-兼容鱼 00000.jpg 起 / 线虫 000001.jpg 起两种命名。
+Outputs:
+  area_trajectory.png   per-ID area curves + vertical lines for intervention events
+  max_iou.png           per-frame max pairwise IoU + COLLAPSE=0.85
+  centroid_map.png      centroid spatial trajectories
+  presence_timeline.png mask presence timeline
+  step_trajectory.png   per-ID per-frame step (detects large jumps / ID swap traces)
+  overlay_frames/       per-frame overlay PNGs
+  overlay.mp4           overlay video
+Frame images are matched to masks (frame_XXXXXX) by "the real frame number in the file
+name", which works with both fish naming (starting at 00000.jpg) and worm naming
+(starting at 000001.jpg).
 """
 import argparse
 import os
@@ -29,7 +30,7 @@ import matplotlib.pyplot as plt
 MASK_PAT = re.compile(r"frame_(\d{6})_id_(\d+)\.png$")
 NUM_PAT = re.compile(r"(\d+)")
 
-# BGR (cv2) / RGB (matplotlib) 两套，最多支持 10 个 ID
+# BGR (cv2) / RGB (matplotlib) variants, up to 10 IDs supported
 COLORS_BGR = {
     1: (0, 0, 255), 2: (0, 255, 0), 3: (255, 0, 0), 4: (0, 255, 255),
     5: (255, 0, 255), 6: (255, 255, 0), 7: (128, 0, 255),
@@ -44,7 +45,7 @@ def parse_args():
     ap.add_argument("masks_dir")
     ap.add_argument("--out", required=True)
     ap.add_argument("--log", action="append", default=[],
-                    help="跟踪日志，可多次提供；解析 RECOVER/ANOMALY/EARLY 帧")
+                    help="Tracking logs, may be given multiple times; parses RECOVER/ANOMALY/EARLY frames")
     ap.add_argument("--fps", type=float, default=15.0)
     ap.add_argument("--name", default="tracking")
     return ap.parse_args()
@@ -60,7 +61,7 @@ def discover(masks_dir, frames_dir):
             mask_frames.add(fr)
             ids.add(oid)
     ids, mask_frames = sorted(ids), sorted(mask_frames)
-    # 帧图: 文件名数字 -> 路径
+    # Frame images: number in the file name -> path
     frame_map = {}
     for fn in os.listdir(frames_dir):
         if fn.lower().endswith((".jpg", ".png")):
@@ -71,7 +72,7 @@ def discover(masks_dir, frames_dir):
 
 
 def parse_events(log_paths):
-    """返回 {'RECOVER':[...], 'ANOMALY':[...], 'EARLY':[...]} 帧号列表。"""
+    """Return {'RECOVER':[...], 'ANOMALY':[...], 'EARLY':[...]} lists of frame numbers."""
     ev = {"RECOVER": [], "ANOMALY": [], "EARLY": []}
     pat = re.compile(r"\b(RECOVER|ANOMALY|EARLY)\s+frame\s+(\d+)")
     for lp in log_paths:
@@ -92,13 +93,13 @@ def main():
 
     ids, frames, files, frame_map = discover(args.masks_dir, args.frames_dir)
     n = len(frames)
-    print(f"IDs={ids} mask帧={n} 帧图={len(frame_map)}")
+    print(f"IDs={ids} mask frames={n} frame images={len(frame_map)}")
     events = parse_events(args.log)
     n_rec = len(set(events["RECOVER"]))
-    print(f"干预事件: RECOVER={len(events['RECOVER'])} ANOMALY={len(events['ANOMALY'])} "
+    print(f"Intervention events: RECOVER={len(events['RECOVER'])} ANOMALY={len(events['ANOMALY'])} "
           f"EARLY={len(events['EARLY'])}")
 
-    # ---------- 读取质心/面积/在场 ----------
+    # ---------- Read centroid/area/presence ----------
     areas = {i: np.zeros(n) for i in ids}
     cxs = {i: np.full(n, np.nan) for i in ids}
     cys = {i: np.full(n, np.nan) for i in ids}
@@ -119,9 +120,9 @@ def main():
                 cxs[oid][k], cys[oid][k] = float(xs.mean()), float(ys.mean())
                 present[oid][k] = True
         if (k + 1) % 500 == 0:
-            print(f"  统计 {k + 1}/{n}", flush=True)
+            print(f"  stats {k + 1}/{n}", flush=True)
 
-    # ---------- 逐帧最大两两 IoU ----------
+    # ---------- Per-frame max pairwise IoU ----------
     max_iou = np.zeros(n)
     for k, fr in enumerate(frames):
         masks_b, best = [], 0.0
@@ -146,7 +147,7 @@ def main():
         if (k + 1) % 500 == 0:
             print(f"  IoU {k + 1}/{n}", flush=True)
 
-    # ---------- 逐ID步长 ----------
+    # ---------- Per-ID step ----------
     steps = {}
     for oid in ids:
         s = np.full(n, np.nan)
@@ -158,7 +159,7 @@ def main():
 
     ev_colors = {"RECOVER": "red", "ANOMALY": "purple", "EARLY": "orange"}
 
-    # ---------- Plot 1: 面积 ----------
+    # ---------- Plot 1: area ----------
     fig, ax = plt.subplots(figsize=(14, 5))
     for oid in ids:
         ax.plot(frames, areas[oid], label=f"ID{oid}", color=COLORS_RGB[oid],
@@ -186,7 +187,7 @@ def main():
     fig.tight_layout(); fig.savefig(os.path.join(args.out, "max_iou.png"), dpi=150)
     plt.close(fig)
 
-    # ---------- Plot 3: 质心轨迹 ----------
+    # ---------- Plot 3: centroid trajectories ----------
     fig, ax = plt.subplots(figsize=(10, 6))
     for oid in ids:
         ax.plot(cxs[oid], cys[oid], label=f"ID{oid}", color=COLORS_RGB[oid],
@@ -203,7 +204,7 @@ def main():
     fig.tight_layout(); fig.savefig(os.path.join(args.out, "centroid_map.png"), dpi=150)
     plt.close(fig)
 
-    # ---------- Plot 4: 在场时间线 ----------
+    # ---------- Plot 4: presence timeline ----------
     fig, ax = plt.subplots(figsize=(14, 3))
     for i, oid in enumerate(ids):
         ax.fill_between(frames, i, i + 0.8, where=present[oid],
@@ -217,7 +218,7 @@ def main():
     fig.tight_layout(); fig.savefig(os.path.join(args.out, "presence_timeline.png"), dpi=150)
     plt.close(fig)
 
-    # ---------- Plot 5: 步长 ----------
+    # ---------- Plot 5: step ----------
     fig, ax = plt.subplots(figsize=(14, 4))
     for oid in ids:
         ax.plot(frames, steps[oid], label=f"ID{oid}", color=COLORS_RGB[oid],
@@ -234,13 +235,13 @@ def main():
     fig.tight_layout(); fig.savefig(os.path.join(args.out, "step_trajectory.png"), dpi=150)
     plt.close(fig)
 
-    # ---------- 叠加视频 + 逐帧PNG（按真实帧号匹配帧图） ----------
+    # ---------- Overlay video + per-frame PNG (frame images matched by real frame number) ----------
     matched = [fr for fr in frames if fr in frame_map]
     sample = cv2.imread(frame_map[matched[0]])
     h, w = sample.shape[:2]
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
     vw = cv2.VideoWriter(os.path.join(args.out, "overlay.mp4"), fourcc, args.fps, (w, h))
-    print(f"叠加渲染 {len(matched)} 帧 {w}x{h} (fps={args.fps})...")
+    print(f"Rendering overlays for {len(matched)} frames {w}x{h} (fps={args.fps})...")
     for k, fr in enumerate(matched):
         img = cv2.imread(frame_map[fr])
         ov = img.copy()
