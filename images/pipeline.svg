@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 300" width="920" height="300" role="img" aria-label="Pipeline overview">
+  <defs>
+    <style>
+      .k    { font: 600 10px Inter, Helvetica, Arial, sans-serif; fill:#7c8798; letter-spacing:.1em; }
+      .t    { font: 600 14px Inter, Helvetica, Arial, sans-serif; fill:#0f172a; }
+      .s    { font: 400 11.5px Inter, Helvetica, Arial, sans-serif; fill:#5c6879; }
+      .card { fill:#ffffff; stroke:#e3e7ee; stroke-width:1.2; }
+      .hl   { fill:#f0f7f5; stroke:#0b6b5f; stroke-width:1.4; }
+      .arw  { stroke:#b6bfcc; stroke-width:1.4; fill:none; }
+      .dot  { fill:#0b6b5f; }
+    </style>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#b6bfcc"/>
+    </marker>
+  </defs>
+
+  <rect width="920" height="300" fill="#ffffff"/>
+
+  <!-- stage 1: prompt -->
+  <rect class="hl" x="16" y="46" width="196" height="150" rx="8"/>
+  <text class="k" x="32" y="68">STAGE 01</text>
+  <text class="t" x="32" y="90">Prompt &amp; segment</text>
+  <text class="s" x="32" y="110">one frame, one point</text>
+  <text class="s" x="32" y="126">per animal</text>
+  <!-- mini canvas -->
+  <rect x="32" y="140" width="164" height="42" rx="4" fill="#151f33"/>
+  <ellipse cx="62" cy="161" rx="16" ry="7" fill="#475569" transform="rotate(10 62 161)"/>
+  <ellipse cx="100" cy="153" rx="15" ry="6.5" fill="#475569" transform="rotate(-8 100 153)"/>
+  <ellipse cx="140" cy="166" rx="16" ry="7" fill="#475569" transform="rotate(14 140 166)"/>
+  <circle cx="50" cy="159" r="2.6" class="dot"/><circle cx="88" cy="151" r="2.6" class="dot"/><circle cx="128" cy="164" r="2.6" class="dot"/>
+
+  <path class="arw" d="M212 121 H236" marker-end="url(#a)"/>
+
+  <!-- stage 2 -->
+  <rect class="card" x="244" y="46" width="196" height="150" rx="8"/>
+  <text class="k" x="260" y="68">STAGE 02</text>
+  <text class="t" x="260" y="90">Masks → pairs</text>
+  <text class="s" x="260" y="110">square crops, simulated</text>
+  <text class="s" x="260" y="126">views for validation</text>
+  <g fill="#e7ecf4" stroke="#cfd8e5">
+    <rect x="262" y="140" width="36" height="36" rx="3"/>
+    <rect x="304" y="140" width="36" height="36" rx="3"/>
+    <rect x="346" y="140" width="36" height="36" rx="3"/>
+    <rect x="388" y="140" width="36" height="36" rx="3"/>
+  </g>
+  <g fill="#94a3b8">
+    <ellipse cx="280" cy="158" rx="11" ry="5"/>
+    <ellipse cx="322" cy="158" rx="11" ry="5"/>
+    <ellipse cx="364" cy="158" rx="11" ry="5"/>
+    <ellipse cx="406" cy="158" rx="11" ry="5"/>
+  </g>
+
+  <path class="arw" d="M440 121 H464" marker-end="url(#a)"/>
+
+  <!-- stage 3 -->
+  <rect class="card" x="472" y="46" width="196" height="150" rx="8"/>
+  <text class="k" x="488" y="68">STAGE 03</text>
+  <text class="t" x="488" y="90">Train matcher</text>
+  <text class="s" x="488" y="110">EloFTR, RepVGG or</text>
+  <text class="s" x="488" y="126">HRNet backbone</text>
+  <g stroke="#0b6b5f" stroke-width="1.3" fill="none">
+    <circle cx="512" cy="158" r="4"/><circle cx="548" cy="150" r="4"/>
+    <circle cx="584" cy="166" r="4"/><circle cx="620" cy="152" r="4"/>
+    <path d="M512 158 L548 150 L584 166 L620 152" opacity=".55"/>
+  </g>
+
+  <path class="arw" d="M668 121 H692" marker-end="url(#a)"/>
+
+  <!-- stage 4 -->
+  <rect class="card" x="700" y="46" width="196" height="150" rx="8"/>
+  <text class="k" x="716" y="68">STAGE 04</text>
+  <text class="t" x="716" y="90">Propagate</text>
+  <text class="s" x="716" y="110">forward and backward</text>
+  <text class="s" x="716" y="126">distance + occlusion</text>
+  <rect x="716" y="140" width="164" height="42" rx="4" fill="#151f33"/>
+  <g fill="none" stroke="#5eead4" stroke-width="1.2" opacity=".85">
+    <path d="M730 158 L762 152 L794 164 L826 156 L858 166"/>
+  </g>
+  <g fill="#5eead4">
+    <circle cx="730" cy="158" r="2.2"/><circle cx="762" cy="152" r="2.2"/>
+    <circle cx="794" cy="164" r="2.2"/><circle cx="826" cy="156" r="2.2"/>
+    <circle cx="858" cy="166" r="2.2"/>
+  </g>
+
+  <!-- bottom annotations -->
+  <line class="grid" x1="16" y1="232" x2="904" y2="232" stroke="#eef1f6"/>
+  <text class="s" x="16" y="254">Inputs: frame folder + prompt JSON</text>
+  <text class="s" x="560" y="254">Output: per-frame keypoints</text>
+  <text class="s" x="16" y="276" fill="#7c8798">One YAML describes the dataset; stages can run together or individually.</text>
+</svg>

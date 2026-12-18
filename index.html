@@ -1,0 +1,348 @@
+---
+layout: default
+title: Home
+description: μTracker is an unsupervised framework for multi-animal pose estimation. It tracks user-selected points across groups of animals without manually annotated training videos or predefined anatomical landmarks.
+---
+
+<section class="hero">
+  <div class="hero-bg" aria-hidden="true">
+    <video autoplay loop muted playsinline preload="auto"
+           poster="{{ site.baseurl }}/demos/hero-species.jpg">
+      <source src="{{ site.baseurl }}/demos/hero-species.mp4" type="video/mp4">
+    </video>
+  </div>
+  <div class="hero-tag"><span class="tag">Open source · MIT</span></div>
+  <h1>μTracker: unsupervised multi-animal pose estimation for quantitative behavioural analysis</h1>
+  {% if site.authors != "" or site.affiliation != "" or site.venue != "" %}
+  <div class="hero-meta">
+    {% if site.authors != "" %}<p class="hero-authors">{{ site.authors }}</p>{% endif %}
+    {% if site.affiliation != "" %}<p class="hero-affil">{{ site.affiliation }}</p>{% endif %}
+    {% if site.venue != "" %}<p class="hero-venue">{{ site.venue }}</p>{% endif %}
+  </div>
+  {% endif %}
+  <div class="btn-row">
+    <a class="btn{% if site.paper.url != "" %} primary{% endif %}" href="{{ site.paper.url | default: '#citation' }}">Paper{% if site.paper.url != "" %} <span class="arrow">↗</span>{% endif %}</a>
+    <a class="btn{% if site.paper.url == "" %} primary{% endif %}" href="{{ site.repo.url }}">Code <span class="arrow">↗</span></a>
+    <a class="btn" href="{{ site.baseurl }}/Tutorial/">Tutorial</a>
+    <a class="btn" href="{{ site.baseurl }}/Gallery/">Gallery</a>
+  </div>
+</section>
+
+<nav class="section-nav" aria-label="Sections">
+  <ul>
+    <li><a href="#abstract">Abstract</a></li>
+    <li><a href="#demos">Demos</a></li>
+    <li><a href="#usage">Usage</a></li>
+    <li><a href="#method">Method</a></li>
+    <li><a href="#results">Results</a></li>
+    <li><a href="#citation">Citation</a></li>
+  </ul>
+</nav>
+
+<section class="section section-abstract" id="abstract">
+  <h2>Abstract</h2>
+
+  <p>
+    Quantifying animal behaviour requires keypoints for every individual in every frame, yet manual
+    annotation is expensive and supervised pose estimators can require hundreds or even thousands of
+    annotated frames. μTracker is an unsupervised framework that tracks user-selected points across
+    groups of animals without manually annotated training videos or predefined anatomical landmarks.
+    User-provided point prompts define each individual, and a segmentation foundation model generates
+    its instance masks; the masks are cropped, geometrically transformed and composited onto
+    reconstructed backgrounds to form synthetic training pairs whose known correspondences supervise a
+    detector-free feature matcher. At inference, points placed on one anchor frame are propagated
+    forward and backward, with a temporal identity continuity module that keeps identities attached
+    through contact and crossings, and a refinement module that uses anchor selection, adaptive spatial
+    constraints and forward–backward cycle-consistency to flag unreliable tracks. On three-mouse
+    recordings μTracker reaches 92.6% HOTA and 8.6&nbsp;px RMSE from zero manual annotations, compared
+    with 64.6% HOTA and 23.4&nbsp;px for DLC, the strongest supervised baseline by HOTA, trained on 100
+    annotated frames. Across groups of two to five mice HOTA stays above 85%, while the best supervised
+    baseline falls from 80.2% to 48.2%; in five-mouse recordings this corresponds to an approximately
+    threefold reduction in keypoint localization error. The same pipeline is demonstrated on mice,
+    Drosophila, zebrafish and <em>C. elegans</em>, and applied to fine-scale behavioural phenotyping of
+    autism-relevant mouse strains.
+  </p>
+</section>
+
+<section class="section" id="demos">
+  <h2>Demos</h2>
+
+  <p class="lede">
+    Tracking results across four species. Colours denote individual identity; clips loop silently.
+    Longer recordings with trajectory and behavioural analyses are in the <a href="{{ site.baseurl }}/Gallery/">Gallery</a>.
+  </p>
+
+  <div class="demo-grid">
+    <figure class="demo-slot">
+      <div class="demo-frame has-demo">
+        <video autoplay loop muted playsinline preload="auto"
+               poster="{{ site.baseurl }}/demos/mouse-3mice.jpg">
+          <source src="{{ site.baseurl }}/demos/mouse-3mice.mp4" type="video/mp4">
+        </video>
+      </div>
+      <figcaption>Three mice</figcaption>
+    </figure>
+    <figure class="demo-slot">
+      <div class="demo-frame has-demo">
+        <video autoplay loop muted playsinline preload="auto"
+               poster="{{ site.baseurl }}/demos/mouse-5btbr.jpg">
+          <source src="{{ site.baseurl }}/demos/mouse-5btbr.mp4" type="video/mp4">
+        </video>
+      </div>
+      <figcaption>Five BTBR mice</figcaption>
+    </figure>
+    <figure class="demo-slot">
+      <div class="demo-frame has-demo">
+        <video autoplay loop muted playsinline preload="auto"
+               poster="{{ site.baseurl }}/demos/mouse-b6btbr.jpg">
+          <source src="{{ site.baseurl }}/demos/mouse-b6btbr.mp4" type="video/mp4">
+        </video>
+      </div>
+      <figcaption>B6 × BTBR pair</figcaption>
+    </figure>
+    <figure class="demo-slot">
+      <div class="demo-frame has-demo">
+        <video autoplay loop muted playsinline preload="auto"
+               poster="{{ site.baseurl }}/demos/fly-drosophila.jpg">
+          <source src="{{ site.baseurl }}/demos/fly-drosophila.mp4" type="video/mp4">
+        </video>
+      </div>
+      <figcaption>Drosophila</figcaption>
+    </figure>
+    <figure class="demo-slot">
+      <div class="demo-frame has-demo">
+        <video autoplay loop muted playsinline preload="auto"
+               poster="{{ site.baseurl }}/demos/worm-celegans.jpg">
+          <source src="{{ site.baseurl }}/demos/worm-celegans.mp4" type="video/mp4">
+        </video>
+      </div>
+      <figcaption><em>C. elegans</em></figcaption>
+    </figure>
+    <figure class="demo-slot">
+      <div class="demo-frame has-demo">
+        <video autoplay loop muted playsinline preload="auto"
+               poster="{{ site.baseurl }}/demos/fish-zebrafish.jpg">
+          <source src="{{ site.baseurl }}/demos/fish-zebrafish.mp4" type="video/mp4">
+        </video>
+      </div>
+      <figcaption>Zebrafish larvae</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="section" id="usage">
+  <h2>Usage</h2>
+
+  <ol>
+    <li>
+      <strong>Install.</strong> Two conda environments are provided: one for the pipeline
+      (<code>mutracker</code>) and one for the web interface (<code>mutracker_web</code>).
+    </li>
+    <li>
+      <strong>Start the interface</strong> and open the forwarded port in your browser.
+    </li>
+    <li>
+      <strong>Create a project</strong> in the GUI: give it a name and add the video frame
+      folders. Then mark each individual once on an anchor frame — the only manual annotation in
+      the whole workflow.
+    </li>
+    <li>
+      <strong>Run the stages</strong> from the GUI (<code>segment → prepare → train → infer</code>),
+      follow progress in the log panel, then play the rendered result, download it, or correct
+      individual points frame by frame.
+    </li>
+  </ol>
+
+  <div class="code-block">
+    <div class="code-head">
+      <span>terminal</span>
+      <button class="code-copy" data-copy="#quickstart">Copy</button>
+    </div>
+    <pre><code id="quickstart">git clone https://github.com/Orangewillow221/Mutracker.git
+cd Mutracker
+
+conda env create -f environments/mutracker.yml
+conda env create -f environments/mutracker_web.yml
+conda activate mutracker_web
+
+python -m tap_web --host 0.0.0.0 --port 8899</code></pre>
+  </div>
+
+  <p>
+    The <a href="{{ site.baseurl }}/Tutorial/">tutorial</a> covers the interface step by step:
+    importing frames, placing anchors, running each stage, reading the outputs and fixing
+    predictions.
+  </p>
+</section>
+
+<section class="section" id="method">
+  <h2>Method</h2>
+
+  <p>
+    μTracker learns visual correspondences directly from unlabelled animal videos and combines them
+    with temporal identity association and trajectory refinement, so researchers can track the points
+    their biological question asks for — not a fixed set of landmarks.
+  </p>
+
+  <div class="steps">
+    <div class="step">
+      <div class="step-no">01</div>
+      <h4>Segment</h4>
+      <p>A promptable foundation model (SAM3) converts one point prompt per individual into an instance mask.</p>
+    </div>
+    <div class="step">
+      <div class="step-no">02</div>
+      <h4>Geometry-informed learning</h4>
+      <p>Masks are cropped, geometrically transformed and composited onto backgrounds reconstructed from temporally separated frames, yielding synthetic pairs with exact correspondences that train the matcher without manual labels.</p>
+    </div>
+    <div class="step">
+      <div class="step-no">03</div>
+      <h4>Inference with TICM &amp; RCM</h4>
+      <p>Points on one anchor frame are propagated across frames; TICM preserves identity through contact and RCM refines tracks with anchor selection, spatial constraints and forward–backward cycle-consistency.</p>
+    </div>
+  </div>
+
+  <p class="method-more"><a href="{{ site.baseurl }}/Method/">Approach →</a></p>
+</section>
+
+<section class="section" id="results">
+  <h2>Results</h2>
+
+  <p>
+    Benchmark against SLEAP, DeepLabCut (DLC) and DLC-SuperAnimal (DLC-SA) on mouse recordings. The
+    supervised methods are trained on 100 manually annotated frames (50 for Drosophila); μTracker uses
+    one prompted frame per video and no further labels.
+  </p>
+
+  <div class="figure-group">
+    <figure class="fig">
+      <svg viewBox="0 0 900 340" role="img" aria-label="Horizontal bar chart of HOTA on three-mouse recordings: μTracker 92.6, DLC 64.6, DLC-SA 58.9, SLEAP 57.5">
+        <style>
+          .hlab  { font: 500 13px Inter, Helvetica, Arial, sans-serif; fill:#52504b; }
+          .hval  { font: 600 13px "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace; font-variant-numeric: tabular-nums; fill:#3a3a39; }
+          .htick { font: 400 11px Inter, Helvetica, Arial, sans-serif; fill:#75726b; }
+          .hgrid { stroke:#efece6; stroke-width:1; }
+        </style>
+        <rect width="900" height="340" fill="#ffffff"/>
+        <g>
+          <line class="hgrid" x1="250" y1="30" x2="250" y2="270"/>
+          <line class="hgrid" x1="400" y1="30" x2="400" y2="270"/>
+          <line class="hgrid" x1="550" y1="30" x2="550" y2="270"/>
+          <line class="hgrid" x1="700" y1="30" x2="700" y2="270"/>
+          <line class="hgrid" x1="850" y1="30" x2="850" y2="270"/>
+          <line x1="250" y1="270" x2="860" y2="270" stroke="#a8a196" stroke-width="1"/>
+        </g>
+        <text class="hlab" x="238" y="56"  text-anchor="end">μTracker</text>
+        <text class="hlab" x="238" y="101" text-anchor="end">DLC supervised</text>
+        <text class="hlab" x="238" y="146" text-anchor="end">DLC-SuperAnimal</text>
+        <text class="hlab" x="238" y="191" text-anchor="end">SLEAP</text>
+        <rect class="bar" x="250" y="40"  width="555.6" height="22" rx="3" fill="#0b6b5f"/>
+        <rect class="bar" x="250" y="85"  width="387.6" height="22" rx="3" fill="#cbc4b6"/>
+        <rect class="bar" x="250" y="130" width="353.4" height="22" rx="3" fill="#cbc4b6"/>
+        <rect class="bar" x="250" y="175" width="345.0" height="22" rx="3" fill="#cbc4b6"/>
+        <text class="hval" data-count="92.6" x="816" y="56">92.6</text>
+        <text class="hval" data-count="64.6" x="648" y="101">64.6</text>
+        <text class="hval" data-count="58.9" x="614" y="146">58.9</text>
+        <text class="hval" data-count="57.5" x="606" y="191">57.5</text>
+        <text class="htick" x="250" y="292" text-anchor="middle">0.0</text>
+        <text class="htick" x="400" y="292" text-anchor="middle">0.25</text>
+        <text class="htick" x="550" y="292" text-anchor="middle">0.50</text>
+        <text class="htick" x="700" y="292" text-anchor="middle">0.75</text>
+        <text class="htick" x="850" y="292" text-anchor="middle">1.00</text>
+        <text class="htick" x="550" y="318" text-anchor="middle">HOTA ↑ &nbsp;·&nbsp; three-mouse recordings</text>
+      </svg>
+      <figcaption>
+        HOTA on three-mouse videos (n = 5). μTracker uses zero manual annotations; baselines are
+        trained on 100 annotated frames (50 for Drosophila).
+      </figcaption>
+    </figure>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <caption>
+        Three-mouse benchmark, mean ± s.d. across videos. HOTA evaluates tracking (identity +
+        localization); RMSE is keypoint localization error in pixels.
+      </caption>
+      <thead>
+        <tr>
+          <th>Method</th>
+          <th>Labels</th>
+          <th class="num">HOTA &uarr;</th>
+          <th class="num">RMSE &darr; (px)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="is-ours">
+          <td>μTracker</td>
+          <td>0 (1 prompted frame / video)</td>
+          <td class="num">92.60 ± 4.13</td>
+          <td class="num">8.64 ± 3.12</td>
+        </tr>
+        <tr>
+          <td>DLC</td>
+          <td>100 frames</td>
+          <td class="num">64.64 ± 13.80</td>
+          <td class="num">23.36 ± 17.23</td>
+        </tr>
+        <tr>
+          <td>DLC-SuperAnimal</td>
+          <td>100 frames</td>
+          <td class="num">58.91 ± 11.60</td>
+          <td class="num">20.26 ± 10.85</td>
+        </tr>
+        <tr>
+          <td>SLEAP</td>
+          <td>100 frames</td>
+          <td class="num">57.48 ± 11.09</td>
+          <td class="num">19.66 ± 2.52</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>
+    The advantage grows with crowding: across two- to five-mouse groups μTracker keeps HOTA above
+    85%, whereas the best supervised baseline falls from 80.2% (two mice) to 48.2% (five mice). On
+    five-mouse recordings μTracker's RMSE is 13.8&nbsp;px against 37.3–73.0&nbsp;px for the supervised
+    methods — roughly a three-fold reduction in localization error without any manual annotations. The
+    full comparison, per-keypoint errors and a close-encounter sequence are shown below (click to enlarge).
+  </p>
+
+  <figure class="fig fig-interactive" data-fig="3">
+    {% include fig/fig3.html %}
+    <figcaption>
+      Accurate and scalable multi-animal tracking.
+      <em>a</em>, HOTA and RMSE on three-mouse videos as a function of annotated training frames.
+      <em>b</em>, Per-keypoint localization RMSE. <em>c</em>, Performance across two- to five-mouse
+      groups. <em>d</em>, Association vs detection accuracy. <em>e</em>, A close encounter where the
+      supervised baselines switch identities (red arrows) while μTracker maintains them.
+    </figcaption>
+  </figure>
+</section>
+
+<section class="section" id="citation">
+  <h2>Citation</h2>
+
+  <p>
+    Code, configurations and evaluation scripts are released together; recordings, annotations
+    and checkpoints remain with their owners. If you use μTracker in academic work, please cite:
+  </p>
+
+  <div class="code-block">
+    <div class="code-head">
+      <span>BibTeX</span>
+      <button class="code-copy" data-copy="#bibtex">Copy</button>
+    </div>
+    <pre><code id="bibtex">{% raw %}@article{mutracker2026,
+  title  = {μTracker: unsupervised multi-animal pose estimation for quantitative behavioural analysis},
+  author = {Gu, Yutong and Liu, Zichen and Li, Yixin and Zhang, Qi and Zhang, Weikun and Fan, Lue and Zhang, Zhaoxiang and Li, Xinyang},
+  year   = {2026}
+}{% endraw %}</code></pre>
+  </div>
+
+  <p class="small muted">
+    Built on SAM3 for promptable segmentation, EfficientLoFTR / HRNet for feature matching, TrackEval for
+    HOTA, and FastAPI for the browser interface.
+  </p>
+</section>
