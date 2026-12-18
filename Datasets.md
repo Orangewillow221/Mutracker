@@ -24,10 +24,6 @@ In addition, behavioural recordings of **BTBR and C57BL/6J mice** — an autism 
 available separately at
 [https://doi.org/10.5281/zenodo.2529664979](https://doi.org/10.5281/zenodo.2529664979).
 
-Each release contains the frame folders, the sparse ground-truth file, and the prompt/anchor
-files used to reproduce the published numbers. Checkpoints are not distributed, since they are
-regenerated from a single prompted frame per video.
-
 ## Input files
 
 A project points at frame folders and three small files per video. All coordinates are in
