@@ -5,22 +5,23 @@
 配置驱动的「任意视频」多目标关键点追踪全流程：SAM3 分割 → EloFTR 训练 → 测试集传播推理 → RMSE/HOTA 指标。
 一个 project YAML 完整描述一个数据集，五个阶段既可串联也可单独执行。
 
-Web GUI 使用说明见 [WEB_GUIDE.md](WEB_GUIDE.md)；英文文档见 [README.md](README.md) / [WEB_GUIDE_EN.md](WEB_GUIDE_EN.md)。
+**首推用法是网页 GUI**，详见 [WEB_GUIDE.md](WEB_GUIDE.md)（英文）/ [WEB_GUIDE_CN.md](WEB_GUIDE_CN.md)（中文）；
+命令行流程（`run_pipeline.py`）作为高级/脚本化用法保留，见末尾[附录](#附录命令行用法高级)。
 
 ## 目录
 
 1. [流程概览](#流程概览)
 2. [环境安装](#环境安装)
 3. [输入文件格式](#输入文件格式)
-4. [快速开始](#快速开始)
-5. [分阶段详解](#分阶段详解) —— 每一步做什么、产物在哪、如何检查、如何重跑
-6. [训练完成后如何推理不同视频](#训练完成后如何推理不同视频) —— 换视频/加视频的完整教程
-7. [加速开关：稀疏 coarse matching](#加速开关稀疏-coarse-matching)
-8. [关键配置（inference 段）](#关键配置inference-段)
-9. [断点、重跑与排错](#断点重跑与排错)
-10. [GPU 与多卡用法](#gpu-与多卡用法)
-11. [目录结构](#目录结构)
-12. [内置示例](#内置示例)
+4. [用法：网页 GUI（推荐）](#用法网页-gui推荐)
+5. [训练完成后如何推理不同视频](#训练完成后如何推理不同视频)
+6. [加速开关：稀疏 coarse matching](#加速开关稀疏-coarse-matching)
+7. [关键配置（inference 段）](#关键配置inference-段)
+8. [断点、重跑与排错](#断点重跑与排错)
+9. [GPU 与多卡用法](#gpu-与多卡用法)
+10. [目录结构](#目录结构)
+11. [内置示例](#内置示例)
+12. [附录：命令行用法（高级）](#附录命令行用法高级)
 
 ## 流程概览
 
@@ -146,136 +147,24 @@ python scripts/convert_inputs.py gt 1.csv seq1_gt.csv --frame-step 10 --only-eve
 python scripts/convert_inputs.py prompt 1.csv seq2_prompt.json --dlc-frame 0
 ```
 
-## 快速开始
+## 用法：网页 GUI（推荐）
 
-```bash
-# 1. 复制模板填写自己的视频
-cp configs/project_template.yaml configs/my_video.yaml
+μTracker 的首推用法是**网页 GUI**：它把五阶段流程（分割 → 准备 → 训练 → 推理 → 评估）封装在浏览器界面里，
+导入视频、标注 prompt 点、启动各阶段、查看实时进度、检查轨迹、渲染视频——都无需手改配置或敲命令。
 
-# 2. 全流程（单卡）
-python run_pipeline.py --config configs/my_video.yaml --stage all --gpus 0
+**完整分步教程 → [WEB_GUIDE.md](WEB_GUIDE.md)**（中文：[WEB_GUIDE_CN.md](WEB_GUIDE_CN.md)）。
 
-# 3. 也可分阶段执行 / 只跑某个视频
-python run_pipeline.py --config configs/my_video.yaml --stage segment --gpus 0,1
-python run_pipeline.py --config configs/my_video.yaml --stage infer --only test1 --gpus 0
+最快上手：
+1. 安装环境并下载 SAM3 权重（见[环境安装](#环境安装)）。
+2. 启动服务：
+   ```bash
+   conda activate mutracker_web
+   python -m tap_web --host 0.0.0.0 --port 8899
+   ```
+3. 打开页面，创建项目，按界面提示操作即可。
 
-# 4. 评估环境解释器（默认用当前 python；sleap 独立环境时）
-TAP_PYTHON_SLEAP=/path/to/envs/sleap/bin/python \
-  python run_pipeline.py --config configs/my_video.yaml --stage eval
-```
-
-`--stage all` 会按 `segment → prepare → train → infer → eval` 顺序执行。已完成的分割/推理目录自动跳过；
-`infer` 结束后会先做轨迹平滑（`smooth`，另写 `<video>_smooth`、原始预测不动），再做遮挡检测（`cycle`）；
-需要单独重跑时显式 `--stage cycle` / `--stage smooth`。
-阶段断点在 `outputs/<name>/.markers/`，删除对应 `.done` 可重跑该阶段（详见「断点、重跑与排错」）。
-
-## 分阶段详解
-
-前置：`run_pipeline.py` 启动时会先跑 `validate_inputs(stage)`——**按阶段**检查真正需要的输入，
-缺失会打印 `[INPUT] ...` 并以退出码 2 结束。对应关系：`segment` 要 `frames` + `prompt_points` + SAM3 权重；
-`prepare` 要 `frames`；`infer` 要 `frames` + `anchor_points`；`eval` 要 `gt`；
-`correct` 要 `frames`（以及已存在的 masks）；`train` 不额外检查。
-所以可以先跑完分割、之后再标注 anchor 做推理；`--stage all` 才会要求全部输入齐备。
-下面每节给出：**命令 → 内部做了什么 → 产物 → 如何检查 → 跳过/重跑**。
-
-### 1) `segment` —— SAM3 分割
-
-```bash
-python run_pipeline.py --config configs/my_video.yaml --stage segment --gpus 0
-```
-
-- **内部**：对 `train_videos + test_videos` 中**每个**视频，用它的 prompt JSON（`ann_frame_idx` 播种帧 + `id_points` 正点）
-  运行 `segmentation/sam3_kit/sam3_track_fused_v3_bidir.py`（`bidir=true` 时播种帧向两侧传播），
-  产出每帧每 ID 的 PNG mask；随后运行 `fix_id_swaps.py` 做身份交换修复。
-  阶段脚本拼装的环境变量：`SAM3_CHECKPOINT`、`CUDA_VISIBLE_DEVICES=<--gpus 第一个>`、`SAM3_GPU_ID=0`；
-  近邻修复阈值走 `segmentation.near_iou`（`null` 关闭）。
-- **产物**：
-  - `outputs/<name>/segmentation/<video>/masks/frame_<FRAME>_id_<ID>.png`
-  - `outputs/<name>/segmentation/<video>/masks_swapfix/`（修复后；后续阶段优先用它）
-  - 日志：`.../<video>/segment.log`、`.../<video>/swapfix.log`
-- **检查**：`ls outputs/<name>/segmentation/<video>/masks | wc -l` 应≈该视频帧数×ID 数；抽几帧叠 mask 肉眼核对。
-- **跳过/重跑**：目录已有 `*.png` 即跳过该视频；删除该目录重跑。
-  **每个视频（含测试视频）都必须提供 prompt JSON**——否则 SAM3 无法播种。
-  （zzzworm 里测试视频没写 prompt 也能跑，是因为它与训练视频同名、共用同一份 `masks`，直接命中了跳过逻辑。）
-
-### 2) `prepare` —— 造训练素材
-
-```bash
-python run_pipeline.py --config configs/my_video.yaml --stage prepare
-```
-
-- **内部**（只用训练视频）：
-  1. `prepare_multimouse_from_sam3.py` 把「帧 + mask」裁成方形素材对 → `preparation/material/`
-     （帧级并行，`preparation.workers` 控制进程数，**默认/0 = 自动**（CPU 核数一半，最多 8）；每帧只解码一次整帧图供所有 ID 复用）；
-  2. `extract_background.py` 跨全部训练视频提取一张纯净背景 `material/background/background.jpg`（同一背景假设）；
-  3. `flatten_multimouse_material.py` 做 holdout（`--holdout_per_id 8`）→ `preparation/valsrc/`；
-  4. `generate_val_set.py` 按 `val_seed` 生成 `val_pairs` 个模拟验证对 → `preparation/val_pairs/`；
-  5. 写 `configs/data/generated_<name>.py`（MegaDepth 风格，指向 material 与 val_pairs 的**绝对路径**）。
-- **产物**：`outputs/<name>/preparation/{material,valsrc,val_pairs}/`、`configs/data/generated_<name>.py`，
-  日志 `prepare_<video>.log`、`extract_background.log`、`flatten.log`、`genval.log`。
-- **检查**：`ls outputs/<name>/preparation/material | wc -l` 有素材对；`val_pairs/` 有 200 个样本；
-  `cat configs/data/generated_<name>.py` 路径正确。
-- **跳过/重跑**：指纹 `.done` 存在即跳过；删除 `outputs/<name>/preparation/` 与 `.markers/prepare_*.done` 重跑。
-  改 `preparation.pad` / `val_pairs` / `val_seed` 会触发指纹变化自动重跑（`workers` 只影响速度，不触发）。
-  （`--only <video>` 只重做该视频素材，不重新生成 val/config。）
-
-### 3) `train` —— EloFTR 训练
-
-```bash
-python run_pipeline.py --config configs/my_video.yaml --stage train --gpus 0,1
-```
-
-- **内部**：`train.py <generated_config> configs/loftr/<model_config>.py --exp_name=<exp_name> ...`；
-  多卡时通过 `CUDA_VISIBLE_DEVICES=<--gpus>` 走 DDP；`ELOFTR_DRAW_CENTROID_DOT=0`（发布方法不含质心点增广）；
-  epochs/batch/seed 来自 `training` 段。每 epoch 存 ckpt（文件名内含 `val_loss=`）。
-- **产物**：`logs/tb_logs/<exp_name>/version_*/checkpoints/epoch=*-val_loss=*.ckpt`，日志 `outputs/<name>/train.log`。
-  `exp_name` = `<name>`（RepVGG）或 `<name>_<model_config>`（其他变体）。
-- **检查**：看训练日志 / TensorBoard 的 val_loss 曲线；确认 ckpt 目录在增长。
-- **跳过/重跑**：指纹 `.done` 存在即跳过。`--only` 对 train 无效（会被忽略并提示）。
-  重训：删 `.markers/train_*.done`，或改 `training` 段触发指纹变化。
-- 不用 `--stage all` 时，train 要求 `configs/data/generated_<name>.py` 已存在，否则报「缺少 ...，请先运行 prepare 阶段」。
-
-### 4) `infer` —— 传播推理
-
-```bash
-python run_pipeline.py --config configs/my_video.yaml --stage infer --gpus 0
-python run_pipeline.py --config configs/my_video.yaml --stage infer --only test1 --gpus 2
-```
-
-- **内部**：对每个测试视频，从它的 `anchor_points`（`anchor_frame` + `id_points`）出发，
-  用 `inference/multimouse_match_anchor_to_all_frames.py` 逐帧链式匹配，把关键点传播到全视频：
-  锚点帧之后按正序、之前按倒序各跑一趟（反向日志为 `<video>.backward.log`），锚点帧本身不写 frameB；
-  已有预测会按方向检测，只补跑缺失的方向；
-  依赖该测试视频的 mask（描边 + 他虫遮挡）。**ckpt 由 `inference.ckpt` 决定**：
-  `best` = 在 `logs/tb_logs/<exp_name>` 下自动选 val_loss 最低的 ckpt；也可填具体 `.ckpt` 路径（绝对路径或相对仓库根）。
-  模型结构取 `inference.model_config`（缺省继承 `training.model_config`），两者必须一致。
-  距离限制由 `search_radius_px` 控制，默认 `0`（关闭；`auto` 会依据测试视频 mask 质心相邻帧位移
-  p99.9 × 乘数自动算，结果缓存于 `outputs/<name>/auto_search_radius.json`）。
-- **产物**：`outputs/<name>/match[variant]/<video>/id_<KK>/frameB_<FRAME>_id_<KK>_pred.txt`
-  （每个文件 K 行为该 ID 的 K 个关键点坐标），日志 `.../<video>.log`。
-- **检查**：`ls .../<video>/id_01 | wc -l` 应≈该视频帧数；抽帧叠图看轨迹是否连续。
-- **跳过/重跑**：目录内已有 `id_*/frameB_*_pred.txt` 即跳过该视频；删除该视频目录重跑。
-  多个测试视频会按 `--gpus` 轮询分配到不同卡。
-
-### 5) `eval` —— 指标
-
-```bash
-TAP_PYTHON_SLEAP=/path/to/envs/sleap/bin/python \
-  python run_pipeline.py --config configs/my_video.yaml --stage eval
-# 也可单独调 CLI：
-TAP_PYTHON_SLEAP=... python evaluation/run_eval.py --config configs/my_video.yaml --stddev 0.1
-```
-
-- **内部**：`evaluation/run_eval.py` 读 project config，对每个**提供了 gt** 的测试视频：
-  把稀疏 GT CSV 与预测（锚点帧取 anchor JSON 给定点，其余帧读 `pred.txt`）转成 sleap `Labels`，
-  匈牙利重匹配后计算：
-  - `rmse_all`：全部关键点 RMSE
-  - `rmse_endpoints`：首/尾关键点 RMSE
-  - `hota_all` / `hota_endpoints`：keypoint-HOTA（`--stddev` 为 OKS 的 σ，默认 0.1）
-  汇总给出等权均值、帧加权均值，以及把所有视频合起来重匹配的 combined HOTA。
-- **产物**：`outputs/<name>/metrics[variant]/{per_video.csv,summary.json}`，日志 `outputs/<name>/eval.log`。
-- **检查**：终端逐视频打印 RMSE/HOTA，末尾打印 `SUMMARY`。
-- 未提供 `gt` 的测试视频会被跳过（`[skip] <video> 未提供 gt`）；没有可评估视频时退出码 1。
+网页后端运行的就是[流程概览](#流程概览)中列出的同一套 `run_pipeline.py` 阶段；
+需要脚本化、批量运行或调试时，可使用末尾[附录](#附录命令行用法高级)中的命令行接口。
 
 ## 训练完成后如何推理不同视频
 
@@ -464,4 +353,139 @@ logs/tb_logs/              训练 ckpt 与 TensorBoard 日志（git 忽略）
 - `configs/project_7worm.yaml` / `project_7worm_hrnet.yaml`：7 目标数据集，含 HRNet backbone 变体
 
 **输入文件（帧目录、prompt/anchor JSON、GT CSV）与模型权重不随仓库分发**，请按「输入文件格式」自行准备，
-再把 YAML 里的路径改成自己的；首次使用建议从 `configs/project_template.yaml` 复制起步（见「快速开始」）。
+再把 YAML 里的路径改成自己的；首次使用建议从 `configs/project_template.yaml` 复制起步（GUI 用法见[用法](#用法网页-gui推荐)，命令行见[附录](#附录命令行用法高级)）。
+## 附录：命令行用法（高级）
+
+网页 GUI 是推荐用法，但每个阶段也都可以通过命令行 `run_pipeline.py` 驱动——这正是 GUI 内部调用的入口，
+适合脚本化、批量运行或调试。正常流程请见[用法：网页 GUI](#用法网页-gui推荐)和 [WEB_GUIDE.md](WEB_GUIDE.md)。
+
+### 快速开始
+
+```bash
+# 1. 复制模板填写自己的视频
+cp configs/project_template.yaml configs/my_video.yaml
+
+# 2. 全流程（单卡）
+python run_pipeline.py --config configs/my_video.yaml --stage all --gpus 0
+
+# 3. 也可分阶段执行 / 只跑某个视频
+python run_pipeline.py --config configs/my_video.yaml --stage segment --gpus 0,1
+python run_pipeline.py --config configs/my_video.yaml --stage infer --only test1 --gpus 0
+
+# 4. 评估环境解释器（默认用当前 python；sleap 独立环境时）
+TAP_PYTHON_SLEAP=/path/to/envs/sleap/bin/python \
+  python run_pipeline.py --config configs/my_video.yaml --stage eval
+```
+
+`--stage all` 会按 `segment → prepare → train → infer → eval` 顺序执行。已完成的分割/推理目录自动跳过；
+`infer` 结束后会先做轨迹平滑（`smooth`，另写 `<video>_smooth`、原始预测不动），再做遮挡检测（`cycle`）；
+需要单独重跑时显式 `--stage cycle` / `--stage smooth`。
+阶段断点在 `outputs/<name>/.markers/`，删除对应 `.done` 可重跑该阶段（详见「断点、重跑与排错」）。
+
+### 分阶段详解
+
+前置：`run_pipeline.py` 启动时会先跑 `validate_inputs(stage)`——**按阶段**检查真正需要的输入，
+缺失会打印 `[INPUT] ...` 并以退出码 2 结束。对应关系：`segment` 要 `frames` + `prompt_points` + SAM3 权重；
+`prepare` 要 `frames`；`infer` 要 `frames` + `anchor_points`；`eval` 要 `gt`；
+`correct` 要 `frames`（以及已存在的 masks）；`train` 不额外检查。
+所以可以先跑完分割、之后再标注 anchor 做推理；`--stage all` 才会要求全部输入齐备。
+下面每节给出：**命令 → 内部做了什么 → 产物 → 如何检查 → 跳过/重跑**。
+
+#### 1) `segment` —— SAM3 分割
+
+```bash
+python run_pipeline.py --config configs/my_video.yaml --stage segment --gpus 0
+```
+
+- **内部**：对 `train_videos + test_videos` 中**每个**视频，用它的 prompt JSON（`ann_frame_idx` 播种帧 + `id_points` 正点）
+  运行 `segmentation/sam3_kit/sam3_track_fused_v3_bidir.py`（`bidir=true` 时播种帧向两侧传播），
+  产出每帧每 ID 的 PNG mask；随后运行 `fix_id_swaps.py` 做身份交换修复。
+  阶段脚本拼装的环境变量：`SAM3_CHECKPOINT`、`CUDA_VISIBLE_DEVICES=<--gpus 第一个>`、`SAM3_GPU_ID=0`；
+  近邻修复阈值走 `segmentation.near_iou`（`null` 关闭）。
+- **产物**：
+  - `outputs/<name>/segmentation/<video>/masks/frame_<FRAME>_id_<ID>.png`
+  - `outputs/<name>/segmentation/<video>/masks_swapfix/`（修复后；后续阶段优先用它）
+  - 日志：`.../<video>/segment.log`、`.../<video>/swapfix.log`
+- **检查**：`ls outputs/<name>/segmentation/<video>/masks | wc -l` 应≈该视频帧数×ID 数；抽几帧叠 mask 肉眼核对。
+- **跳过/重跑**：目录已有 `*.png` 即跳过该视频；删除该目录重跑。
+  **每个视频（含测试视频）都必须提供 prompt JSON**——否则 SAM3 无法播种。
+  （zzzworm 里测试视频没写 prompt 也能跑，是因为它与训练视频同名、共用同一份 `masks`，直接命中了跳过逻辑。）
+
+#### 2) `prepare` —— 造训练素材
+
+```bash
+python run_pipeline.py --config configs/my_video.yaml --stage prepare
+```
+
+- **内部**（只用训练视频）：
+  1. `prepare_multimouse_from_sam3.py` 把「帧 + mask」裁成方形素材对 → `preparation/material/`
+     （帧级并行，`preparation.workers` 控制进程数，**默认/0 = 自动**（CPU 核数一半，最多 8）；每帧只解码一次整帧图供所有 ID 复用）；
+  2. `extract_background.py` 跨全部训练视频提取一张纯净背景 `material/background/background.jpg`（同一背景假设）；
+  3. `flatten_multimouse_material.py` 做 holdout（`--holdout_per_id 8`）→ `preparation/valsrc/`；
+  4. `generate_val_set.py` 按 `val_seed` 生成 `val_pairs` 个模拟验证对 → `preparation/val_pairs/`；
+  5. 写 `configs/data/generated_<name>.py`（MegaDepth 风格，指向 material 与 val_pairs 的**绝对路径**）。
+- **产物**：`outputs/<name>/preparation/{material,valsrc,val_pairs}/`、`configs/data/generated_<name>.py`，
+  日志 `prepare_<video>.log`、`extract_background.log`、`flatten.log`、`genval.log`。
+- **检查**：`ls outputs/<name>/preparation/material | wc -l` 有素材对；`val_pairs/` 有 200 个样本；
+  `cat configs/data/generated_<name>.py` 路径正确。
+- **跳过/重跑**：指纹 `.done` 存在即跳过；删除 `outputs/<name>/preparation/` 与 `.markers/prepare_*.done` 重跑。
+  改 `preparation.pad` / `val_pairs` / `val_seed` 会触发指纹变化自动重跑（`workers` 只影响速度，不触发）。
+  （`--only <video>` 只重做该视频素材，不重新生成 val/config。）
+
+#### 3) `train` —— EloFTR 训练
+
+```bash
+python run_pipeline.py --config configs/my_video.yaml --stage train --gpus 0,1
+```
+
+- **内部**：`train.py <generated_config> configs/loftr/<model_config>.py --exp_name=<exp_name> ...`；
+  多卡时通过 `CUDA_VISIBLE_DEVICES=<--gpus>` 走 DDP；`ELOFTR_DRAW_CENTROID_DOT=0`（发布方法不含质心点增广）；
+  epochs/batch/seed 来自 `training` 段。每 epoch 存 ckpt（文件名内含 `val_loss=`）。
+- **产物**：`logs/tb_logs/<exp_name>/version_*/checkpoints/epoch=*-val_loss=*.ckpt`，日志 `outputs/<name>/train.log`。
+  `exp_name` = `<name>`（RepVGG）或 `<name>_<model_config>`（其他变体）。
+- **检查**：看训练日志 / TensorBoard 的 val_loss 曲线；确认 ckpt 目录在增长。
+- **跳过/重跑**：指纹 `.done` 存在即跳过。`--only` 对 train 无效（会被忽略并提示）。
+  重训：删 `.markers/train_*.done`，或改 `training` 段触发指纹变化。
+- 不用 `--stage all` 时，train 要求 `configs/data/generated_<name>.py` 已存在，否则报「缺少 ...，请先运行 prepare 阶段」。
+
+#### 4) `infer` —— 传播推理
+
+```bash
+python run_pipeline.py --config configs/my_video.yaml --stage infer --gpus 0
+python run_pipeline.py --config configs/my_video.yaml --stage infer --only test1 --gpus 2
+```
+
+- **内部**：对每个测试视频，从它的 `anchor_points`（`anchor_frame` + `id_points`）出发，
+  用 `inference/multimouse_match_anchor_to_all_frames.py` 逐帧链式匹配，把关键点传播到全视频：
+  锚点帧之后按正序、之前按倒序各跑一趟（反向日志为 `<video>.backward.log`），锚点帧本身不写 frameB；
+  已有预测会按方向检测，只补跑缺失的方向；
+  依赖该测试视频的 mask（描边 + 他虫遮挡）。**ckpt 由 `inference.ckpt` 决定**：
+  `best` = 在 `logs/tb_logs/<exp_name>` 下自动选 val_loss 最低的 ckpt；也可填具体 `.ckpt` 路径（绝对路径或相对仓库根）。
+  模型结构取 `inference.model_config`（缺省继承 `training.model_config`），两者必须一致。
+  距离限制由 `search_radius_px` 控制，默认 `0`（关闭；`auto` 会依据测试视频 mask 质心相邻帧位移
+  p99.9 × 乘数自动算，结果缓存于 `outputs/<name>/auto_search_radius.json`）。
+- **产物**：`outputs/<name>/match[variant]/<video>/id_<KK>/frameB_<FRAME>_id_<KK>_pred.txt`
+  （每个文件 K 行为该 ID 的 K 个关键点坐标），日志 `.../<video>.log`。
+- **检查**：`ls .../<video>/id_01 | wc -l` 应≈该视频帧数；抽帧叠图看轨迹是否连续。
+- **跳过/重跑**：目录内已有 `id_*/frameB_*_pred.txt` 即跳过该视频；删除该视频目录重跑。
+  多个测试视频会按 `--gpus` 轮询分配到不同卡。
+
+#### 5) `eval` —— 指标
+
+```bash
+TAP_PYTHON_SLEAP=/path/to/envs/sleap/bin/python \
+  python run_pipeline.py --config configs/my_video.yaml --stage eval
+# 也可单独调 CLI：
+TAP_PYTHON_SLEAP=... python evaluation/run_eval.py --config configs/my_video.yaml --stddev 0.1
+```
+
+- **内部**：`evaluation/run_eval.py` 读 project config，对每个**提供了 gt** 的测试视频：
+  把稀疏 GT CSV 与预测（锚点帧取 anchor JSON 给定点，其余帧读 `pred.txt`）转成 sleap `Labels`，
+  匈牙利重匹配后计算：
+  - `rmse_all`：全部关键点 RMSE
+  - `rmse_endpoints`：首/尾关键点 RMSE
+  - `hota_all` / `hota_endpoints`：keypoint-HOTA（`--stddev` 为 OKS 的 σ，默认 0.1）
+  汇总给出等权均值、帧加权均值，以及把所有视频合起来重匹配的 combined HOTA。
+- **产物**：`outputs/<name>/metrics[variant]/{per_video.csv,summary.json}`，日志 `outputs/<name>/eval.log`。
+- **检查**：终端逐视频打印 RMSE/HOTA，末尾打印 `SUMMARY`。
+- 未提供 `gt` 的测试视频会被跳过（`[skip] <video> 未提供 gt`）；没有可评估视频时退出码 1。

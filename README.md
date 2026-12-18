@@ -5,22 +5,23 @@
 Configuration-driven multi-target keypoint tracking for arbitrary videos: SAM3 segmentation → EloFTR training → propagation inference → RMSE/HOTA metrics.
 A single project YAML fully describes a dataset; all five stages can run sequentially or independently.
 
-Web GUI documentation: [WEB_GUIDE_EN.md](WEB_GUIDE_EN.md); Chinese docs: [README_CN.md](README_CN.md) / [WEB_GUIDE.md](WEB_GUIDE.md).
+The recommended interface is the **web GUI** — see [WEB_GUIDE.md](WEB_GUIDE.md) (中文: [WEB_GUIDE_CN.md](WEB_GUIDE_CN.md)).
+The command-line pipeline (`run_pipeline.py`) is preserved for advanced/scripted use (see the [Appendix](#appendix-command-line-usage-advanced)).
 
 ## Table of Contents
 
 1. [Pipeline Overview](#pipeline-overview)
 2. [Installation](#installation)
 3. [Input File Formats](#input-file-formats)
-4. [Quick Start](#quick-start)
-5. [Stage Details](#stage-details) — what each step does, where outputs go, how to check and re-run
-6. [Inferring on New Videos After Training](#inferring-on-new-videos-after-training) — adding/swapping videos
-7. [Acceleration: Sparse Coarse Matching](#acceleration-sparse-coarse-matching)
-8. [Key Configuration (inference section)](#key-configuration-inference-section)
-9. [Checkpoints, Re-runs & Troubleshooting](#checkpoints-re-runs--troubleshooting)
-10. [GPU & Multi-GPU Usage](#gpu--multi-gpu-usage)
-11. [Directory Structure](#directory-structure)
-12. [Built-in Example](#built-in-example)
+4. [Usage: Web GUI (Recommended)](#usage-web-gui-recommended)
+5. [Inferring on New Videos After Training](#inferring-on-new-videos-after-training)
+6. [Acceleration: Sparse Coarse Matching](#acceleration-sparse-coarse-matching)
+7. [Key Configuration (inference section)](#key-configuration-inference-section)
+8. [Checkpoints, Re-runs & Troubleshooting](#checkpoints-re-runs--troubleshooting)
+9. [GPU & Multi-GPU Usage](#gpu--multi-gpu-usage)
+10. [Directory Structure](#directory-structure)
+11. [Built-in Example](#built-in-example)
+12. [Appendix: Command-Line Usage (Advanced)](#appendix-command-line-usage-advanced)
 
 ## Pipeline Overview
 
@@ -146,134 +147,28 @@ python scripts/convert_inputs.py gt 1.csv seq1_gt.csv --frame-step 10 --only-eve
 python scripts/convert_inputs.py prompt 1.csv seq2_prompt.json --dlc-frame 0
 ```
 
-## Quick Start
+## Usage: Web GUI (Recommended)
 
-```bash
-# 1. Copy the template and fill in your videos
-cp configs/project_template.yaml configs/my_video.yaml
+The primary way to use μTracker is the **web GUI**, which wraps the five-stage pipeline
+(segment → prepare → train → infer → eval) behind a browser interface: import videos,
+annotate prompt points, launch stages, follow live progress, inspect trajectories, and
+render videos — without editing configs or typing commands.
 
-# 2. Full pipeline (single GPU)
-python run_pipeline.py --config configs/my_video.yaml --stage all --gpus 0
+**Full step-by-step guide → [WEB_GUIDE.md](WEB_GUIDE.md)**
+([中文](WEB_GUIDE_CN.md)).
 
-# 3. Run individual stages / specific videos only
-python run_pipeline.py --config configs/my_video.yaml --stage segment --gpus 0,1
-python run_pipeline.py --config configs/my_video.yaml --stage infer --only test1 --gpus 0
+Minimum to get going:
+1. Install the environments and download the SAM3 weights (see [Installation](#installation)).
+2. Start the service:
+   ```bash
+   conda activate mutracker_web
+   python -m tap_web --host 0.0.0.0 --port 8899
+   ```
+3. Open the page, create a project, and follow the GUI's on-screen flow.
 
-# 4. Evaluation interpreter (defaults to current python; use sleap environment)
-TAP_PYTHON_SLEAP=/path/to/envs/sleap/bin/python \
-  python run_pipeline.py --config configs/my_video.yaml --stage eval
-```
-
-`--stage all` executes `segment → prepare → train → infer → eval` in order. Completed segmentation/inference directories are automatically skipped;
-`cycle` is an optional post-inference step (comparable cost to one inference pass) that runs automatically at the end of `infer`, after trajectory smoothing (`smooth` writes `<video>_smooth` and leaves predictions unchanged); run `--stage cycle` / `--stage smooth` explicitly to redo them.
-Stage checkpoints are stored in `outputs/<name>/.markers/`; delete the corresponding `.done` file to re-run that stage (see [Checkpoints, Re-runs & Troubleshooting](#checkpoints-re-runs--troubleshooting)).
-
-## Stage Details
-
-Before running: `run_pipeline.py` calls `validate_inputs(stage)` — it checks **only the inputs needed for that stage**,
-prints `[INPUT] ...` and exits with code 2 if anything is missing. Requirements: `segment` needs `frames` + `prompt_points` + SAM3 weights;
-`prepare` needs `frames`; `infer` needs `frames` + `anchor_points`; `eval` needs `gt`;
-`correct` needs `frames` (and existing masks); `train` performs no additional checks.
-This means you can run segmentation first, then annotate anchors and run inference later; `--stage all` requires all inputs upfront.
-Each section below covers: **command → what happens internally → outputs → how to check → skip/re-run**.
-
-### 1) `segment` — SAM3 Segmentation
-
-```bash
-python run_pipeline.py --config configs/my_video.yaml --stage segment --gpus 0
-```
-
-- **Internals**: For **each** video in `train_videos + test_videos`, runs `segmentation/sam3_kit/sam3_track_fused_v3_bidir.py`
-  using its prompt JSON (`ann_frame_idx` seed frame + `id_points` positive points),
-  propagating bidirectionally from the seed frame (when `bidir=true`);
-  produces per-frame per-ID PNG masks; then runs `fix_id_swaps.py` for identity swap correction.
-  Environment variables set by the stage script: `SAM3_CHECKPOINT`, `CUDA_VISIBLE_DEVICES=<first value of --gpus>`, `SAM3_GPU_ID=0`;
-  near-neighbor repair threshold is controlled by `segmentation.near_iou` (`null` to disable).
-- **Outputs**:
-  - `outputs/<name>/segmentation/<video>/masks/frame_<FRAME>_id_<ID>.png`
-  - `outputs/<name>/segmentation/<video>/masks_swapfix/` (corrected; preferred by downstream stages)
-  - Logs: `.../<video>/segment.log`, `.../<video>/swapfix.log`
-- **Check**: `ls outputs/<name>/segmentation/<video>/masks | wc -l` should approximate frame count × ID count; overlay a few masks on frames to visually verify.
-- **Skip/re-run**: A directory with existing `*.png` files is skipped; delete it to re-run.
-  **Every video (including test videos) must have a prompt JSON** — otherwise SAM3 cannot seed.
-  (The zzzworm test videos work without their own prompt because they share the same name as training videos and reuse the same `masks`, hitting the skip logic.)
-
-### 2) `prepare` — Training Material Generation
-
-```bash
-python run_pipeline.py --config configs/my_video.yaml --stage prepare
-```
-
-- **Internals** (training videos only):
-  1. `prepare_multimouse_from_sam3.py` crops "frame + mask" into square material pairs → `preparation/material/`
-     (frame-level parallelism controlled by `preparation.workers`; **default/0 = auto** (half of CPU cores, max 8); each frame is decoded once and shared across all IDs);
-  2. `extract_background.py` extracts a clean background from all training videos → `material/background/background.jpg` (single-background assumption);
-  3. `flatten_multimouse_material.py` performs holdout (`--holdout_per_id 8`) → `preparation/valsrc/`;
-  4. `generate_val_set.py` generates `val_pairs` simulated validation pairs with `val_seed` → `preparation/val_pairs/`;
-  5. Writes `configs/data/generated_<name>.py` (MegaDepth-style, pointing to material and val_pairs with **absolute paths**).
-- **Outputs**: `outputs/<name>/preparation/{material,valsrc,val_pairs}/`, `configs/data/generated_<name>.py`,
-  logs: `prepare_<video>.log`, `extract_background.log`, `flatten.log`, `genval.log`.
-- **Check**: `ls outputs/<name>/preparation/material | wc -l` should have material pairs; `val_pairs/` should have 200 samples;
-  `cat configs/data/generated_<name>.py` should have correct paths.
-- **Skip/re-run**: Skipped if the `.done` fingerprint exists; delete `outputs/<name>/preparation/` and `.markers/prepare_*.done` to re-run.
-  Changing `preparation.pad` / `val_pairs` / `val_seed` triggers a fingerprint change and automatic re-run (`workers` only affects speed, not fingerprints).
-  (`--only <video>` regenerates material for that video only, without regenerating val/config.)
-
-### 3) `train` — EloFTR Training
-
-```bash
-python run_pipeline.py --config configs/my_video.yaml --stage train --gpus 0,1
-```
-
-- **Internals**: `train.py <generated_config> configs/loftr/<model_config>.py --exp_name=<exp_name> ...`;
-  multi-GPU uses DDP via `CUDA_VISIBLE_DEVICES=<--gpus>`; `ELOFTR_DRAW_CENTROID_DOT=0` (centroid-dot augmentation is excluded from the release method);
-  epochs/batch/seed come from the `training` section. A checkpoint is saved per epoch (filename includes `val_loss=`).
-- **Outputs**: `logs/tb_logs/<exp_name>/version_*/checkpoints/epoch=*-val_loss=*.ckpt`, log: `outputs/<name>/train.log`.
-  `exp_name` = `<name>` (RepVGG) or `<name>_<model_config>` (other variants).
-- **Check**: Monitor the val_loss curve in training logs / TensorBoard; confirm the checkpoint directory is growing.
-- **Skip/re-run**: Skipped if the `.done` fingerprint exists. `--only` has no effect on train (ignored with a warning).
-  To retrain: delete `.markers/train_*.done`, or modify the `training` section to trigger a fingerprint change.
-- Without `--stage all`, train requires `configs/data/generated_<name>.py` to exist; otherwise it reports "missing ... please run prepare stage first".
-
-### 4) `infer` — Propagation Inference
-
-```bash
-python run_pipeline.py --config configs/my_video.yaml --stage infer --gpus 0
-python run_pipeline.py --config configs/my_video.yaml --stage infer --only test1 --gpus 2
-```
-
-- **Internals**: For each test video, starting from its `anchor_points` (`anchor_frame` + `id_points`),
-  runs `inference/multimouse_match_anchor_to_all_frames.py` for frame-by-frame chained matching, propagating keypoints across the video;
-  relies on the test video's masks (edge tracing + occlusion by other targets). **Checkpoint is determined by `inference.ckpt`**:
-  `best` = automatically selects the lowest val_loss checkpoint under `logs/tb_logs/<exp_name>`; or specify a `.ckpt` path (absolute or relative to repo root).
-  Model architecture is taken from `inference.model_config` (defaults to inheriting `training.model_config`); both must match.
-  Distance limit is controlled by `search_radius_px` and defaults to `0` (disabled; `auto` computes from p99.9 of inter-frame centroid displacement × multiplier on test video masks,
-  cached in `outputs/<name>/auto_search_radius.json`).
-- **Outputs**: `outputs/<name>/match[variant]/<video>/id_<KK>/frameB_<FRAME>_id_<KK>_pred.txt`
-  (each file has K lines = K keypoint coordinates for that ID), log: `.../<video>.log`.
-- **Check**: `ls .../<video>/id_01 | wc -l` should approximate the video's frame count; overlay a few frames to check trajectory continuity.
-- **Skip/re-run**: A directory with existing `id_*/frameB_*_pred.txt` is skipped; delete it to re-run.
-  Multiple test videos are distributed round-robin across `--gpus`.
-
-### 5) `eval` — Metrics
-
-```bash
-TAP_PYTHON_SLEAP=/path/to/envs/sleap/bin/python \
-  python run_pipeline.py --config configs/my_video.yaml --stage eval
-# Or call the CLI directly:
-TAP_PYTHON_SLEAP=... python evaluation/run_eval.py --config configs/my_video.yaml --stddev 0.1
-```
-
-- **Internals**: `evaluation/run_eval.py` reads the project config; for each test video **with a gt**:
-  converts the sparse GT CSV and predictions (anchor frame uses anchor JSON given points; other frames read `pred.txt`) into sleap `Labels`,
-  performs Hungarian re-matching, then computes:
-  - `rmse_all`: RMSE across all keypoints
-  - `rmse_endpoints`: RMSE for first/last keypoints
-  - `hota_all` / `hota_endpoints`: keypoint-HOTA (`--stddev` is the OKS σ, default 0.1)
-  Summary provides equal-weight means, frame-weighted means, and combined HOTA from re-matching all videos together.
-- **Outputs**: `outputs/<name>/metrics[variant]/{per_video.csv,summary.json}`, log: `outputs/<name>/eval.log`.
-- **Check**: Per-video RMSE/HOTA printed to terminal, with a `SUMMARY` at the end.
-- Test videos without `gt` are skipped (`[skip] <video> no gt provided`); exits with code 1 if no evaluable videos exist.
+The web backend runs the same `run_pipeline.py` stages listed in the
+[Pipeline Overview](#pipeline-overview). For scripting, batch runs, or debugging, the
+command-line interface is preserved in the [Appendix](#appendix-command-line-usage-advanced).
 
 ## Inferring on New Videos After Training
 
@@ -461,4 +356,139 @@ The repository ships template configs that show the complete shape of a real dat
 - `configs/project_zzzworm.yaml`: a 6-target nematode dataset (5 videos, anchor at frame 0, GT sampled every even 10× frame)
 - `configs/project_7worm.yaml` / `project_7worm_hrnet.yaml`: a 7-target dataset, including the HRNet backbone variant
 
-**Input files (frame directories, prompt/anchor JSON, GT CSV) and model weights are not distributed with this repository.** Prepare them as described in "Input File Formats" and point the YAML at your own paths; for a first run, copy `configs/project_template.yaml` (see "Quick Start").
+**Input files (frame directories, prompt/anchor JSON, GT CSV) and model weights are not distributed with this repository.** Prepare them as described in "Input File Formats" and point the YAML at your own paths; for a first run, copy `configs/project_template.yaml` (see [Usage](#usage-web-gui-recommended) for the GUI, or the Appendix for the command line).
+## Appendix: Command-Line Usage (Advanced)
+
+The web GUI is the recommended interface, but every stage can also be driven from the
+command line via `run_pipeline.py` — the exact entry point the GUI calls internally.
+This is useful for scripting, batch runs, or debugging. For the normal workflow, see
+[Usage: Web GUI](#usage-web-gui-recommended) and [WEB_GUIDE.md](WEB_GUIDE.md).
+
+### Quick Start
+
+```bash
+# 1. Copy the template and fill in your videos
+cp configs/project_template.yaml configs/my_video.yaml
+
+# 2. Full pipeline (single GPU)
+python run_pipeline.py --config configs/my_video.yaml --stage all --gpus 0
+
+# 3. Run individual stages / specific videos only
+python run_pipeline.py --config configs/my_video.yaml --stage segment --gpus 0,1
+python run_pipeline.py --config configs/my_video.yaml --stage infer --only test1 --gpus 0
+
+# 4. Evaluation interpreter (defaults to current python; use sleap environment)
+TAP_PYTHON_SLEAP=/path/to/envs/sleap/bin/python \
+  python run_pipeline.py --config configs/my_video.yaml --stage eval
+```
+
+`--stage all` executes `segment → prepare → train → infer → eval` in order. Completed segmentation/inference directories are automatically skipped;
+`cycle` is an optional post-inference step (comparable cost to one inference pass) that runs automatically at the end of `infer`, after trajectory smoothing (`smooth` writes `<video>_smooth` and leaves predictions unchanged); run `--stage cycle` / `--stage smooth` explicitly to redo them.
+Stage checkpoints are stored in `outputs/<name>/.markers/`; delete the corresponding `.done` file to re-run that stage (see [Checkpoints, Re-runs & Troubleshooting](#checkpoints-re-runs--troubleshooting)).
+
+### Stage Details
+
+Before running: `run_pipeline.py` calls `validate_inputs(stage)` — it checks **only the inputs needed for that stage**,
+prints `[INPUT] ...` and exits with code 2 if anything is missing. Requirements: `segment` needs `frames` + `prompt_points` + SAM3 weights;
+`prepare` needs `frames`; `infer` needs `frames` + `anchor_points`; `eval` needs `gt`;
+`correct` needs `frames` (and existing masks); `train` performs no additional checks.
+This means you can run segmentation first, then annotate anchors and run inference later; `--stage all` requires all inputs upfront.
+Each section below covers: **command → what happens internally → outputs → how to check → skip/re-run**.
+
+#### 1) `segment` — SAM3 Segmentation
+
+```bash
+python run_pipeline.py --config configs/my_video.yaml --stage segment --gpus 0
+```
+
+- **Internals**: For **each** video in `train_videos + test_videos`, runs `segmentation/sam3_kit/sam3_track_fused_v3_bidir.py`
+  using its prompt JSON (`ann_frame_idx` seed frame + `id_points` positive points),
+  propagating bidirectionally from the seed frame (when `bidir=true`);
+  produces per-frame per-ID PNG masks; then runs `fix_id_swaps.py` for identity swap correction.
+  Environment variables set by the stage script: `SAM3_CHECKPOINT`, `CUDA_VISIBLE_DEVICES=<first value of --gpus>`, `SAM3_GPU_ID=0`;
+  near-neighbor repair threshold is controlled by `segmentation.near_iou` (`null` to disable).
+- **Outputs**:
+  - `outputs/<name>/segmentation/<video>/masks/frame_<FRAME>_id_<ID>.png`
+  - `outputs/<name>/segmentation/<video>/masks_swapfix/` (corrected; preferred by downstream stages)
+  - Logs: `.../<video>/segment.log`, `.../<video>/swapfix.log`
+- **Check**: `ls outputs/<name>/segmentation/<video>/masks | wc -l` should approximate frame count × ID count; overlay a few masks on frames to visually verify.
+- **Skip/re-run**: A directory with existing `*.png` files is skipped; delete it to re-run.
+  **Every video (including test videos) must have a prompt JSON** — otherwise SAM3 cannot seed.
+  (The zzzworm test videos work without their own prompt because they share the same name as training videos and reuse the same `masks`, hitting the skip logic.)
+
+#### 2) `prepare` — Training Material Generation
+
+```bash
+python run_pipeline.py --config configs/my_video.yaml --stage prepare
+```
+
+- **Internals** (training videos only):
+  1. `prepare_multimouse_from_sam3.py` crops "frame + mask" into square material pairs → `preparation/material/`
+     (frame-level parallelism controlled by `preparation.workers`; **default/0 = auto** (half of CPU cores, max 8); each frame is decoded once and shared across all IDs);
+  2. `extract_background.py` extracts a clean background from all training videos → `material/background/background.jpg` (single-background assumption);
+  3. `flatten_multimouse_material.py` performs holdout (`--holdout_per_id 8`) → `preparation/valsrc/`;
+  4. `generate_val_set.py` generates `val_pairs` simulated validation pairs with `val_seed` → `preparation/val_pairs/`;
+  5. Writes `configs/data/generated_<name>.py` (MegaDepth-style, pointing to material and val_pairs with **absolute paths**).
+- **Outputs**: `outputs/<name>/preparation/{material,valsrc,val_pairs}/`, `configs/data/generated_<name>.py`,
+  logs: `prepare_<video>.log`, `extract_background.log`, `flatten.log`, `genval.log`.
+- **Check**: `ls outputs/<name>/preparation/material | wc -l` should have material pairs; `val_pairs/` should have 200 samples;
+  `cat configs/data/generated_<name>.py` should have correct paths.
+- **Skip/re-run**: Skipped if the `.done` fingerprint exists; delete `outputs/<name>/preparation/` and `.markers/prepare_*.done` to re-run.
+  Changing `preparation.pad` / `val_pairs` / `val_seed` triggers a fingerprint change and automatic re-run (`workers` only affects speed, not fingerprints).
+  (`--only <video>` regenerates material for that video only, without regenerating val/config.)
+
+#### 3) `train` — EloFTR Training
+
+```bash
+python run_pipeline.py --config configs/my_video.yaml --stage train --gpus 0,1
+```
+
+- **Internals**: `train.py <generated_config> configs/loftr/<model_config>.py --exp_name=<exp_name> ...`;
+  multi-GPU uses DDP via `CUDA_VISIBLE_DEVICES=<--gpus>`; `ELOFTR_DRAW_CENTROID_DOT=0` (centroid-dot augmentation is excluded from the release method);
+  epochs/batch/seed come from the `training` section. A checkpoint is saved per epoch (filename includes `val_loss=`).
+- **Outputs**: `logs/tb_logs/<exp_name>/version_*/checkpoints/epoch=*-val_loss=*.ckpt`, log: `outputs/<name>/train.log`.
+  `exp_name` = `<name>` (RepVGG) or `<name>_<model_config>` (other variants).
+- **Check**: Monitor the val_loss curve in training logs / TensorBoard; confirm the checkpoint directory is growing.
+- **Skip/re-run**: Skipped if the `.done` fingerprint exists. `--only` has no effect on train (ignored with a warning).
+  To retrain: delete `.markers/train_*.done`, or modify the `training` section to trigger a fingerprint change.
+- Without `--stage all`, train requires `configs/data/generated_<name>.py` to exist; otherwise it reports "missing ... please run prepare stage first".
+
+#### 4) `infer` — Propagation Inference
+
+```bash
+python run_pipeline.py --config configs/my_video.yaml --stage infer --gpus 0
+python run_pipeline.py --config configs/my_video.yaml --stage infer --only test1 --gpus 2
+```
+
+- **Internals**: For each test video, starting from its `anchor_points` (`anchor_frame` + `id_points`),
+  runs `inference/multimouse_match_anchor_to_all_frames.py` for frame-by-frame chained matching, propagating keypoints across the video;
+  relies on the test video's masks (edge tracing + occlusion by other targets). **Checkpoint is determined by `inference.ckpt`**:
+  `best` = automatically selects the lowest val_loss checkpoint under `logs/tb_logs/<exp_name>`; or specify a `.ckpt` path (absolute or relative to repo root).
+  Model architecture is taken from `inference.model_config` (defaults to inheriting `training.model_config`); both must match.
+  Distance limit is controlled by `search_radius_px` and defaults to `0` (disabled; `auto` computes from p99.9 of inter-frame centroid displacement × multiplier on test video masks,
+  cached in `outputs/<name>/auto_search_radius.json`).
+- **Outputs**: `outputs/<name>/match[variant]/<video>/id_<KK>/frameB_<FRAME>_id_<KK>_pred.txt`
+  (each file has K lines = K keypoint coordinates for that ID), log: `.../<video>.log`.
+- **Check**: `ls .../<video>/id_01 | wc -l` should approximate the video's frame count; overlay a few frames to check trajectory continuity.
+- **Skip/re-run**: A directory with existing `id_*/frameB_*_pred.txt` is skipped; delete it to re-run.
+  Multiple test videos are distributed round-robin across `--gpus`.
+
+#### 5) `eval` — Metrics
+
+```bash
+TAP_PYTHON_SLEAP=/path/to/envs/sleap/bin/python \
+  python run_pipeline.py --config configs/my_video.yaml --stage eval
+# Or call the CLI directly:
+TAP_PYTHON_SLEAP=... python evaluation/run_eval.py --config configs/my_video.yaml --stddev 0.1
+```
+
+- **Internals**: `evaluation/run_eval.py` reads the project config; for each test video **with a gt**:
+  converts the sparse GT CSV and predictions (anchor frame uses anchor JSON given points; other frames read `pred.txt`) into sleap `Labels`,
+  performs Hungarian re-matching, then computes:
+  - `rmse_all`: RMSE across all keypoints
+  - `rmse_endpoints`: RMSE for first/last keypoints
+  - `hota_all` / `hota_endpoints`: keypoint-HOTA (`--stddev` is the OKS σ, default 0.1)
+  Summary provides equal-weight means, frame-weighted means, and combined HOTA from re-matching all videos together.
+- **Outputs**: `outputs/<name>/metrics[variant]/{per_video.csv,summary.json}`, log: `outputs/<name>/eval.log`.
+- **Check**: Per-video RMSE/HOTA printed to terminal, with a `SUMMARY` at the end.
+- Test videos without `gt` are skipped (`[skip] <video> no gt provided`); exits with code 1 if no evaluable videos exist.
