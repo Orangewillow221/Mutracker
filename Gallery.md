@@ -4,12 +4,11 @@ title: Gallery
 permalink: /Gallery/
 toc:
   - {label: "Three mice", id: v1}
-  - {label: "Five mice (i)", id: v2}
-  - {label: "Five mice (ii)", id: v3}
-  - {label: "B6 × BTBR pair", id: v4}
-  - {label: "Drosophila", id: v5}
-  - {label: "Zebrafish", id: v6}
-  - {label: "C. elegans", id: v7}
+  - {label: "Five mice", id: v2}
+  - {label: "B6 × BTBR pair", id: v3}
+  - {label: "Drosophila", id: v4}
+  - {label: "Zebrafish", id: v5}
+  - {label: "C. elegans", id: v6}
 ---
 
 <p>
@@ -41,7 +40,7 @@ toc:
            poster="{{ site.baseurl }}/videos/3.jpg">
       <source src="{{ site.baseurl }}/videos/3.mp4" type="video/mp4">
     </video>
-    <figcaption><strong>3. Five mice</strong></figcaption>
+    <figcaption><strong>3. B6 × BTBR pair</strong></figcaption>
   </figure>
 
   <figure class="gallery-item" id="v4">
@@ -49,7 +48,7 @@ toc:
            poster="{{ site.baseurl }}/videos/4.jpg">
       <source src="{{ site.baseurl }}/videos/4.mp4" type="video/mp4">
     </video>
-    <figcaption><strong>4. B6 × BTBR pair</strong></figcaption>
+    <figcaption><strong>4. Drosophila</strong></figcaption>
   </figure>
 
   <figure class="gallery-item" id="v5">
@@ -57,7 +56,7 @@ toc:
            poster="{{ site.baseurl }}/videos/5.jpg">
       <source src="{{ site.baseurl }}/videos/5.mp4" type="video/mp4">
     </video>
-    <figcaption><strong>5. Drosophila</strong></figcaption>
+    <figcaption><strong>5. Zebrafish</strong></figcaption>
   </figure>
 
   <figure class="gallery-item" id="v6">
@@ -65,15 +64,7 @@ toc:
            poster="{{ site.baseurl }}/videos/6.jpg">
       <source src="{{ site.baseurl }}/videos/6.mp4" type="video/mp4">
     </video>
-    <figcaption><strong>6. Zebrafish</strong></figcaption>
-  </figure>
-
-  <figure class="gallery-item" id="v7">
-    <video controls preload="metadata" playsinline
-           poster="{{ site.baseurl }}/videos/7.jpg">
-      <source src="{{ site.baseurl }}/videos/7.mp4" type="video/mp4">
-    </video>
-    <figcaption><strong>7. C. elegans</strong></figcaption>
+    <figcaption><strong>6. C. elegans</strong></figcaption>
   </figure>
 
 </div>
