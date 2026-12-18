@@ -1,9 +1,11 @@
 # Mutracker
 
+> [English](README.md) | **中文**
+
 配置驱动的「任意视频」多目标关键点追踪全流程：SAM3 分割 → EloFTR 训练 → 测试集传播推理 → RMSE/HOTA 指标。
 一个 project YAML 完整描述一个数据集，五个阶段既可串联也可单独执行。
 
-Web GUI 使用说明见 [WEB_GUIDE.md](WEB_GUIDE.md)；英文文档见 [README_EN.md](README_EN.md) / [WEB_GUIDE_EN.md](WEB_GUIDE_EN.md)。
+Web GUI 使用说明见 [WEB_GUIDE.md](WEB_GUIDE.md)；英文文档见 [README.md](README.md) / [WEB_GUIDE_EN.md](WEB_GUIDE_EN.md)。
 
 ## 目录
 

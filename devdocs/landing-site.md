@@ -29,7 +29,7 @@
 | 运行时依赖 | 只有 `/assets/main.js`，原生 JS，无第三方库 |
 | 外部资源 | 仅 GitHub 链接（代码、LICENSE、Issues）与 demo 视频（当前缺失）。**不加载任何 CDN 字体/脚本** |
 | 不在范围内 | 不做用户登录、不做评论、不做分析统计、不做搜索 |
-| 与仓库其它文档的关系 | `README.md` / `README_EN.md` / `WEB_GUIDE*.md` 是 GitHub 上的说明；`docs/Tutorial.md` 是网站版教程，内容与 GUI 行为重叠，**GUI 改动后需人工同步 Tutorial** |
+| 与仓库其它文档的关系 | `README.md`（英文，默认）/ `README_CN.md`（中文）/ `WEB_GUIDE*.md` 是 GitHub 上的说明；`docs/Tutorial.md` 是网站版教程，内容与 GUI 行为重叠，**GUI 改动后需人工同步 Tutorial** |
 
 站点标题与仓库名不一致是历史原因：仓库叫 `Mutracker`，站点品牌叫 **μTracker**（`_config.yml` 的 `title`、导航 brand、页脚、JSON-LD 都写 μTracker）。改品牌时这几个地方要一起改。
 

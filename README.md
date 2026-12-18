@@ -1,9 +1,11 @@
 # Mutracker
 
+> **English** | [中文](README_CN.md)
+
 Configuration-driven multi-target keypoint tracking for arbitrary videos: SAM3 segmentation → EloFTR training → propagation inference → RMSE/HOTA metrics.
 A single project YAML fully describes a dataset; all five stages can run sequentially or independently.
 
-Web GUI documentation: [WEB_GUIDE_EN.md](WEB_GUIDE_EN.md); Chinese docs: [README.md](README.md) / [WEB_GUIDE.md](WEB_GUIDE.md).
+Web GUI documentation: [WEB_GUIDE_EN.md](WEB_GUIDE_EN.md); Chinese docs: [README_CN.md](README_CN.md) / [WEB_GUIDE.md](WEB_GUIDE.md).
 
 ## Table of Contents
 
