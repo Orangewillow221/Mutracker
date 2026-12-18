@@ -217,6 +217,18 @@
   margin: 1.6rem 0 2rem;
 }
 
+/* Feature slot: spans the full row (larger, alone) */
+.demo-slot--wide {
+  grid-column: 1 / -1;
+}
+
+/* Lone slot on its own row: centered at normal slot width */
+.demo-slot--center {
+  grid-column: 1 / -1;
+  justify-self: center;
+  width: calc(50% - 10px);
+}
+
 .demo-slot {
   margin: 0;
 
@@ -304,6 +316,7 @@
 
 @media (max-width: 760px) {
   .demo-grid { grid-template-columns: 1fr; }
+  .demo-slot--center { width: 100%; }
 }
 
 // ---- video gallery --------------------------------------------------------
