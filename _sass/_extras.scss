@@ -111,36 +111,6 @@
   cursor: zoom-in;
 }
 
-// ---- in-place loupe: magnify small sub-images right where they sit --------
-// The overlay always lives in the DOM at opacity 0 (never toggles display) so
-// the grow/shrink transition runs cleanly in both directions. Transform is set
-// inline from JS; only opacity + shadow are driven by the .is-on class.
-.fig-loupe {
-  position: fixed;
-  left: 0;
-  top: 0;
-  z-index: 9999;
-  pointer-events: none;
-  overflow: visible;
-  opacity: 0;
-  transition: opacity .18s ease;
-
-  canvas {
-    position: absolute;
-    display: block;
-    transform-origin: center center;
-    transform: scale(1);
-    box-shadow: none;
-    transition: transform .32s cubic-bezier(.22, 1, .36, 1), box-shadow .3s ease;
-    will-change: transform;
-  }
-  &.is-on {
-    opacity: 1;
-    canvas {
-      box-shadow: 0 16px 40px -12px rgba(0, 0, 0, .55), 0 0 0 1px rgba(0, 0, 0, .1);
-    }
-  }
-}
 
 // ---- copy button on code blocks -------------------------------------------
 .code-copy {
