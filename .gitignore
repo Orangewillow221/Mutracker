@@ -20,9 +20,8 @@ workspace/
 *.avi
 val_visualizations/
 
-# 站点发布用的媒体（docs/ 下由 GitHub Pages 构建发布）
-!docs/demos/*.mp4
-!docs/videos/*.mp4
+# Site source moved to the gh-pages branch; main no longer carries docs/
+/docs/
 
 # prepare 阶段按项目生成的 dataset 配置（含本机绝对路径）
 configs/data/generated_*.py

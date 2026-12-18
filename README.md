@@ -39,6 +39,15 @@ Web GUI 使用说明见 [WEB_GUIDE.md](WEB_GUIDE.md)；英文文档见 [README_E
 
 ## 环境安装
 
+### 获取代码
+
+只克隆代码分支（约 3–6MB；站点源码与演示视频在独立的 `gh-pages` 分支，默认 `git clone` 会一并拉取，运行本项目不需要）：
+
+```bash
+git clone --single-branch --branch main https://github.com/Orangewillow221/Mutracker.git
+cd Mutracker
+```
+
 需要两个 conda 环境（评估另需一个 `sleap`），**按阶段分工**：
 
 | 环境 | Python | 用途 | 阶段 |

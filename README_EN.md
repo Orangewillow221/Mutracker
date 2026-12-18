@@ -39,6 +39,15 @@ other combinations (accelerated `eloftr_full_sparse`, HRNet `backbone: hrnet`) a
 
 ## Installation
 
+### Getting the code
+
+Clone only the code branch (~3–6 MB; the site source and demo videos live on the separate `gh-pages` branch, which a plain `git clone` would also fetch but the project does not need):
+
+```bash
+git clone --single-branch --branch main https://github.com/Orangewillow221/Mutracker.git
+cd Mutracker
+```
+
 Two conda environments are required (plus a `sleap` environment for evaluation), **split by stage**:
 
 | Environment | Python | Purpose | Stages |
