@@ -6,18 +6,23 @@ permalink: /Datasets/
 
 ## Downloads
 
-Recordings from four species — mice, Drosophila, zebrafish and C. elegans — are used in the paper,
-each with sparse keypoint annotations. Download links will be
-added here once the recordings are released.
+We have no restrictions on data availability. The benchmark video datasets used in this study —
+behavioural recordings of mice, Drosophila, zebrafish and C. elegans, each with sparse keypoint
+annotations — are publicly available at
+[https://doi.org/10.5281/zenodo.2529298278](https://doi.org/10.5281/zenodo.2529298278).
 
-| Recording | Individuals | Keypoints | Status |
-|---|---|---|---|
-| 17 Drosophila | 17 | head, centre, tail | On request |
-| 12 Drosophila | 12 | head, centre, tail | On request |
-| Mice (groups of 2–5) | 2–5 | 12 (snout → tail) | On request |
-| Zebrafish (groups of 5, 7) | 5 / 7 | head, centre, tail | On request |
-| 6 C. elegans | 6 | head, tail | On request |
-| 7 C. elegans | 7 | head, tail | On request |
+| Recording | Individuals | Keypoints |
+|---|---|---|
+| 17 Drosophila | 17 | head, centre, tail |
+| 12 Drosophila | 12 | head, centre, tail |
+| Mice (groups of 2–5) | 2–5 | 12 (snout → tail) |
+| Zebrafish (groups of 5, 7) | 5 / 7 | head, centre, tail |
+| 6 C. elegans | 6 | head, tail |
+| 7 C. elegans | 7 | head, tail |
+
+In addition, behavioural recordings of **BTBR and C57BL/6J mice** — an autism mouse dataset — are
+available separately at
+[https://doi.org/10.5281/zenodo.2529664979](https://doi.org/10.5281/zenodo.2529664979).
 
 Each release contains the frame folders, the sparse ground-truth file, and the prompt/anchor
 files used to reproduce the published numbers. Checkpoints are not distributed, since they are
