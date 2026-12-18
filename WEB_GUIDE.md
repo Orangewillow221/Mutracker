@@ -9,7 +9,7 @@
 | GPU | 分割 / 训练 / 推理都需要 NVIDIA GPU（CUDA 12.1+）；显存 ≥ 24GB 可跑完整训练 |
 | CPU | 4 核以上（分割是逐帧串行，训练 DDP 多卡需要更高带宽） |
 | 内存 | ≥ 32GB 可跑短序列；万帧级长视频分割会涨到 **~180GB**（帧缓存 fp16 约 6MB/帧，mem 增长是线性的，务必确认机器余量） |
-| 存储 | 建议放数据盘（本项目默认 `/mnt/vdc1`）。**不要往根分区 `/` 写任何东西**，Chromium 临时文件、pip 缓存等一律落到数据盘 |
+| 存储 | 建议放数据盘（如 `/path/to/data_disk`）。**不要往根分区 `/` 写任何东西**，Chromium 临时文件、pip 缓存等一律落到数据盘 |
 
 ### 软件
 
@@ -44,9 +44,8 @@ pip install torch==2.4.1 --index-url https://download.pytorch.org/whl/cu121
 pip install sam3 opencv-python tensorboard tensorboardX pyyaml numpy pillow
 
 # 2) Web 服务 env：mutracker_web（独立环境，自带 cv2，服务进程内直接渲染叠加图）
-#    已创建：/mnt/vdc1/zichen_liu/miniconda3/envs/mutracker_web (Python 3.12)
-conda create -y -p /mnt/vdc1/zichen_liu/miniconda3/envs/mutracker_web python=3.12
-/mnt/vdc1/zichen_liu/miniconda3/envs/mutracker_web/bin/python -m pip install \
+conda create -y -n mutracker_web python=3.12
+conda run -n mutracker_web python -m pip install \
     fastapi "uvicorn[standard]" pyyaml numpy opencv-python-headless==4.12.0.88 tensorboard httpx
 ```
 
@@ -62,7 +61,7 @@ conda create -y -p /mnt/vdc1/zichen_liu/miniconda3/envs/mutracker_web python=3.1
 > `mutracker_web` 去跑 segment / train / infer，表现为「找不到 mutracker」或 `ModuleNotFoundError: torch`。
 
 ```bash
-cd /mnt/vdc1/zichen_liu/trackanypoint
+cd /path/to/Mutracker
 
 # 1) 先激活 Web 服务环境（mutracker_web 自带 cv2；同时让流水线能发现 mutracker）
 conda activate mutracker_web
@@ -79,14 +78,14 @@ python -m tap_web --host 0.0.0.0 --port 8899
 如果终端里 `conda` 不可用，先执行：
 
 ```bash
-source /mnt/vdc1/zichen_liu/miniconda3/etc/profile.d/conda.sh
+source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate mutracker_web
 ```
 
 只有在无法使用 conda 的场景（如 systemd / 容器入口）才显式指定流水线解释器：
 
 ```bash
-export TAP_PYTHON=/mnt/vdc1/zichen_liu/miniconda3/envs/mutracker/bin/python
+export TAP_PYTHON=~/miniconda3/envs/mutracker/bin/python
 ```
 
 > 注意：预览渲染已改为**进程内**执行（`tap_web/backend/overlay_render.py`），
@@ -133,7 +132,7 @@ ss -ltnp | grep ':8899'
 
 ### 配置流水线解释器
 
-GUI 默认会用 `/mnt/vdc1/zichen_liu/miniconda3/envs/mutracker/bin/python` 作为流水线解释器。如果你的 env 路径不同，有两种方式覆盖：
+GUI 会自动探测带 torch 的解释器（通常是 `~/miniconda3/envs/mutracker/bin/python`）。如果你的 env 路径不同，有两种方式覆盖：
 
 - **项目级**：设置页 → "流水线解释器" 字段填入实际路径（如 `~/miniconda3/envs/mutracker/bin/python`），保存配置
 - **全局环境变量**（重启 Web 服务前生效）：`export TAP_PYTHON=/path/to/mutracker/python`
@@ -297,8 +296,8 @@ ssh -NL 8899:127.0.0.1:8899 <用户名>@<服务器地址>
 ## 四、项目目录约定
 
 ```
-/mnt/vdc1/zichen_liu/
-├── trackanypoint/               ← 本仓库（代码）
+/path/to/
+├── Mutracker/                   ← 本仓库（代码）
 │   ├── tap_web/                 ← Web 后端 + 前端
 │   │   ├── backend/             ← FastAPI 路由
 │   │   └── frontend/dist/       ← 前端静态文件（单文件 index.html）
@@ -333,8 +332,8 @@ A: 可以。前端已把 Vue / Tailwind / Chart.js 本地化到 `frontend/dist/v
 **Q: 根分区 `/` 被 Chromium / pip 缓存撑爆？**
 A: 请把浏览器、缓存一律落到数据盘：
 ```bash
-export PLAYWRIGHT_BROWSERS_PATH=/mnt/vdc1/zichen_liu/.cache/ms-playwright
-export PIP_CACHE_DIR=/mnt/vdc1/zichen_liu/.cache/pip
+export PLAYWRIGHT_BROWSERS_PATH=/path/to/data_disk/.cache/ms-playwright
+export PIP_CACHE_DIR=/path/to/data_disk/.cache/pip
 ```
 
 **Q: 推理速度很慢？**
