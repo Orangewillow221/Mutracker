@@ -38,59 +38,60 @@ Web 服务自身依赖很轻，流水线阶段另外需要 torch + SAM3：
 
 ```bash
 # 1) 流水线 env——分割/训练/推理全流程都跑在这里
-conda create -n eloftr_sam3 python=3.11 -y
-conda activate eloftr_sam3
+conda create -n mutracker python=3.11 -y
+conda activate mutracker
 pip install torch==2.4.1 --index-url https://download.pytorch.org/whl/cu121
 pip install sam3 opencv-python tensorboard tensorboardX pyyaml numpy pillow
 
-# 2) Web 服务 env：eloftr_web（独立环境，自带 cv2，服务进程内直接渲染叠加图）
-#    已创建：/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_web (Python 3.12)
-conda create -y -p /mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_web python=3.12
-/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_web/bin/python -m pip install \
+# 2) Web 服务 env：mutracker_web（独立环境，自带 cv2，服务进程内直接渲染叠加图）
+#    已创建：/mnt/vdc1/zichen_liu/miniconda3/envs/mutracker_web (Python 3.12)
+conda create -y -p /mnt/vdc1/zichen_liu/miniconda3/envs/mutracker_web python=3.12
+/mnt/vdc1/zichen_liu/miniconda3/envs/mutracker_web/bin/python -m pip install \
     fastapi "uvicorn[standard]" pyyaml numpy opencv-python-headless==4.12.0.88 tensorboard httpx
 ```
 
 > 注意：预览渲染已改为**进程内**执行（`tap_web/backend/overlay_render.py`），
 > 服务环境必须有 cv2。若用没有 cv2 的解释器启动，分割预览会返回 500 并提示
-> 「请用 eloftr_web 环境启动服务」。cv2 版本建议与流水线 `eloftr_sam3` 对齐（4.12）。
+> 「请用 mutracker_web 环境启动服务」。cv2 版本建议与流水线 `mutracker` 对齐（4.12）。
 
 ## 二、启动 Web 服务
 
 > **必须先 `conda activate`，不要用绝对路径的 python 直接启动。**
-> 服务进程要靠 conda 注入的 `CONDA_EXE` / `CONDA_PREFIX` 找到流水线环境 `eloftr_sam3`（CUDA + torch）。
-> 直接写 `/…/envs/eloftr_web/bin/python` 启动时这些变量不存在，服务会退回不带 torch 的
-> `eloftr_web` 去跑 segment / train / infer，表现为「找不到 eloftr_sam3」或 `ModuleNotFoundError: torch`。
+> 服务进程要靠 conda 注入的 `CONDA_EXE` / `CONDA_PREFIX` 找到流水线环境 `mutracker`（CUDA + torch）。
+> 直接写 `/…/envs/mutracker_web/bin/python` 启动时这些变量不存在，服务会退回不带 torch 的
+> `mutracker_web` 去跑 segment / train / infer，表现为「找不到 mutracker」或 `ModuleNotFoundError: torch`。
 
 ```bash
 cd /mnt/vdc1/zichen_liu/trackanypoint
 
-# 1) 先激活 Web 服务环境（eloftr_web 自带 cv2；同时让流水线能发现 eloftr_sam3）
-conda activate eloftr_web
+# 1) 先激活 Web 服务环境（mutracker_web 自带 cv2；同时让流水线能发现 mutracker）
+conda activate mutracker_web
 
-# 2) 再启动（前台推荐，能实时看日志，Ctrl+C 停止）
+# 2) 再启动（必须前台运行，实时看日志，Ctrl+C 停止）
 python -m tap_web --host 0.0.0.0 --port 8899
-
-# 后台跑（日志放数据盘，不要写 /tmp 根分区）
-nohup python -m tap_web --host 0.0.0.0 --port 8899 \
-    > /mnt/vdc1/zichen_liu/tmp/tap_web.log 2>&1 &
 ```
+
+> **IDE 端口转发模式下不支持 `nohup` / 后台启动**：服务本身用 `nohup ... &` 也能起来并监听端口，但本项目的浏览器访问依赖
+> **IDE 的端口转发**——脱离终端的后台进程，IDE 通常不会把它的 8899 转发到你的本地浏览器，页面会打不开。
+> 请保持前台运行。若确实需要常驻后台，请自己把端口转发出来再访问：
+> `ssh -NL 8899:127.0.0.1:8899 <服务器地址>`，或在 IDE 的 Ports 面板手动 Forward 8899。
 
 如果终端里 `conda` 不可用，先执行：
 
 ```bash
 source /mnt/vdc1/zichen_liu/miniconda3/etc/profile.d/conda.sh
-conda activate eloftr_web
+conda activate mutracker_web
 ```
 
 只有在无法使用 conda 的场景（如 systemd / 容器入口）才显式指定流水线解释器：
 
 ```bash
-export TAP_PYTHON=/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_sam3/bin/python
+export TAP_PYTHON=/mnt/vdc1/zichen_liu/miniconda3/envs/mutracker/bin/python
 ```
 
 > 注意：预览渲染已改为**进程内**执行（`tap_web/backend/overlay_render.py`），
 > 服务环境必须有 cv2。若用没有 cv2 的解释器启动，分割预览会返回 500 并提示
-> 「请用 eloftr_web 环境启动服务」。cv2 版本建议与流水线 `eloftr_sam3` 对齐（4.12）。
+> 「请用 mutracker_web 环境启动服务」。cv2 版本建议与流水线 `mutracker` 对齐（4.12）。
 
 启动后打开：http://127.0.0.1:8899
 
@@ -99,7 +100,7 @@ export TAP_PYTHON=/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_sam3/bin/python
 ```bash
 # 前台跑：直接 Ctrl+C
 
-# 后台跑：按端口找 PID 再杀（推荐，不会误杀别的 python）
+# 若已手动后台/隧道方式启动：按端口找 PID 再杀（推荐，不会误杀别的 python）
 ss -ltnp | grep ':8899'
 
 # 一行版：杀掉监听 8899 的进程
@@ -132,10 +133,10 @@ ss -ltnp | grep ':8899'
 
 ### 配置流水线解释器
 
-GUI 默认会用 `/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_sam3/bin/python` 作为流水线解释器。如果你的 env 路径不同，有两种方式覆盖：
+GUI 默认会用 `/mnt/vdc1/zichen_liu/miniconda3/envs/mutracker/bin/python` 作为流水线解释器。如果你的 env 路径不同，有两种方式覆盖：
 
-- **项目级**：设置页 → "流水线解释器" 字段填入实际路径（如 `~/miniconda3/envs/eloftr_sam3/bin/python`），保存配置
-- **全局环境变量**（重启 Web 服务前生效）：`export TAP_PYTHON=/path/to/eloftr_sam3/python`
+- **项目级**：设置页 → "流水线解释器" 字段填入实际路径（如 `~/miniconda3/envs/mutracker/bin/python`），保存配置
+- **全局环境变量**（重启 Web 服务前生效）：`export TAP_PYTHON=/path/to/mutracker/python`
 
 ### 配置 SAM3 权重路径
 
@@ -150,16 +151,35 @@ GUI 里**每个项目**的 SAM3 权重都从该项目设置读取：设置页 �
 
 > 权重文件不存在时会直接报错提示（不会悄悄换成别的权重），请到设置页修正路径或下载：`hf download facebook/sam3 sam3.pt --local-dir checkpoints`。环境变量 `SAM3_CHECKPOINT` / `TAP_SAM3_CKPT` 仅作为项目未配置时的全局兜底。
 
-### 远程访问
+### 访问方式（本地 / SSH / IDE）
 
-如果服务跑在远程机器上，本机浏览器无法直接打开 127.0.0.1:8899，需要建端口转发：
+服务监听 `0.0.0.0:8899`，但能否打开页面取决于**浏览器在哪台机器**、以及端口是否可达。分三种情况：
+
+**A. 本地运行（浏览器和服务在同一台机器）**
+直接打开 http://127.0.0.1:8899 即可，无需任何转发。这种场景可以正常用 `nohup` 后台启动：
 
 ```bash
-# SSH 隧道（最稳）
-ssh -NL 8899:127.0.0.1:8899 <服务器地址>
-
-# 或 VSCode：Cmd/Ctrl+Shift+P → Ports: Focus on Ports View → Forward a Port → 8899
+conda activate mutracker_web
+nohup python -m tap_web --host 0.0.0.0 --port 8899 > tap_web.log 2>&1 &
 ```
+
+**B. SSH 终端连接远程服务器（不用 IDE）**
+本机浏览器无法直接访问服务器的 127.0.0.1:8899，需要 SSH 隧道把端口转到本地：
+
+```bash
+# 在本地电脑上执行（不是服务器上）
+ssh -NL 8899:127.0.0.1:8899 <用户名>@<服务器地址>
+```
+
+保持该 ssh 连接不断，然后在本地浏览器打开 http://127.0.0.1:8899 。
+这种方式服务器端用 `nohup` 后台启动完全没问题（转发由本地 ssh 负责，与服务是否前台无关）。
+> 备选：若服务器的 8899 对你所在网络直接可达（同一内网 / 已放行防火墙），也可直接访问 `http://<服务器IP>:8899`；但服务无鉴权，不要暴露到公网。
+
+**C. IDE（Trae / VSCode）远程**
+用 IDE 的端口转发：`Cmd/Ctrl+Shift+P` → **Ports: Focus on Ports View** → **Forward a Port** → `8899`，
+然后在本地浏览器打开 http://127.0.0.1:8899 。此模式请保持**前台运行**（见上文启动说明）。
+
+> 小结：本地场景可直接打开；远程场景必须把 8899 转发到本地浏览器（SSH 隧道或 IDE 转发）。`nohup` 能不能用只取决于「端口由谁转发」——本地 / SSH 隧道随意，IDE 转发请前台。
 
 ## 三、快速上手
 
@@ -295,8 +315,8 @@ ssh -NL 8899:127.0.0.1:8899 <服务器地址>
 │
 ├── checkpoints/sam3.pt          ← SAM3 权重（默认路径；在 GUI 项目设置页可改）
 └── miniconda3/envs/
-    ├── eloftr_sam3/             ← 流水线 conda env（分割 / 训练 / 推理）
-    └── eloftr_web/              ← Web 服务 conda env（fastapi + cv2，见第二章）
+    ├── mutracker/             ← 流水线 conda env（分割 / 训练 / 推理）
+    └── mutracker_web/              ← Web 服务 conda env（fastapi + cv2，见第二章）
 ```
 
 ## 五、FAQ
@@ -335,5 +355,5 @@ A: 分割预览弹窗走缩略图（1280 宽），标注/修正视图是原尺�
 **Q: 日志里看不到逐帧进度了？**
 A: tqdm 的逐帧进度行现在按 5% 采样保留（避免刷屏拖死浏览器），要看精确进度请看卡片上的进度条；日志里仍会保留真实内容行（如 `frame N: mem=...`）。
 
-**Q: 启动服务后分割预览报 500「请用 eloftr_web 环境启动服务」？**
-A: 当前解释器没有 cv2。请先 `conda activate eloftr_web`，再用 `python -m tap_web` 启动（不要写绝对路径，见第二章）。
+**Q: 启动服务后分割预览报 500「请用 mutracker_web 环境启动服务」？**
+A: 当前解释器没有 cv2。请先 `conda activate mutracker_web`，再用 `python -m tap_web` 启动（不要写绝对路径，见第二章）。

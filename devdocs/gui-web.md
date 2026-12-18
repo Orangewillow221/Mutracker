@@ -26,11 +26,11 @@
 
 | 用途 | 解释器 | 说明 |
 |---|---|---|
-| Web 服务 | `/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_web/bin/python` | Python 3.12；fastapi 0.162、uvicorn 0.54、opencv 4.12、numpy、pyyaml；**没有 torch** |
-| 流水线 | `/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_sam3/bin/python` | Python 3.8；torch/CUDA、SAM3、EloFTR、tensorboard |
+| Web 服务 | `/mnt/vdc1/zichen_liu/miniconda3/envs/mutracker_web/bin/python` | Python 3.12；fastapi 0.162、uvicorn 0.54、opencv 4.12、numpy、pyyaml；**没有 torch** |
+| 流水线 | `/mnt/vdc1/zichen_liu/miniconda3/envs/mutracker/bin/python` | Python 3.8；torch/CUDA、SAM3、EloFTR、tensorboard |
 | SLEAP 评测 | 由 `TAP_PYTHON_SLEAP` 指定 | 只有 eval 里的 SLEAP 对照需要 |
 
-环境定义在 `environments/eloftr_web.yml`、`environments/eloftr_sam3.yml`。
+环境定义在 `environments/mutracker_web.yml`、`environments/mutracker.yml`。
 
 Web 进程**不能** `import torch`；凡是需要 torch 的事（dense 选锚、训练、推理）都必须以子进程跑流水线环境（见 3.2、5.4）。
 
@@ -38,8 +38,8 @@ Web 进程**不能** `import torch`；凡是需要 torch 的事（dense 选锚�
 
 ```bash
 cd /mnt/vdc1/zichen_liu/trackanypoint
-# 必须先激活：服务进程靠 conda 注入的变量发现流水线环境 eloftr_sam3
-conda activate eloftr_web
+# 必须先激活：服务进程靠 conda 注入的变量发现流水线环境 mutracker
+conda activate mutracker_web
 python -m tap_web --host 0.0.0.0 --port 8899
 ```
 
@@ -511,9 +511,9 @@ finally { stopPoll(); busy.value = false; }
 
 ```bash
 cd /mnt/vdc1/zichen_liu/trackanypoint
-/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_web/bin/python -m py_compile \
+/mnt/vdc1/zichen_liu/miniconda3/envs/mutracker_web/bin/python -m py_compile \
   tap_web/backend/*.py tap_web/backend/routers/*.py
-/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_web/bin/python -m pyflakes \
+/mnt/vdc1/zichen_liu/miniconda3/envs/mutracker_web/bin/python -m pyflakes \
   tap_web/backend/*.py tap_web/backend/routers/*.py
 ```
 
@@ -535,7 +535,7 @@ print(c.get("/api/tasks/progress", params={"key": "x"}).json())
 ```
 
 ```bash
-/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_web/bin/python /tmp/smoke.py
+/mnt/vdc1/zichen_liu/miniconda3/envs/mutracker_web/bin/python /tmp/smoke.py
 ```
 
 注意：`TestClient` 不会启动 lifespan 里的 `recover_running()` 之外的后台任务；不要用它测真实长任务。
@@ -667,4 +667,4 @@ for f in ["index.html", "index_en.html"]:
 - **不要**重启用户正在跑的服务；改完告知需要重启。
 - **不要**修改 `outputs/` 里的既有产物做"修复"。
 - 动 `frontend/dist` 时同时改 `index.html` 与 `index_en.html`。
-- 需要新依赖时优先装进 `eloftr_web` 环境（Web 侧）或 `eloftr_sam3`（流水线侧），不要混装 torch 到 Web 环境。
+- 需要新依赖时优先装进 `mutracker_web` 环境（Web 侧）或 `mutracker`（流水线侧），不要混装 torch 到 Web 环境。

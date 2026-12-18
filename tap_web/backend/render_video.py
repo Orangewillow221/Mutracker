@@ -3,7 +3,7 @@ frame sequence and encode directly to H.264 mp4.
 
 Running in a subprocess serves two purposes: it keeps the web service process free,
 and the cv2/numpy used for rendering are only installed in the pipeline or
-eloftr_web environment (the web service may not run on that interpreter).
+mutracker_web environment (the web service may not run on that interpreter).
 
 Performance (measured on mouse 2048x1536 / 15000 frames):
 - cv2.imread single-threaded 28 ms/frame (420 s); 8 threads 6.3 ms/frame (95 s)

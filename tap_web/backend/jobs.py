@@ -8,7 +8,7 @@ Design:
 - GPU concurrency: Semaphore(1), only one GPU job runs at a time
 - Cancel: terminate -> wait 5s -> kill
 - Interpreter: prefer TAP_PYTHON, then auto-detect the local conda env with torch
-  (default eloftr_sam3), because run_pipeline depends on torch/SAM3; the web
+  (default mutracker), because run_pipeline depends on torch/SAM3; the web
   service's own python usually does not have torch.
 """
 from __future__ import annotations
@@ -106,18 +106,18 @@ def _conda_base() -> Optional[Path]:
 
 
 def _detect_pipeline_python() -> str:
-    """Find the interpreter on this machine that has torch: current interpreter -> common env names -> envs whose names contain eloftr/sam3."""
+    """Find the interpreter on this machine that has torch: current interpreter -> common env names -> envs whose names contain mutracker/eloftr/sam3."""
     if _has_torch(sys.executable):
         return sys.executable
     base = _conda_base()
     if base is not None:
         envs = base / "envs"
         if envs.is_dir():
-            preferred = ["eloftr_sam3", "eloftr", "mutracker"]
+            preferred = ["mutracker", "eloftr"]
             names = sorted(d.name for d in envs.iterdir() if d.is_dir())
             ordered = [n for n in preferred if n in names] + [
                 n for n in names
-                if n not in preferred and ("eloftr" in n.lower() or "sam3" in n.lower())
+                if n not in preferred and ("mutracker" in n.lower() or "eloftr" in n.lower() or "sam3" in n.lower())
             ]
             for name in ordered:
                 py = envs / name / "bin" / "python"

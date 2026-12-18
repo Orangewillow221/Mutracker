@@ -890,7 +890,7 @@ def suggest_anchor(project: str, body: Dict[str, Any]):
                         if "No module named 'torch'" in raw:
                             raise RuntimeError(
                                 f"dense mode needs torch, but the pipeline interpreter ({py}) has none; "
-                                "start the web service with TAP_PYTHON pointing to the eloftr_sam3 env, "
+                                "start the web service with TAP_PYTHON pointing to the mutracker env, "
                                 "or set web.python in project.yaml")
                         tail = raw.strip().splitlines()[-6:]
                         raise RuntimeError("dense anchor select failed: " + " | ".join(tail))

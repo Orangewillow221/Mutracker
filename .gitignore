@@ -45,3 +45,7 @@ whisker_elife_trainpack/inputs/
 .DS_Store
 .idea/
 .vscode/
+
+# 本地测试产物 / 编辑器内部规格
+workspace_8898_e2e/
+.trae/

@@ -1,4 +1,4 @@
-name: eloftr_sam3
+name: mutracker
 channels:
   - defaults
 dependencies:

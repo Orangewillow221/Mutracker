@@ -38,16 +38,16 @@ Two conda environments are recommended (cleaner separation: the web env needs no
 
 ```bash
 # 1) Pipeline env (Python 3.8 + torch 2.4.1/cu121 + SAM3) — segmentation/training/inference/cycle
-conda env create -f environments/eloftr_sam3.yml
+conda env create -f environments/mutracker.yml
 
 # 2) Web service env (Python 3.12, no torch; ships cv2 for in-process overlay rendering)
-conda env create -f environments/eloftr_web.yml
+conda env create -f environments/mutracker_web.yml
 ```
 
 > Note: preview rendering now runs **in-process** (`tap_web/backend/overlay_render.py`),
 > so the service env must have cv2. Starting with an interpreter without cv2 makes
-> segmentation preview return 500 with "please start the service with the eloftr_web env".
-> Keep cv2 aligned with the pipeline env `eloftr_sam3` (4.12).
+> segmentation preview return 500 with "please start the service with the mutracker_web env".
+> Keep cv2 aligned with the pipeline env `mutracker` (4.12).
 > `tensorboard` only needs to be installed in the pipeline env (the web app reads event files in a subprocess).
 
 ### SAM3 weights
@@ -70,20 +70,22 @@ Resolution order: `SAM3_CHECKPOINT` > `<repo>/checkpoints/sam3.pt` > `~/.cache/m
 ```bash
 cd /path/to/Mutracker
 
-# Activate the web-service env first (must be eloftr_web: it ships cv2; an env without cv2 makes segmentation preview return 500)
-conda activate eloftr_web
+# Activate the web-service env first (must be mutracker_web: it ships cv2; an env without cv2 makes segmentation preview return 500)
+conda activate mutracker_web
 
-# Foreground (recommended: live logs, Ctrl+C to stop)
+# Foreground (required: live logs, Ctrl+C to stop)
 python -m tap_web --host 0.0.0.0 --port 8899
-
-# Background
-nohup python -m tap_web --host 0.0.0.0 --port 8899 \
-    > /path/to/logs/tap_web.log 2>&1 &
 ```
 
+> **In IDE port-forwarding mode, `nohup` / background startup is not supported.** The server itself starts and listens fine under
+> `nohup ... &`, but browser access relies on the **IDE's port forwarding**: in this setup a detached background
+> process is normally not forwarded to your local browser, so the page will not open. Keep the service in the
+> foreground. If you really need a persistent background service, forward the port yourself and open it:
+> `ssh -NL 8899:127.0.0.1:8899 <server>`, or manually forward 8899 in the IDE Ports panel.
+
 > If `conda: command not found` or `activate` is unavailable, run
-> `source "$(conda info --base)/etc/profile.d/conda.sh"` first (or `conda init bash` and reopen the terminal), then `conda activate eloftr_web`.
-> Do not hard-code `.../envs/eloftr_web/bin/python`: activate the env, then launch with `python`, so subprocesses and dependencies all come from the same env.
+> `source "$(conda info --base)/etc/profile.d/conda.sh"` first (or `conda init bash` and reopen the terminal), then `conda activate mutracker_web`.
+> Do not hard-code `.../envs/mutracker_web/bin/python`: activate the env, then launch with `python`, so subprocesses and dependencies all come from the same env.
 
 Then open: http://127.0.0.1:8899
 
@@ -95,7 +97,7 @@ or the `TAP_WORKSPACE` environment variable (required when running from a pip-in
 ```bash
 # Foreground: Ctrl+C
 
-# Background: find the PID by port (recommended, avoids killing other python processes)
+# If started in the background/tunnel: find the PID by port (recommended, avoids killing other python processes)
 ss -ltnp | grep ':8899'
 
 # One-liner: kill the process listening on 8899
@@ -128,21 +130,40 @@ Backend changes under `tap_web/backend/` require a restart (no hot reload); fron
 
 ### Configuring the pipeline interpreter
 
-The GUI auto-detects a torch-capable interpreter: the current one first, then conda envs such as `eloftr_sam3`. **No configuration is normally needed.** To override:
+The GUI auto-detects a torch-capable interpreter: the current one first, then conda envs such as `mutracker`. **No configuration is normally needed.** To override:
 
-- Env var (effective after restarting the web service): `export TAP_PYTHON=/path/to/eloftr_sam3/python`
+- Env var (effective after restarting the web service): `export TAP_PYTHON=/path/to/mutracker/python`
 - Or set `web.python: /path/to/python` in `project.yaml`; it takes precedence over the env var
 
-### Remote access
+### Accessing the page (local / SSH / IDE)
 
-If the service runs on a remote machine, `127.0.0.1:8899` is not reachable from your laptop; forward the port:
+The service listens on `0.0.0.0:8899`, but whether the page opens depends on **which machine the browser runs on** and whether the port is reachable. Three cases:
+
+**A. Local run (browser and service on the same machine)**
+Just open http://127.0.0.1:8899 — no forwarding needed. Here `nohup` background startup works fine:
 
 ```bash
-# SSH tunnel (most reliable)
-ssh -NL 8899:127.0.0.1:8899 <server>
-
-# Or VSCode: Cmd/Ctrl+Shift+P → Ports: Focus on Ports View → Forward a Port → 8899
+conda activate mutracker_web
+nohup python -m tap_web --host 0.0.0.0 --port 8899 > tap_web.log 2>&1 &
 ```
+
+**B. SSH terminal to a remote server (no IDE)**
+Your local browser cannot reach the server's `127.0.0.1:8899` directly; create an SSH tunnel:
+
+```bash
+# Run on YOUR LOCAL machine (not on the server)
+ssh -NL 8899:127.0.0.1:8899 <user>@<server>
+```
+
+Keep that ssh connection open, then open http://127.0.0.1:8899 in your local browser.
+In this mode, `nohup` background startup on the server is completely fine (forwarding is handled by the local ssh, regardless of whether the server process runs in the foreground).
+> Alternative: if the server's 8899 is directly reachable from your network (same LAN / firewall opened), you can open `http://<server-ip>:8899`; but the service has no authentication, so do not expose it to the public internet.
+
+**C. IDE (Trae / VSCode) remote**
+Use the IDE's port forwarding: `Cmd/Ctrl+Shift+P` → **Ports: Focus on Ports View** → **Forward a Port** → `8899`,
+then open http://127.0.0.1:8899 . In this mode keep the service in the **foreground** (see the startup note above).
+
+> Summary: local runs open directly; for remote runs you must forward 8899 to your local browser (SSH tunnel or IDE forwarding). Whether `nohup` works depends only on "who forwards the port" — local / SSH tunnel: fine; IDE forwarding: keep foreground.
 
 ## 3. Quick Start
 
@@ -336,5 +357,5 @@ A: The preview dialog uses thumbnails (1280 px wide) while annotate/correct view
 **Q: Per-frame progress no longer appears in the log?**
 A: tqdm per-frame lines are sampled at 5% to keep the browser responsive; use the card progress bar for exact progress. Real content lines (e.g. `frame N: mem=...`) are still kept.
 
-**Q: Segmentation preview returns 500 "please start the service with the eloftr_web env"?**
-A: The current interpreter lacks cv2. Run `conda activate eloftr_web` before starting the service (see section 2).
+**Q: Segmentation preview returns 500 "please start the service with the mutracker_web env"?**
+A: The current interpreter lacks cv2. Run `conda activate mutracker_web` before starting the service (see section 2).

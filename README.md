@@ -43,16 +43,16 @@ Web GUI 使用说明见 [WEB_GUIDE.md](WEB_GUIDE.md)；英文文档见 [README_E
 
 | 环境 | Python | 用途 | 阶段 |
 |---|---|---|---|
-| `eloftr_sam3` | 3.8 | SAM3 分割 / EloFTR 训练 / 传播推理 / 遮挡检测（CUDA + torch） | segment、prepare、train、infer、correct、cycle |
-| `eloftr_web` | 3.12 | Web 服务（FastAPI + uvicorn + cv2，**不含 torch**） | GUI 服务进程与分割预览渲染 |
+| `mutracker` | 3.8 | SAM3 分割 / EloFTR 训练 / 传播推理 / 遮挡检测（CUDA + torch） | segment、prepare、train、infer、correct、cycle |
+| `mutracker_web` | 3.12 | Web 服务（FastAPI + uvicorn + cv2，**不含 torch**） | GUI 服务进程与分割预览渲染 |
 | `sleap` | 3.11 | 指标评估（sleap-io / sleap-nn / HOTA） | eval |
 
 ```bash
 # 1) 主环境：Python 3.8 + torch 2.4.1/cu121 + SAM3
-conda env create -f environments/eloftr_sam3.yml
+conda env create -f environments/mutracker.yml
 
 # 2) Web 服务环境：不需要 torch；服务进程内用 cv2 渲染叠加图，必须安装 cv2
-conda env create -f environments/eloftr_web.yml
+conda env create -f environments/mutracker_web.yml
 
 # 3) 评估环境
 conda create -n sleap python=3.11 -y
@@ -60,17 +60,17 @@ conda run -n sleap pip install -r <(grep -A200 '  - pip:' environments/sleap.yml
 # 或直接按 environments/sleap.yml 的 pip 清单安装
 ```
 
-Web 服务必须先激活 `eloftr_web` 环境再启动（换成没有 cv2 的环境，分割预览会 500）。
-**不要用绝对路径的 python 直接启动**：服务要靠 conda 注入的环境变量才能发现流水线环境 `eloftr_sam3`：
+Web 服务必须先激活 `mutracker_web` 环境再启动（换成没有 cv2 的环境，分割预览会 500）。
+**不要用绝对路径的 python 直接启动**：服务要靠 conda 注入的环境变量才能发现流水线环境 `mutracker`：
 
 ```bash
 cd /path/to/Mutracker
-conda activate eloftr_web
+conda activate mutracker_web
 python -m tap_web --host 0.0.0.0 --port 8899
 ```
 
 评估阶段以子进程调用 `evaluation/run_eval.py`，解释器由环境变量 `TAP_PYTHON_SLEAP` 指定（默认 = 当前 python）。
-因此**最省事的做法**：用 `eloftr_sam3` 跑前四阶段，并在跑 eval 时指定 sleap 环境：
+因此**最省事的做法**：用 `mutracker` 跑前四阶段，并在跑 eval 时指定 sleap 环境：
 
 ```bash
 TAP_PYTHON_SLEAP=/path/to/envs/sleap/bin/python \

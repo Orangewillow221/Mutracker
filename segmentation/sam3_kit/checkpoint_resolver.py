@@ -15,7 +15,7 @@ file really exists. The caller is responsible for raising an error when existed=
   - the CLI falls back to downloading from HuggingFace via sam3.model_builder.
 
 Pure standard library implementation, no torch / sam3 dependency, so it can be imported
-directly in a GPU-less web environment (eloftr_web).
+directly in a GPU-less web environment (mutracker_web).
 """
 from __future__ import annotations
 

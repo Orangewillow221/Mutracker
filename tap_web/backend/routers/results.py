@@ -674,7 +674,7 @@ def _overlay(project: str, video: str, filename: str, request: Request,
     max_width=0 keeps the original resolution; >0 first downscales the image and masks to
     that width, then renders.
 
-    Rendering happens inside the web process (cv2 is installed in the eloftr_web
+    Rendering happens inside the web process (cv2 is installed in the mutracker_web
     environment; logic in overlay_render.py), so no subprocess is spawned per request.
 
     Caching: the masks directory mtime is used as the ETag plus `no-cache` (revalidate on
@@ -745,14 +745,14 @@ def _overlay(project: str, video: str, filename: str, request: Request,
     if not all_masks:
         raise HTTPException(404, f"No mask found for frame {filename} in {video} (mask idx {frame_idx})")
 
-    # In-process rendering: cv2 is installed in the eloftr_web environment, saving the
+    # In-process rendering: cv2 is installed in the mutracker_web environment, saving the
     # ~0.3s fixed cost of spawning a subprocess + import cv2 per request (rendering logic
     # in tap_web/backend/overlay_render.py).
     try:
         from ..overlay_render import render_overlay
     except ImportError as e:
         raise HTTPException(
-            500, f"Preview rendering requires cv2; start the service in the eloftr_web environment ({e})")
+            500, f"Preview rendering requires cv2; start the service in the mutracker_web environment ({e})")
 
     try:
         # Throttling: decoded original frames/masks are tens of MB each while rendering, and too much concurrency would push memory up

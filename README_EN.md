@@ -43,16 +43,16 @@ Two conda environments are required (plus a `sleap` environment for evaluation),
 
 | Environment | Python | Purpose | Stages |
 |---|---|---|---|
-| `eloftr_sam3` | 3.8 | SAM3 segmentation / EloFTR training / propagation inference / occlusion detection (CUDA + torch) | segment, prepare, train, infer, correct, cycle |
-| `eloftr_web` | 3.12 | Web service (FastAPI + uvicorn + cv2, **no torch**) | GUI server process and segmentation preview rendering |
+| `mutracker` | 3.8 | SAM3 segmentation / EloFTR training / propagation inference / occlusion detection (CUDA + torch) | segment, prepare, train, infer, correct, cycle |
+| `mutracker_web` | 3.12 | Web service (FastAPI + uvicorn + cv2, **no torch**) | GUI server process and segmentation preview rendering |
 | `sleap` | 3.11 | Metric evaluation (sleap-io / sleap-nn / HOTA) | eval |
 
 ```bash
 # 1) Main environment: Python 3.8 + torch 2.4.1/cu121 + SAM3
-conda env create -f environments/eloftr_sam3.yml
+conda env create -f environments/mutracker.yml
 
 # 2) Web service environment: no torch needed; cv2 is required for in-process overlay rendering
-conda env create -f environments/eloftr_web.yml
+conda env create -f environments/mutracker_web.yml
 
 # 3) Evaluation environment
 conda create -n sleap python=3.11 -y
@@ -60,17 +60,17 @@ conda run -n sleap pip install -r <(grep -A200 '  - pip:' environments/sleap.yml
 # Or install directly from the pip list in environments/sleap.yml
 ```
 
-Activate the `eloftr_web` environment first, then start the web service (an environment without cv2 will return 500 for segmentation previews).
-Do **not** launch with an absolute python path: the service relies on conda-injected variables to discover the pipeline env `eloftr_sam3`:
+Activate the `mutracker_web` environment first, then start the web service (an environment without cv2 will return 500 for segmentation previews).
+Do **not** launch with an absolute python path: the service relies on conda-injected variables to discover the pipeline env `mutracker`:
 
 ```bash
 cd /path/to/Mutracker
-conda activate eloftr_web
+conda activate mutracker_web
 python -m tap_web --host 0.0.0.0 --port 8899
 ```
 
 Evaluation runs as a subprocess calling `evaluation/run_eval.py`; the interpreter is controlled by `TAP_PYTHON_SLEAP` (defaults to the current Python).
-The simplest workflow: use `eloftr_sam3` for the first four stages, and specify the sleap environment when running eval:
+The simplest workflow: use `mutracker` for the first four stages, and specify the sleap environment when running eval:
 
 ```bash
 TAP_PYTHON_SLEAP=/path/to/envs/sleap/bin/python \

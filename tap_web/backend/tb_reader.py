@@ -1,7 +1,7 @@
 """Subprocess helper: read tensorboard events files and export scalar metrics as JSON.
 
 The web service's own python does not have tensorboard installed, but the
-eloftr_sam3 training environment does. This script is invoked by the web backend
+mutracker training environment does. This script is invoked by the web backend
 via subprocess (running under pipeline_python), and the JSON on stdout is
 returned to the frontend.
 

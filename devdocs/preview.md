@@ -9,8 +9,8 @@
 需要一个装有以下 Python 包的解释器：
 
 ```bash
-# 当前机器上 eloftr_web 环境已装好，可跳过
-/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_web/bin/python -m pip install libsass python-liquid markdown pyyaml
+# 当前机器上 mutracker_web 环境已装好，可跳过
+/mnt/vdc1/zichen_liu/miniconda3/envs/mutracker_web/bin/python -m pip install libsass python-liquid markdown pyyaml
 ```
 
 > 如果换成别的 python 运行，脚本会检测缺失包并打印对应安装命令，不会静默失败。
@@ -19,7 +19,7 @@
 
 ```bash
 cd /mnt/vdc1/zichen_liu/trackanypoint
-/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_web/bin/python devdocs/preview.py
+/mnt/vdc1/zichen_liu/miniconda3/envs/mutracker_web/bin/python devdocs/preview.py
 ```
 
 启动后会打印预览地址并尝试自动打开浏览器：

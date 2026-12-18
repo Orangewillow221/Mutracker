@@ -1,7 +1,7 @@
 """GPU worker management for single-frame "automatic discovery of similar instances".
 
-The web service runs in eloftr_web (without torch), and SAM3 can only run in
-eloftr_sam3, so a long-lived subprocess is used here: SAM3 is loaded once at
+The web service runs in mutracker_web (without torch), and SAM3 can only run in
+mutracker, so a long-lived subprocess is used here: SAM3 is loaded once at
 startup, and each request only exchanges one line of JSON, avoiding tens of
 seconds of model loading on every click.
 """
@@ -65,7 +65,7 @@ def _preflight(python: str, gpu: str, ckpt_path: str) -> Optional[str]:
             last = (r.stderr or r.stdout or "").strip()
             return (f"Interpreter {python} cannot import torch+sam3\n"
                     f"  stderr/tail: {last[-400:]}\n"
-                    f"  Make sure the eloftr_sam3 conda env is installed: conda env create -f environments/eloftr_sam3.yml")
+                    f"  Make sure the mutracker conda env is installed: conda env create -f environments/mutracker.yml")
     except subprocess.TimeoutExpired:
         return "torch+sam3 import timed out (30s); CUDA initialization may be stuck"
     except Exception as e:

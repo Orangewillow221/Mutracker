@@ -10,8 +10,8 @@
 
 - **站点是什么**：论文/项目主页（品牌名 **μTracker**），介绍「单帧提示的多动物关键点跟踪」，含 Abstract、Demos、Usage、Method、Results、Citation，以及 Tutorial / Datasets / Approach 三个子页。
 - **技术栈**：Jekyll（GitHub Pages 的 `github-pages` gem），kramdown + SCSS + 原生 JS。**没有 Node 构建、没有前端框架、没有 CI workflow**。
-- **部署模型**：预期通过 GitHub Pages 发布，源为仓库 `main` 分支的 `docs/` 目录，站点地址配置为 `https://liuzichen221.github.io/Mutracker`。
-- **当前线上状态：不可用**。`https://liuzichen221.github.io/Mutracker/` 返回 GitHub 的 404「Site not found」，`https://github.com/liuzichen221/Mutracker` 未登录访问也是 404（仓库为私有）。GitHub Free 的私有仓库不能开 Pages，所以**线上页面从未真正发布**。见 §11。
+- **部署模型**：预期通过 GitHub Pages 发布，源为仓库 `main` 分支的 `docs/` 目录，站点地址配置为 `https://Orangewillow221.github.io/Mutracker`。
+- **当前线上状态：不可用**。`https://Orangewillow221.github.io/Mutracker/` 返回 GitHub 的 404「Site not found」，`https://github.com/Orangewillow221/Mutracker` 未登录访问也是 404（仓库为私有）。GitHub Free 的私有仓库不能开 Pages，所以**线上页面从未真正发布**。见 §11。
 - **当前本地预览**：`http://<server>:8900`，由 `python3 -m http.server 8900 --bind 0.0.0.0`（PID 1858274）提供，内容目录 `/mnt/vdc1/zichen_liu/tmp/preview`，但该目录是 **2026-11-24 10:39 的旧构建**，不含 `docs/Tutorial.md` 里未提交的 `bg_image` 文案修改。重建方法见 §4。
 - **本机没有 Ruby / Jekyll / bundle**。现有可用方案是用一个 Python 脚本模拟 Jekyll 构建（§4.3），脚本位于仓库外 `/mnt/vdc1/zichen_liu/tmp/shots/build_preview.py`，**随时可能被清理**，完整代码已抄录在本文档 §4.3。
 - **唯一未提交改动**：`docs/Tutorial.md` 一行（`blackout_other_ids` 说明改为 `bg_image` 语义）。除此之外 `docs/` 与 HEAD 一致。
@@ -69,7 +69,7 @@ docs/
 
 - Source: **Deploy from a branch**
 - Branch: `main`，Folder: **`/docs`**
-- 站点 URL: `https://liuzichen221.github.io/Mutracker/`（`url` + `baseurl` 拼出来的）
+- 站点 URL: `https://Orangewillow221.github.io/Mutracker/`（`url` + `baseurl` 拼出来的）
 
 阻塞点：仓库私有（未登录访问 404）。GitHub Free 的私有仓库不支持 Pages，因此线上 404。要真正上线，需要三选一：
 
@@ -131,7 +131,7 @@ docs/
 
 ### 4.1 方式 A：线上 GitHub Pages（最终形态，目前 404）
 
-见 §2.2。推送到 `main` 后由 Pages 自动构建 `docs/`，产物在 `https://liuzichen221.github.io/Mutracker/`。没有本地步骤，反馈只有 Pages 构建日志。
+见 §2.2。推送到 `main` 后由 Pages 自动构建 `docs/`，产物在 `https://Orangewillow221.github.io/Mutracker/`。没有本地步骤，反馈只有 Pages 构建日志。
 
 ### 4.2 方式 B：Ruby / Jekyll 本地预览（本机未安装）
 
@@ -155,10 +155,10 @@ bundle exec jekyll build --baseurl ""
 
 原理：PyYAML 解析 front matter + python-liquid 渲染 Liquid + Python-Markdown 渲染 Markdown + libsass 编译 SCSS，手工套用 layout/include，复刻 Jekyll 输出结构。**只用于本地看效果，不是发布链的一部分。**
 
-依赖安装（本机已验证可行；`eloftr_web` 环境是 Python 3.12，装有 pip）：
+依赖安装（本机已验证可行；`mutracker_web` 环境是 Python 3.12，装有 pip）：
 
 ```bash
-/mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_web/bin/python -m pip install \
+/mnt/vdc1/zichen_liu/miniconda3/envs/mutracker_web/bin/python -m pip install \
   --target /mnt/vdc1/zichen_liu/tmp/pylibs \
   pyyaml markdown python-liquid libsass
 ```
@@ -168,7 +168,7 @@ bundle exec jekyll build --baseurl ""
 ```bash
 cd /mnt/vdc1/zichen_liu/tmp
 PYTHONPATH=/mnt/vdc1/zichen_liu/tmp/pylibs \
-  /mnt/vdc1/zichen_liu/miniconda3/envs/eloftr_web/bin/python \
+  /mnt/vdc1/zichen_liu/miniconda3/envs/mutracker_web/bin/python \
   /mnt/vdc1/zichen_liu/tmp/shots/build_preview.py
 ```
 

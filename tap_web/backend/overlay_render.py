@@ -1,7 +1,7 @@
 """Segmentation mask overlay rendering (in-process implementation).
 
-cv2 is installed in the eloftr_web environment (aligned with cv2 4.12 in the
-eloftr_sam3 pipeline), so the web service renders directly in this process,
+cv2 is installed in the mutracker_web environment (aligned with cv2 4.12 in the
+mutracker pipeline), so the web service renders directly in this process,
 avoiding the ~0.3s fixed cost of spawning a subprocess and running
 `import cv2` on every request.
 
