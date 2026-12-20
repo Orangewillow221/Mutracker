@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 340" width="900" height="340" role="img" aria-label="HOTA comparison across methods on the 7-animal benchmark">
+  <defs>
+    <style>
+      .lab  { font: 500 13px Inter, Helvetica, Arial, sans-serif; fill:#4b4740; }
+      .val  { font: 600 13px Inter, Helvetica, Arial, sans-serif; fill:#1e1c18; }
+      .tick { font: 400 11px Inter, Helvetica, Arial, sans-serif; fill:#78736a; }
+      .grid { stroke:#e4dfd2; stroke-width:1; }
+      .axis { stroke:#a8a196; stroke-width:1; }
+    </style>
+  </defs>
+
+  <rect width="900" height="340" fill="#f8f6ee"/>
+
+  <g>
+    <line class="grid" x1="250" y1="30" x2="250" y2="270"/>
+    <line class="grid" x1="400" y1="30" x2="400" y2="270"/>
+    <line class="grid" x1="550" y1="30" x2="550" y2="270"/>
+    <line class="grid" x1="700" y1="30" x2="700" y2="270"/>
+    <line class="grid" x1="850" y1="30" x2="850" y2="270"/>
+    <line class="axis" x1="250" y1="270" x2="860" y2="270"/>
+  </g>
+
+  <text class="lab" x="238" y="56"  text-anchor="end">μTracker · HRNet</text>
+  <text class="lab" x="238" y="101" text-anchor="end">μTracker · RepVGG</text>
+  <text class="lab" x="238" y="146" text-anchor="end">DLC supervised · N70</text>
+  <text class="lab" x="238" y="191" text-anchor="end">DLC supervised · N90</text>
+  <text class="lab" x="238" y="236" text-anchor="end">SLEAP supervised · N100</text>
+
+  <rect x="250" y="40"  width="534" height="22" rx="3" fill="#0b6b5f"/>
+  <rect x="250" y="85"  width="530.9" height="22" rx="3" fill="#4c9a8e"/>
+  <rect x="250" y="130" width="504.1" height="22" rx="3" fill="#cbc4b6"/>
+  <rect x="250" y="175" width="498.4" height="22" rx="3" fill="#cbc4b6"/>
+  <rect x="250" y="220" width="365.2" height="22" rx="3" fill="#cbc4b6"/>
+
+  <text class="val" x="794" y="56">0.890</text>
+  <text class="val" x="791" y="101">0.885</text>
+  <text class="val" x="764" y="146">0.840</text>
+  <text class="val" x="758" y="191">0.831</text>
+  <text class="val" x="625" y="236">0.609</text>
+
+  <text class="tick" x="250" y="292" text-anchor="middle">0.0</text>
+  <text class="tick" x="400" y="292" text-anchor="middle">0.25</text>
+  <text class="tick" x="550" y="292" text-anchor="middle">0.50</text>
+  <text class="tick" x="700" y="292" text-anchor="middle">0.75</text>
+  <text class="tick" x="850" y="292" text-anchor="middle">1.00</text>
+  <text class="tick" x="550" y="318" text-anchor="middle">HOTA ↑</text>
+</svg>

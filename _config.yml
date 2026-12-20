@@ -1,0 +1,25 @@
+title:               μTracker
+description:         Unsupervised multi-animal pose estimation — track user-selected points across groups of animals without manually annotated training videos or predefined landmarks.
+url:                 https://Orangewillow221.github.io
+baseurl:             /Mutracker
+markdown:            kramdown
+highlighter:         rouge
+
+exclude:             ['Gemfile', 'Gemfile.lock', 'README.md', 'vendor']
+
+permalink:           pretty
+
+sass:
+  sass_dir:          _sass
+  style:             :compressed
+
+repo:
+  name:              Mutracker
+  url:               https://github.com/Orangewillow221/Mutracker
+
+# fill in when available; empty values are not rendered
+paper:
+  url:               ""
+authors:             "Yutong Gu, Zichen Liu, Yixin Li, Qi Zhang, Weikun Zhang, Lue Fan, Zhaoxiang Zhang & Xinyang Li"
+affiliation:         "Tsinghua University · Institute of Automation, CAS · Fudan University"
+venue:               ""

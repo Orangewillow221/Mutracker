@@ -1,0 +1,112 @@
+// ---------------------------------------------------------------------------
+// Inner pages
+// ---------------------------------------------------------------------------
+
+.page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 200px;
+  gap: 64px;
+  padding-top: 3.2rem;
+  max-width: 1040px;
+  margin: 0 auto;
+
+  > .page-body { min-width: 0; }
+
+  h2 {
+    margin-top: 2.6rem;
+    padding-bottom: .28rem;
+    border-bottom: 1px solid $line;
+    scroll-margin-top: calc(#{$nav-h} + 20px);
+  }
+
+  h3 { margin-top: 1.8rem; }
+
+  ul, ol { padding-left: 1.2em; margin: 0 0 1.1em; }
+  li { margin-bottom: .38em; }
+
+  p, li { max-width: 72ch; }
+
+  table { font-size: .88rem; }
+}
+
+@media (max-width: 760px) {
+  .page-body table { display: block; overflow-x: auto; }
+}
+
+.page-header {
+  margin-bottom: 2rem;
+
+  h1 { margin-bottom: .25em; }
+
+  .page-subtitle {
+    color: $muted;
+    font-size: 1.04rem;
+    margin: 0;
+    max-width: 66ch;
+  }
+}
+
+// right-hand contents
+.page-toc {
+  position: sticky;
+  top: calc(#{$nav-h} + 28px);
+  align-self: start;
+  font-size: .82rem;
+  line-height: 1.5;
+  border-left: 1px solid $line;
+  padding-left: 16px;
+
+  .toc-head {
+    font-size: .7rem;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: $muted;
+    margin-bottom: .7em;
+  }
+
+  a {
+    display: block;
+    color: $ink-soft;
+    padding: 3px 0;
+
+    &:hover { color: $accent; text-decoration: none; }
+  }
+}
+
+@media (max-width: 900px) {
+  .page {
+    grid-template-columns: 1fr;
+    gap: 0;
+    padding-top: 2.2rem;
+  }
+
+  .page-toc { display: none; }
+}
+
+// reference list (used on About)
+.refs {
+  font-size: .9rem;
+  padding-left: 1.4em;
+
+  li { margin-bottom: .6em; color: $ink-soft; }
+}
+
+// bibtex block
+.bibtex {
+  position: relative;
+
+  .copy-btn {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    border: 1px solid #2b3a55;
+    background: #16233a;
+    color: #9fb0c9;
+    font-size: .72rem;
+    padding: 4px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+
+    &:hover { color: #fff; border-color: #3c5074; }
+  }
+}

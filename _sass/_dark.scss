@@ -1,0 +1,219 @@
+// ---------------------------------------------------------------------------
+// Dark theme — driven by html[data-theme="dark"]
+// Imported last so equal-specificity overrides win by source order (no !important).
+// Palette: warm neutral darks + one brightened accent green. Restrained, not neon.
+// ---------------------------------------------------------------------------
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+// ---- base ---------------------------------------------------------------
+html[data-theme="dark"] body {
+  background-color: #1b1f27;
+  background-image: radial-gradient(rgba(46, 163, 147, .07) 1px, transparent 1px);
+  color: #e7e4dc;
+}
+
+html[data-theme="dark"] h1,
+html[data-theme="dark"] h2,
+html[data-theme="dark"] h3,
+html[data-theme="dark"] h4,
+html[data-theme="dark"] h5 { color: #e7e4dc; }
+
+html[data-theme="dark"] a       { color: #6fd4c4; }
+html[data-theme="dark"] a:hover { color: #7fd4c4; }
+
+html[data-theme="dark"] hr { border-top-color: #333a47; }
+html[data-theme="dark"] ::selection { background: rgba(46, 163, 147, .3); }
+
+html[data-theme="dark"] .skip { background: #242a36; color: #e7e4dc; }
+
+// ---- nav ----------------------------------------------------------------
+html[data-theme="dark"] .nav-main {
+  background: #1b1f27;
+  border-bottom-color: #333a47;
+}
+html[data-theme="dark"] .nav-main.is-scrolled {
+  background: rgba(27, 31, 39, .82);
+  box-shadow: 0 12px 32px -26px rgba(0, 0, 0, .7);
+}
+html[data-theme="dark"] .nav-brand { color: #e7e4dc; }
+html[data-theme="dark"] .nav-links a { color: #b4b8c4; }
+html[data-theme="dark"] .nav-links a:hover,
+html[data-theme="dark"] .nav-links a.is-active { color: #e7e4dc; }
+html[data-theme="dark"] .nav-cta { border-color: #333a47; color: #e7e4dc !important; }
+html[data-theme="dark"] .nav-cta:hover { border-color: #6fd4c4; }
+html[data-theme="dark"] .brand-mark {
+  background: linear-gradient(140deg, #35b5a3, #6fd4c4);
+  color: #0e1626;
+}
+html[data-theme="dark"] .nav-burger span { background: #e7e4dc; }
+html[data-theme="dark"] .nav-toggle:checked ~ .nav-links {
+  background: #1b1f27;
+  border-bottom-color: #333a47;
+}
+
+html[data-theme="dark"] .theme-toggle { border-color: #333a47; color: #b4b8c4; }
+html[data-theme="dark"] .theme-toggle:hover { color: #6fd4c4; border-color: #6fd4c4; }
+html[data-theme="dark"] .theme-toggle .tt-sun  { display: inline-flex; }
+html[data-theme="dark"] .theme-toggle .tt-moon { display: none; }
+
+// ---- section nav / headers ---------------------------------------------
+html[data-theme="dark"] .section-nav {
+  background: #1b1f27;
+  border-bottom-color: #333a47;
+}
+html[data-theme="dark"] .section-nav a          { color: #8a8f9c; }
+html[data-theme="dark"] .section-nav a:hover    { color: #e7e4dc; }
+html[data-theme="dark"] .section-nav a.is-active {
+  color: #e7e4dc;
+  border-bottom-color: #35b5a3;
+}
+
+html[data-theme="dark"] .section + .section { border-top-color: #282d38; }
+html[data-theme="dark"] .section > h2::before { background: #35b5a3; }
+html[data-theme="dark"] .section-kicker { color: #6fd4c4; }
+html[data-theme="dark"] .lede { color: #b4b8c4; }
+
+// ---- hero: the dissolve gradients use #fff → must flip to page dark ----
+html[data-theme="dark"] .hero-bg::after {
+  background:
+    linear-gradient(90deg, #1b1f27, rgba(27, 31, 39, 0) 22%,
+                    rgba(27, 31, 39, 0) 78%, #1b1f27),
+    linear-gradient(180deg, #1b1f27, rgba(27, 31, 39, 0) 26%,
+                    rgba(27, 31, 39, 0) 74%, #1b1f27);
+}
+html[data-theme="dark"] .hero::before { border-bottom-color: #333a47; }
+html[data-theme="dark"] .hero-meta p { color: #8a8f9c; }
+
+// ---- buttons ------------------------------------------------------------
+html[data-theme="dark"] .btn {
+  border-color: #333a47;
+  color: #e7e4dc;
+  background: #242a36;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .4);
+}
+html[data-theme="dark"] .btn:hover {
+  border-color: #35b5a3;
+  color: #7fd4c4;
+  box-shadow: 0 8px 22px -10px rgba(46, 163, 147, .6);
+}
+html[data-theme="dark"] .btn.primary {
+  background: #35b5a3;
+  border-color: #35b5a3;
+  color: #061210;
+}
+html[data-theme="dark"] .btn.primary:hover {
+  background: #3fc0ad;
+  border-color: #3fc0ad;
+  color: #061210;
+}
+
+html[data-theme="dark"] .tag {
+  color: #7fd4c4;
+  background: rgba(46, 163, 147, .13);
+  border-color: rgba(94, 196, 180, .35);
+}
+
+// ---- method pipeline / steps -------------------------------------------
+html[data-theme="dark"] .steps { background: #333a47; border-color: #333a47; }
+html[data-theme="dark"] .step  { background: #242a36; }
+html[data-theme="dark"] .step p { color: #b4b8c4; }
+html[data-theme="dark"] .step .step-no { color: #8a8f9c; }
+html[data-theme="dark"] .section.is-visible .steps .step .step-no { color: #6fd4c4; }
+html[data-theme="dark"] .steps::before {
+  background: linear-gradient(90deg, #35b5a3, #6fd4c4 70%, #8a8f9c);
+}
+
+// ---- features / notes / claims -----------------------------------------
+html[data-theme="dark"] .features .feature { border-top-color: #e7e4dc; }
+html[data-theme="dark"] .features .feature p { color: #b4b8c4; }
+html[data-theme="dark"] .notes p { color: #b4b8c4; }
+html[data-theme="dark"] .claim { background: #242a36; border-color: #333a47; }
+html[data-theme="dark"] .claim p { color: #b4b8c4; }
+html[data-theme="dark"] .claim-link { color: #6fd4c4; }
+
+// ---- code (blocks already dark; tune inline code + chrome) -------------
+html[data-theme="dark"] code {
+  background: #202530;
+  border-color: #333a47;
+  color: #cfe6e0;
+}
+html[data-theme="dark"] .code-head {
+  background: #202530;
+  color: #8a8f9c;
+  border-bottom-color: #333a47;
+}
+html[data-theme="dark"] .code-copy {
+  color: #7fd4c4;
+  border-color: rgba(94, 196, 180, .3);
+}
+
+// ---- tables -------------------------------------------------------------
+html[data-theme="dark"] .table-wrap { background: #242a36; border-color: #333a47; }
+html[data-theme="dark"] table { color: #e7e4dc; }
+html[data-theme="dark"] table caption { color: #8a8f9c; }
+html[data-theme="dark"] table th { color: #8a8f9c; border-bottom-color: #e7e4dc; }
+html[data-theme="dark"] table td { border-bottom-color: #333a47; }
+html[data-theme="dark"] tbody tr:hover { background: #202530; }
+html[data-theme="dark"] tbody tr.is-ours { background: rgba(46, 163, 147, .13); }
+
+// ---- figures: img-loaded SVGs are transparent with dark ink; render them on a light card in dark mode ----
+html[data-theme="dark"] .fig .fig-vec { background: #ffffff; border-color: #d8dbe2; }
+html[data-theme="dark"] .fig figcaption { color: #b4b8c4; }
+html[data-theme="dark"] .fig figcaption::before { color: #e7e4dc; }
+
+// ---- demos --------------------------------------------------------------
+html[data-theme="dark"] .demo-slot figcaption { color: #b4b8c4; }
+html[data-theme="dark"] .demo-frame { border-color: #333a47; }
+
+// ---- back-to-top --------------------------------------------------------
+html[data-theme="dark"] .to-top {
+  background: rgba(28, 31, 38, .86);
+  border-color: #333a47;
+  color: #7fd4c4;
+}
+html[data-theme="dark"] .to-top .ring-bg { stroke: #333a47; }
+html[data-theme="dark"] .to-top .ring-fg { stroke: #6fd4c4; }
+html[data-theme="dark"] .to-top .tt-arrow { stroke: #6fd4c4; }
+html[data-theme="dark"] .to-top:hover {
+  background: #35b5a3;
+  color: #061210;
+  border-color: #35b5a3;
+}
+html[data-theme="dark"] .to-top:hover .ring-fg,
+html[data-theme="dark"] .to-top:hover .tt-arrow { stroke: #061210; }
+html[data-theme="dark"] .to-top:hover .ring-bg { stroke: rgba(6, 18, 16, .4); }
+
+// ---- footer -------------------------------------------------------------
+html[data-theme="dark"] .footer {
+  background: #15181f;
+  border-top-color: #333a47;
+  color: #8a8f9c;
+}
+html[data-theme="dark"] .footer a       { color: #b4b8c4; }
+html[data-theme="dark"] .footer a:hover { color: #6fd4c4; }
+html[data-theme="dark"] .ftr-title { color: #e7e4dc; }
+html[data-theme="dark"] .footer-inner { border-bottom-color: #333a47; }
+
+// ---- images: blend white-bg figures into the dark canvas ---------------
+html[data-theme="dark"] .fig img,
+html[data-theme="dark"] .fig svg {
+  border-radius: 10px;
+  box-shadow:
+    0 10px 34px -14px rgba(0, 0, 0, .65),
+    0 0 0 1px rgba(255, 255, 255, .07);
+}
+html[data-theme="dark"] .demo-frame {
+  border-radius: 10px;
+  box-shadow:
+    0 10px 30px -16px rgba(0, 0, 0, .6),
+    0 0 0 1px rgba(255, 255, 255, .05);
+}
+
+// ---- interactive figure frame --------------------------------------------
+html[data-theme="dark"] .fig-interactive .fig-stage {
+  background: #ffffff;
+  border-color: #d8dbe2;
+}

@@ -1,0 +1,28 @@
+// ---------------------------------------------------------------------------
+// μTracker — design tokens
+// ---------------------------------------------------------------------------
+
+// type
+$serif: "Source Serif 4", "Iowan Old Style", "Palatino Linotype", Palatino,
+        Georgia, "Songti SC", serif;
+$font:  "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue",
+        "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+$mono:  "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+
+// color
+$ink:        #3a3a39;
+$ink-soft:   #52504b;
+$muted:      #75726b;
+$line:       #e3e0d8;
+$line-soft:  #efece6;
+$bg:         #f5f4f0;
+$bg-soft:    #eeece6;
+$page:       #ffffff;
+$accent:     #0b6b5f;
+$accent-ink: #08544b;
+$accent-bg:  #eef4f0;
+
+// layout
+$container: 1120px;
+$measure:   740px;
+$nav-h:     64px;

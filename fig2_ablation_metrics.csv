@@ -1,0 +1,17 @@
+panel,condition,metric,unit,rep_1,rep_2,rep_3,rep_4,rep_5,mean,sd
+2b backbone,"Transformer, from scratch",RMSE,px,,,,,,21.32,3.5
+2b backbone,"Transformer, pretrained",RMSE,px,,,,,,23.12,4.56
+2b backbone,"ConvNeXt, from scratch",RMSE,px,,,,,,17.39,3.52
+2b backbone,"ConvNeXt, pretrained",RMSE,px,,,,,,14.95,3.94
+2b backbone,"ResNet, from scratch",RMSE,px,,,,,,20.25,2.52
+2b backbone,"ResNet, pretrained",RMSE,px,,,,,,14.74,3.0
+2b backbone,"HRNet, from scratch",RMSE,px,,,,,,19.86,2.81
+2b backbone,"HRNet, pretrained",RMSE,px,,,,,,13.96,2.47
+2c ablation,Baseline,HOTA,%,35.58,45.86,25.44,32.6,41.11,35.8,9.74
+2c ablation,Baseline + TIA,HOTA,%,61.76,57.08,55.51,59.22,63.43,59.1,4.04
+2c ablation,Baseline + TIA + GIL,HOTA,%,79.91,77.56,74.43,72.93,82.76,77.22,4.96
+2c ablation,Baseline + TIA + GIL + SGR,HOTA,%,84.02,88.3,83.13,92.07,91.63,87.6,5.17
+2c ablation,Baseline,RMSE,px,110.93,77.62,147.48,118.82,95.82,109.77,26.14
+2c ablation,Baseline + TIA,RMSE,px,96.71,72.02,99.65,74.26,32.8,74.69,26.79
+2c ablation,Baseline + TIA + GIL,RMSE,px,48.13,33.5,24.6,49.97,22.48,35.27,12.85
+2c ablation,Baseline + TIA + GIL + SGR,RMSE,px,22.0,8.51,13.83,8.09,11.73,12.37,5.65
