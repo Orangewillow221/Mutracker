@@ -1,0 +1,88 @@
+# 7worm dataset -- HRNet-W32 (ImageNet pretrained) backbone variant
+# Shares the same data/segmentation/prepare artifacts as project_7worm.yaml (outputs/7worm/),
+# only the model differs; ckpt and inference/evaluation results are isolated automatically:
+#   ckpt       -> logs/tb_logs/7worm_eloftr_hrnet_pretrained/
+#   predictions-> outputs/7worm/match_eloftr_hrnet_pretrained/
+#   metrics    -> outputs/7worm/metrics_eloftr_hrnet_pretrained/
+# HRNet ImageNet weights: env var ELOFTR_HRNET_CKPT > HF cache > timm auto-download
+dataset:
+  name: 7worm
+  ids: [1, 2, 3, 4, 5, 6, 7]
+  train_videos:
+    - name: seq1
+      frames: data/7wormcut/seq1_frames
+      prompt_points: ./7worm_inputs/seq1_prompt.json
+    - name: seq2
+      frames: data/7wormcut/seq2_frames
+      prompt_points: ./7worm_inputs/seq2_prompt.json
+    - name: seq3
+      frames: data/7wormcut/seq3_frames
+      prompt_points: ./7worm_inputs/seq3_prompt.json
+    - name: seq4
+      frames: data/7wormcut/seq4_frames
+      prompt_points: ./7worm_inputs/seq4_prompt.json
+    - name: seq5
+      frames: data/7wormcut/seq5_frames
+      prompt_points: ./7worm_inputs/seq5_prompt.json
+  test_videos:
+    - name: seq1
+      frames: data/7wormcut/seq1_frames
+      anchor_points: ./7worm_inputs/seq1_anchor.json
+      anchor_frame: 0
+      gt: ./7worm_inputs/seq1_gt.csv
+    - name: seq2
+      frames: data/7wormcut/seq2_frames
+      anchor_points: ./7worm_inputs/seq2_anchor.json
+      anchor_frame: 0
+      gt: ./7worm_inputs/seq2_gt.csv
+    - name: seq3
+      frames: data/7wormcut/seq3_frames
+      anchor_points: ./7worm_inputs/seq3_anchor.json
+      anchor_frame: 0
+      gt: ./7worm_inputs/seq3_gt.csv
+    - name: seq4
+      frames: data/7wormcut/seq4_frames
+      anchor_points: ./7worm_inputs/seq4_anchor.json
+      anchor_frame: 0
+      gt: ./7worm_inputs/seq4_gt.csv
+    - name: seq5
+      frames: data/7wormcut/seq5_frames
+      anchor_points: ./7worm_inputs/seq5_anchor.json
+      anchor_frame: 0
+      gt: ./7worm_inputs/seq5_gt.csv
+
+segmentation:
+  sam3_ckpt: checkpoints/sam3.pt
+  near_iou: 0.35
+  bidir: true
+
+preparation:
+  val_pairs: 50
+  val_seed: 12345
+  pad: 30
+
+training:
+  epochs: 1200
+  batch_size: 4     # per-GPU; reduce to 2 if VRAM is insufficient
+  seed: 42
+  model_config: eloftr_full   # original eloftr_full | accelerated eloftr_full_sparse
+  backbone: hrnet             # repvgg (default) | hrnet
+
+inference:
+  search_radius_px: 16
+  blackout_other_ids: true
+  other_id_fill: bg_mean
+  draw_edge: true
+  edge_width: 2
+  maskB_dilate: 6
+  thr: 0.1
+  step: 1           # propagate frame by frame
+  always_return: true
+  ckpt: best
+  centroid_dot:
+    enabled: false
+
+evaluation:
+  keypoints_per_id: 3
+  keypoint_names: [head, mid, tail]
+  metrics: [rmse_all, rmse_endpoints, hota3d]

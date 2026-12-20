@@ -1,0 +1,59 @@
+# Mouse whisker close-up elife-41535-video2: 2 main whiskers -> SAM3 segmentation -> augmentation training
+# train/test share the same vid1, so segmentation runs once and its masks are reused
+dataset:
+  name: whisker_elife
+  ids: [1, 2]
+  train_videos:
+    - name: vid1
+      frames: ./frames
+      prompt_points: ./inputs/train1_prompt.json
+  test_videos:
+    - name: vid1
+      frames: ./frames
+      prompt_points: ./inputs/test1_prompt.json
+      anchor_points: ./inputs/test1_anchor.json
+      anchor_frame: 15
+      gt: ./inputs/test1_gt.csv
+
+segmentation:
+  sam3_ckpt: checkpoints/sam3.pt
+  near_iou: 0.35
+  bidir: true
+
+preparation:
+  val_pairs: 200
+  val_seed: 12345
+  pad: 40
+  keep_masked_only: false
+  # Rotate/bend augmentation around the lower end (whisker root) of both whisker masks;
+  # when pasting, the root is aligned to a fixed canvas point so only the tip moves
+  fixed_base: true
+  fixed_base_end: bottom
+  fixed_base_rotate_limit: 50
+  fixed_base_bend_factor: 0.3
+
+training:
+  epochs: 400
+  batch_size: 4
+  seed: 42
+  model_config: eloftr_hrnet_pretrained
+
+inference:
+  search_radius_px: auto
+  search_radius_auto_multiplier: 2
+  blackout_other_ids: true
+  other_id_fill: bg_mean
+  draw_edge: true
+  edge_width: 2
+  maskB_dilate: 6
+  thr: 0.1
+  step: 1
+  always_return: true
+  ckpt: best
+  centroid_dot:
+    enabled: false
+
+evaluation:
+  keypoints_per_id: 3
+  keypoint_names: [tip, mid, base]
+  metrics: [rmse_all, rmse_endpoints, hota3d]

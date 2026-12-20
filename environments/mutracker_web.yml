@@ -1,0 +1,17 @@
+# Web service environment (no torch; the pipeline still uses mutracker)
+# Create: conda env create -f environments/mutracker_web.yml
+# Run:    <this env>/bin/python -m tap_web --host 0.0.0.0 --port 8899
+name: mutracker_web
+channels:
+  - defaults
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      # Overlay frames are rendered inside the service process, so cv2 is required;
+      # the version is aligned with mutracker (4.12)
+      - fastapi==0.162.0
+      - uvicorn[standard]==0.54.0
+      - pyyaml==6.0.3
+      - numpy==2.2.6
+      - opencv-python-headless==4.12.0.88

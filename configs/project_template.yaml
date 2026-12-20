@@ -1,0 +1,76 @@
+# mutracker project config template -- copy it and fill in the blanks to plug in any video.
+# Path rules: absolute paths are used as-is; paths starting with ./ ../ are relative to this YAML's directory; the rest are relative to the repo root.
+#
+# Annotation sparsity convention: usually only 1 frame has keypoints.
+#   train videos: provide prompt_points (SAM3 segmentation seeds, with ann_frame_idx)
+#   test videos: provide anchor_points (EloFTR starting prediction points) + gt (sparse GT, evaluation frames only)
+
+dataset:
+  name: example
+  ids: [1, 2, 3, 4, 5, 6]        # target ID list
+  train_videos:
+    - name: train1
+      frames: /data/train1/frames
+      prompt_points: ./inputs/train1_prompt.json
+  test_videos:
+    - name: test1
+      frames: /data/test1/frames
+      anchor_points: ./inputs/test1_anchor.json
+      anchor_frame: 0
+      gt: ./inputs/test1_gt.csv
+
+segmentation:
+  sam3_ckpt: checkpoints/sam3.pt
+  near_iou: 0.35                 # seed-frame neighbor negative-point repair threshold; null disables it
+  bidir: true                    # bidirectional propagation from the seed frame
+
+preparation:
+  val_pairs: 200                 # number of simulated validation pairs
+  val_seed: 12345
+  pad: 30                        # padding pixels for the square crop
+  keep_masked_only: false
+  workers: 8                     # frame-level parallel processes for prepare crop export (1 = serial)
+
+training:
+  epochs: 600
+  batch_size: 4     # per-GPU batch; bs4 fits on a single 48GB card (peak ~42GB)
+  seed: 42
+  # Matching variant (file name under configs/loftr/, without .py):
+  #   eloftr_full        = original (dense coarse matching)
+  #   eloftr_full_sparse = accelerated (sparse query, equivalent results but faster)
+  model_config: eloftr_full
+  # backbone variant: repvgg (default, released method) | hrnet (ImageNet-pretrained HRNet-W32)
+  # Combined orthogonally with the matching variant; variant ckpts go to logs/<dataset>_<variant>/, and inference matches the same variant automatically.
+  # HRNet ImageNet weight lookup: env var ELOFTR_HRNET_CKPT > HF cache > timm auto-download.
+  backbone: repvgg
+
+inference:
+  # 0/null = no limit (default; recommended to get the pipeline running first); auto = adjacent-frame centroid displacement p99.9 x search_radius_auto_multiplier
+  # (default 2, overridable with the TAP_AUTO_RADIUS_MULT env var), converted to the 832 inference space, result cached at
+  # outputs/<name>/auto_search_radius.json; a number = fixed pixel distance limit.
+  # The constraint applies to both coarse and fine matching.
+  search_radius_px: 0
+  search_radius_auto_multiplier: 2
+  blackout_other_ids: true       # black out other targets
+  other_id_fill: bg_image        # bg_image (clean background, pixel-wise, recommended) | bg_mean | black
+  blackout_dilate_px: 2          # dilate the erased mask before filling, removing anti-aliased border lines
+  draw_edge: true                # whether to draw the mask contour edge
+  edge_width: 2                  # edge width px
+  maskB_dilate: 6
+  thr: 0.1
+  step: 1
+  always_return: true
+  ckpt: best                     # best (auto-select lowest val_loss) or a .ckpt path
+  # Cycle-consistency occlusion detection (run_pipeline.py --stage cycle, or run separately on the Web "Run" page).
+  # Reverse-match back to the anchor; back-projection distance > cycle_thr (832 pixel space) is judged occluded and drawn hollow.
+  # The visualization layer then applies a 3-frame median + 10-frame debounce to avoid flicker near the threshold.
+  # It costs about one inference pass, so it is not part of --stage all.
+  cycle_thr: 12
+  cycle_masks_dir: null          # null = use the same mask version as inference; set explicitly if segmentation was rerun after inference
+  centroid_dot:
+    enabled: false               # centroid-point branch, off by default in the released method
+
+evaluation:
+  keypoints_per_id: 3            # keypoints per target (e.g. nematode head/mid/tail)
+  keypoint_names: [head, mid, tail]
+  metrics: [rmse_all, rmse_endpoints, hota3d]
