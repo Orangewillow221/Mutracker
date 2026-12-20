@@ -355,13 +355,6 @@
 
 .js .fig.is-visible svg .bar { transform: scaleX(1); }
 
-.js .fig svg .hval {
-  opacity: 0;
-  transition: opacity .35s ease;
-}
-
-.js .fig.is-visible svg .hval { opacity: 1; }
-
 // ---- demo frames: viewfinder corners + hover lift -------------------------
 .demo-slot .demo-frame {
   transition: transform .3s ease, box-shadow .3s ease;
@@ -416,7 +409,6 @@
   .js .fig { opacity: 1; transform: none; }
   .js .section > h2::before { width: 28px; }
   .js .fig svg .bar { transform: none; }
-  .js .fig svg .hval { opacity: 1; }
   .js .hero > :not(.hero-bg) { opacity: 1; transform: none; }
   .js .steps .step { opacity: 1; transform: none; }
   .js .steps::before { transform: scaleX(1); }

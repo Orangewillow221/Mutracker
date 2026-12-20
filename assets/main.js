@@ -215,10 +215,6 @@
       document.querySelectorAll(".fig svg .bar"),
       function (bar, i) { bar.style.transitionDelay = (i * .08) + "s"; }
     );
-    Array.prototype.forEach.call(
-      document.querySelectorAll(".fig svg .hval"),
-      function (val, i) { val.style.transitionDelay = (.55 + i * .08) + "s"; }
-    );
 
     var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (!("IntersectionObserver" in window) || reduce) {
@@ -237,55 +233,6 @@
     }, { rootMargin: "0px 0px -8% 0px", threshold: .04 });
 
     Array.prototype.forEach.call(els, function (el) { io.observe(el); });
-  })();
-
-  // --- count-up headline metrics when they scroll into view ---------------
-  (function () {
-    var figs = document.querySelectorAll(".fig");
-    var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-    function showFinal(el) { el.textContent = el.getAttribute("data-count"); }
-
-    function animate(el, target, dec, delay) {
-      setTimeout(function () {
-        var dur = 1150, t0 = null;
-        function frame(ts) {
-          if (!t0) t0 = ts;
-          var p = Math.min(1, (ts - t0) / dur);
-          var eased = 1 - Math.pow(1 - p, 3); // easeOutCubic
-          el.textContent = (target * eased).toFixed(dec);
-          if (p < 1) requestAnimationFrame(frame);
-          else el.textContent = target.toFixed(dec);
-        }
-        requestAnimationFrame(frame);
-      }, delay);
-    }
-
-    var counters = document.querySelectorAll("[data-count]");
-    if (reduce || !("IntersectionObserver" in window) || !counters.length) {
-      Array.prototype.forEach.call(counters, showFinal);
-      return;
-    }
-
-    var io = new IntersectionObserver(function (entries) {
-      entries.forEach(function (entry) {
-        if (!entry.isIntersecting) return;
-        var vals = entry.target.querySelectorAll("[data-count]");
-        Array.prototype.forEach.call(vals, function (el, i) {
-          var raw = el.getAttribute("data-count");
-          var target = parseFloat(raw);
-          if (isNaN(target)) { showFinal(el); return; }
-          var dec = (raw.split(".")[1] || "").length;
-          // Synced with the .hval fade-in delay: .55s + i*.08s
-          animate(el, target, dec, 550 + i * 80);
-        });
-        io.unobserve(entry.target);
-      });
-    }, { rootMargin: "0px 0px -8% 0px", threshold: .04 });
-
-    Array.prototype.forEach.call(figs, function (fig) {
-      if (fig.querySelector("[data-count]")) io.observe(fig);
-    });
   })();
 
   // --- theme toggle (light / dark) -----------------------------------------
