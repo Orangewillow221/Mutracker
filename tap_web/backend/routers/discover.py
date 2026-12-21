@@ -161,9 +161,10 @@ def browse(root: Optional[str] = None, kind: str = "all", project: Optional[str]
 
     Query params:
       root:    absolute path. Optional; when given only this root is scanned (must be under a whitelist prefix).
-      project: project name. Optional; when root is not given, the repo-level videos/
-               inbox and that project's data/ directory are scanned by default
-               (both created automatically if missing).
+      project: project name. Optional; when root is not given, only the repo-level
+               videos/ inbox is scanned (created automatically if missing). Both video
+               files and pre-extracted image folders belong there; the project's own
+               data/ workspace is not scanned.
       kind:    all | frames | video. Default all.
 
       When neither root nor project is given, it falls back to the default set (workspace + /mnt/vdc1, etc.).
@@ -185,18 +186,14 @@ def browse(root: Optional[str] = None, kind: str = "all", project: Optional[str]
             )
         roots = [r]
     elif project:
-        # Scan the shared repo-level videos/ inbox plus the project's data/ directory:
-        # videos/ is where external video files are dropped (relative to the repo root),
-        # data/ holds the frame folders extracted from them. Create both first so the
-        # user has a clear landing spot.
-        proj = _cfg.Workspace().get_project(project)
+        # Scan only the shared repo-level videos/ inbox. Both video files and
+        # pre-extracted image folders are dropped there, so every importable input
+        # is listed in one place and no path has to be typed. The project's own
+        # data/ directory is a pipeline workspace (extracted frames land there),
+        # not an input location, so it is deliberately not scanned.
         inbox = _cfg.DEFAULT_WORKSPACE.parent / "videos"
         inbox.mkdir(parents=True, exist_ok=True)
-        if proj is not None:
-            proj.data.mkdir(parents=True, exist_ok=True)
-            roots = [inbox, proj.data]
-        else:
-            roots = [inbox]
+        roots = [inbox]
     else:
         roots = [Path(r) for r in _default_roots()]
 

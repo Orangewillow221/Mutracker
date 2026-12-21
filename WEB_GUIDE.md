@@ -180,17 +180,22 @@ Open the project → **① Load video** page:
 - **Option A — import a video file (auto frame extraction)**: external videos default to the repo-level `videos/` directory (`/mnt/vdc1/zichen_liu/trackanypoint/videos/` on this machine, created automatically on first browse); in **Import from video**, enter the repo-relative path `videos/clip.mp4` (the bare file name or an absolute path also works, and **Browse…** lists candidates), optionally set a short name and **fps** (extraction rate; empty = source frame rate), then click **Import & extract**. ffmpeg writes frames to the project's `data/<short name>/frames/` and updates project.yaml.
   Long videos (> 5 s) are split into N time segments encoded in parallel and reordered afterwards; frame numbering and order match the single-process result exactly.
   **Workers** empty = auto (half the CPU cores, max 8). Measured on 2048×1536: ~**4.5×** speedup with 8 workers (600 frames 7.9s → 1.7s).
-- **Option B — import an image folder**: if frames already exist, fill in the folder's absolute path under **Import from an image folder** (files named `00000.png`, `00001.png`, … in order) and click **Add**. JPG/JPEG frames are converted to PNG automatically, with a progress bar during import.
+- **Option B — import an image folder**: if frames already exist, put the folder in the repo-level `videos/` inbox and pick it with **Browse…** (or type just its name) under **Import from an image folder** (files named `00000.png`, `00001.png`, … in order), then click **Add**. JPG/JPEG frames are converted to PNG automatically, with a progress bar during import.
 
 **Using Browse… (path picker)**: the picker lists paths on **the machine running the backend** — the machine
 where μTracker and your projects actually live — rather than files chosen from your own file dialog. If you
 started the service locally, that machine is simply your own computer; if it runs on a remote server, it is
-that server. Its search scope is fixed to two places:
+that server. Its search scope is a single place — the repo-level `videos/` inbox:
 
-- the repo-level `videos/` inbox — where video files waiting to be imported are dropped;
-- the current project's `data/` directory — where frame folders that already exist live.
+- drop **video files** there to have them extracted on import;
+- drop **image folders** (a directory of `00000.png`, `00001.png`, …) there too, if the frames already exist.
 
-Neither has to be created by hand: both are created automatically the first time the picker is opened. Use the **Video / Frames** filter to show only what you need, click a row to fill the path field, then confirm the import as described above. Paths can also be typed directly: absolute, relative to the repository root (`videos/clip.mp4`), or just the file name, which is looked up in `videos/` first.
+Nothing else is scanned, and both kinds are listed together, so you can always pick from the list instead of
+typing a path. The folder is created automatically the first time the picker is opened; the project's own
+working directories are internal and never appear here. Use the **Video / Frames** filter to narrow the list,
+click a row to fill the path field, then confirm the import as described above. Paths can also be typed directly:
+absolute, relative to the repository root (`videos/clip.mp4`), or just the file name, which is looked up in
+`videos/` first.
 
 The same page also offers **Import an existing ckpt (skip training)**. Add at least one video (training and inference share the same set — this project uses self-supervised training).
 
