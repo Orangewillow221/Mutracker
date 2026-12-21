@@ -312,6 +312,32 @@
 
     var softTries = 0, reloads = 0, lastT = -1, frozen = 0, busy = false, dead = false;
 
+    // A lighter 240p/12fps encode of the same clip: same codec, half the bitrate.
+    // Used when the network or device is clearly constrained, and as a second
+    // self-healing step before falling back to the still poster.
+    var sourceEl = v.querySelector("source");
+    var base = v.getAttribute("src") || (sourceEl && sourceEl.src) || "";
+    var lite = v.getAttribute("data-lite") || "";
+    var usingLite = false;
+    var conn = navigator.connection || {};
+    var constrained = conn.saveData === true ||
+      /(^|-)2g$|(^|-)3g$/.test(conn.effectiveType || "") ||
+      (typeof navigator.deviceMemory === "number" && navigator.deviceMemory <= 4);
+
+    function switchTo(src, t) {
+      busy = true;
+      v.src = src;
+      v.addEventListener("loadeddata", function h() {
+        v.removeEventListener("loadeddata", h);
+        busy = false;
+        if (t > 0) { try { v.currentTime = t; } catch (e) {} }
+        v.play().catch(function () {});
+      });
+      v.load();
+    }
+
+    if (constrained && lite) { usingLite = true; v.src = lite; v.load(); }
+
     // Last resort: swap the frozen frame for the static poster so nothing looks broken.
     function giveUp() {
       if (dead) return;
@@ -332,22 +358,21 @@
       if (p && p.catch) p.catch(function () { setTimeout(resume, 1200 * softTries); });
     }
 
-    // Probe not advancing: refetch the file (cache-busted) and continue from the same spot.
+    // Probe not advancing: refetch the file (cache-busted) and continue from the
+    // same spot. The second attempt drops to the lighter encode before giving up.
     function refetch() {
-      if (dead || reloads >= 2) { giveUp(); return; }
+      if (dead) return;
+      if (reloads >= 2) { giveUp(); return; }
       var t = v.currentTime;
-      var src = v.currentSrc || (v.querySelector("source") || {}).src;
-      if (!src) { giveUp(); return; }
       reloads++;
-      busy = true;
-      v.src = src.split("?")[0] + "?r=" + Date.now();
-      v.addEventListener("loadeddata", function h() {
-        v.removeEventListener("loadeddata", h);
-        busy = false;
-        try { v.currentTime = t; } catch (e) {}
-        v.play().catch(function () {});
-      });
-      v.load();
+      if (reloads >= 2 && lite && !usingLite) {
+        usingLite = true;
+        switchTo(lite, t);
+        return;
+      }
+      var src = (usingLite && lite ? lite : (v.currentSrc || base)) || "";
+      if (!src) { giveUp(); return; }
+      switchTo(src.split("?")[0] + "?r=" + Date.now(), t);
     }
 
     v.addEventListener("playing", function () { softTries = 0; frozen = 0; busy = false; });
@@ -358,7 +383,16 @@
     document.addEventListener("visibilitychange", function () {
       if (!document.hidden) setTimeout(resume, 300);
     });
-    v.addEventListener("error", giveUp);
+    // Decode/load error: try the lighter encode once, then fall back to the poster.
+    v.addEventListener("error", function () {
+      if (dead) return;
+      if (lite && !usingLite) {
+        usingLite = true;
+        switchTo(lite, v.currentTime || 0);
+        return;
+      }
+      giveUp();
+    });
 
     setInterval(function () {
       if (dead || busy || document.hidden) return;
