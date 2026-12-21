@@ -301,4 +301,75 @@
     update();
   })();
 
+  // ---- Hero video self-healing ----
+  // Some machines pause muted autoplaying video shortly after it starts (OS power
+  // saving, energy saver, extensions) or stall while buffering. Nothing here fights
+  // a deliberate user action: there are no controls, and hidden tabs are skipped.
+  (function () {
+    var v = document.querySelector(".hero-bg video");
+    if (!v) return;
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+    var softTries = 0, reloads = 0, lastT = -1, frozen = 0, busy = false, dead = false;
+
+    // Last resort: swap the frozen frame for the static poster so nothing looks broken.
+    function giveUp() {
+      if (dead) return;
+      dead = true;
+      var img = document.createElement("img");
+      img.src = v.getAttribute("poster") || "";
+      img.alt = "";
+      img.style.cssText = "display:block;width:100%;height:100%;object-fit:cover;opacity:.34";
+      if (v.parentNode) v.parentNode.replaceChild(img, v);
+    }
+
+    // Paused by the environment rather than by us: ask it to keep playing.
+    function resume() {
+      if (dead || busy || document.hidden || !v.paused) return;
+      if (softTries >= 4) { giveUp(); return; }
+      softTries++;
+      var p = v.play();
+      if (p && p.catch) p.catch(function () { setTimeout(resume, 1200 * softTries); });
+    }
+
+    // Probe not advancing: refetch the file (cache-busted) and continue from the same spot.
+    function refetch() {
+      if (dead || reloads >= 2) { giveUp(); return; }
+      var t = v.currentTime;
+      var src = v.currentSrc || (v.querySelector("source") || {}).src;
+      if (!src) { giveUp(); return; }
+      reloads++;
+      busy = true;
+      v.src = src.split("?")[0] + "?r=" + Date.now();
+      v.addEventListener("loadeddata", function h() {
+        v.removeEventListener("loadeddata", h);
+        busy = false;
+        try { v.currentTime = t; } catch (e) {}
+        v.play().catch(function () {});
+      });
+      v.load();
+    }
+
+    v.addEventListener("playing", function () { softTries = 0; frozen = 0; busy = false; });
+    v.addEventListener("pause", function () {
+      if (busy || document.hidden) return;
+      setTimeout(resume, 600);
+    });
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) setTimeout(resume, 300);
+    });
+    v.addEventListener("error", giveUp);
+
+    setInterval(function () {
+      if (dead || busy || document.hidden) return;
+      if (v.paused) { lastT = v.currentTime; return; }
+      if (v.currentTime === lastT) {
+        if (++frozen >= 2) { frozen = 0; refetch(); }
+      } else { frozen = 0; }
+      lastT = v.currentTime;
+    }, 2000);
+
+    if (v.paused) setTimeout(resume, 400);
+  })();
+
 })();
