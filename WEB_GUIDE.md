@@ -182,7 +182,10 @@ Open the project → **① Load video** page:
   **Workers** empty = auto (half the CPU cores, max 8). Measured on 2048×1536: ~**4.5×** speedup with 8 workers (600 frames 7.9s → 1.7s).
 - **Option B — import an image folder**: if frames already exist, fill in the folder's absolute path under **Import from an image folder** (files named `00000.png`, `00001.png`, … in order) and click **Add**. JPG/JPEG frames are converted to PNG automatically, with a progress bar during import.
 
-**Using Browse… (path picker)**: the picker scans the **server**, not your local machine, so long paths never have to be typed by hand. Its search scope is fixed to two places:
+**Using Browse… (path picker)**: the picker lists paths on **the machine running the backend** — the machine
+where μTracker and your projects actually live — rather than files chosen from your own file dialog. If you
+started the service locally, that machine is simply your own computer; if it runs on a remote server, it is
+that server. Its search scope is fixed to two places:
 
 - the repo-level `videos/` inbox — where video files waiting to be imported are dropped;
 - the current project's `data/` directory — where frame folders that already exist live.
