@@ -24,6 +24,31 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _IMG_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
 
 
+def _videos_inbox() -> Path:
+    """Shared inbox for external video files: <repo root>/videos (created on demand)."""
+    d = _REPO_ROOT / "videos"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _resolve_project_path(raw: str) -> Path:
+    """Resolve a user-supplied path for import.
+
+    Absolute paths are used as-is; relative paths are resolved against the repository
+    root (same convention as project.yaml), so `videos/clip.mp4` works. A bare file
+    name that is not present in the repo root falls back to the videos/ inbox.
+    """
+    pp = Path(raw).expanduser()
+    if pp.is_absolute():
+        return pp
+    cand = _REPO_ROOT / pp
+    if len(pp.parts) == 1 and not cand.exists():
+        alt = _videos_inbox() / pp
+        if alt.exists():
+            return alt
+    return cand
+
+
 def _convert_frames_to_png(src: Path, dst: Path,
                            on_progress=None) -> tuple[int, int]:
     """Convert jpg/jpeg etc. in the frames directory to PNG uniformly, returning (success count, source image count).
@@ -394,7 +419,7 @@ def import_video(name: str, body: dict):
     """Add a video / frames directory to the project.
 
     body:
-      source_frames:  absolute path, frames directory (required)
+      source_frames:  frames directory (absolute, or relative to the repo root)
       role:           train | test
       video_name:     short video name (optional, defaults to the directory name)
       prompt_points:  absolute path (required for train)
@@ -407,7 +432,7 @@ def import_video(name: str, body: dict):
     if paths is None:
         raise HTTPException(404, f"Project not found: {name}")
 
-    src = Path(body.get("source_frames", ""))
+    src = _resolve_project_path(body.get("source_frames", ""))
     role = body.get("role", "test")
     video_name = body.get("video_name") or src.name
 
@@ -513,7 +538,8 @@ def import_video_file(name: str, body: dict):
     """Extract frames from a video file and add them to the project.
 
     body:
-      video_path:  absolute path, video file (mp4/avi/..., required)
+      video_path:  video file (absolute, or relative to the repo root;
+                   `videos/clip.mp4` and a bare `clip.mp4` in <repo>/videos/ both work)
       role:        train | test
       video_name:  short video name (optional, defaults to the filename without suffix)
       fps:         extraction frame rate (optional, defaults to the original frame rate)
@@ -527,7 +553,7 @@ def import_video_file(name: str, body: dict):
     if paths is None:
         raise HTTPException(404, f"Project not found: {name}")
 
-    src = Path(body.get("video_path", ""))
+    src = _resolve_project_path(body.get("video_path", ""))
     role = body.get("role", "test")
     if not src.is_file():
         raise HTTPException(400, f"video_path is not a file: {src}")

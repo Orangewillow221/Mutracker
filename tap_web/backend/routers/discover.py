@@ -161,8 +161,9 @@ def browse(root: Optional[str] = None, kind: str = "all", project: Optional[str]
 
     Query params:
       root:    absolute path. Optional; when given only this root is scanned (must be under a whitelist prefix).
-      project: project name. Optional; when root is not given, that project's data/ directory is scanned by default
-               (the conventional place for videos / frame folders; created automatically if missing).
+      project: project name. Optional; when root is not given, the repo-level videos/
+               inbox and that project's data/ directory are scanned by default
+               (both created automatically if missing).
       kind:    all | frames | video. Default all.
 
       When neither root nor project is given, it falls back to the default set (workspace + /mnt/vdc1, etc.).
@@ -184,15 +185,18 @@ def browse(root: Optional[str] = None, kind: str = "all", project: Optional[str]
             )
         roots = [r]
     elif project:
-        # Scan the current project's data/ directory by default (the conventional place
-        # for videos / frame folders), avoiding scanning the whole workspace or a big root
-        # like /mnt. Create it first if missing to give the user a clear landing spot.
+        # Scan the shared repo-level videos/ inbox plus the project's data/ directory:
+        # videos/ is where external video files are dropped (relative to the repo root),
+        # data/ holds the frame folders extracted from them. Create both first so the
+        # user has a clear landing spot.
         proj = _cfg.Workspace().get_project(project)
+        inbox = _cfg.DEFAULT_WORKSPACE.parent / "videos"
+        inbox.mkdir(parents=True, exist_ok=True)
         if proj is not None:
             proj.data.mkdir(parents=True, exist_ok=True)
-            roots = [proj.data]
+            roots = [inbox, proj.data]
         else:
-            roots = [Path(r) for r in _default_roots()]
+            roots = [inbox]
     else:
         roots = [Path(r) for r in _default_roots()]
 

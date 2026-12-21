@@ -48,3 +48,7 @@ whisker_elife_trainpack/inputs/
 # 本地测试产物 / 编辑器内部规格
 workspace_8898_e2e/
 .trae/
+
+# 外部视频收件箱：只保留空目录占位，视频本体不入库
+/videos/*
+!/videos/.gitkeep

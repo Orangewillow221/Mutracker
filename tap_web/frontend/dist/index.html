@@ -409,7 +409,7 @@
             </label>
             <label class="text-slate-400 text-xs flex-1 min-w-64">视频文件（绝对路径）
               <div class="flex gap-1 items-center mt-1">
-                <input v-model="newVidFile.path" class="block flex-1 bg-slate-900 rounded px-2 py-1 font-mono" placeholder="/path/to/video.mp4">
+                <input v-model="newVidFile.path" class="block flex-1 bg-slate-900 rounded px-2 py-1 font-mono" placeholder="videos/video.mp4">
                 <button @click="openBrowse('video')" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs" title="从服务器上扫描可用视频">浏览…</button>
               </div>
             </label>
@@ -535,7 +535,7 @@
 
         <div class="px-4 py-2 border-b border-slate-700 flex gap-2 items-center flex-wrap">
           <span class="text-xs text-slate-400 shrink-0">扫描根</span>
-          <input v-model="browseRoot" placeholder="留空 = 扫当前项目的 data/；也可填任意绝对路径"
+          <input v-model="browseRoot" placeholder="留空 = 扫仓库 videos/ 与当前项目 data/；也可填任意绝对路径"
                  @keyup.enter="doBrowse"
                  class="bg-slate-900 rounded px-2 py-1 text-xs font-mono flex-1 min-w-64">
           <button @click="doBrowse" class="bg-slate-700 hover:bg-slate-600 rounded px-2 py-1 text-xs">扫描</button>
@@ -2396,7 +2396,7 @@ window.__tapApp = createApp({
     const results = ref({ artifacts: null, metrics: null, trajectories: null });
     const pv = ref({ video: '', id: '', ids: [], allIds: true, frames: [], predGroups: [],
                      idx: 0, imgUrl: '', error: '', pointsById: [] });
-    const rv = ref({ video: '', trail: 15, fps: 10, hideOccluded: false,
+    const rv = ref({ video: '', trail: 0, fps: 10, hideOccluded: false,
                      busy: false, ok: false, msg: '',
                      prog: { pct: 0, label: '', elapsed: 0 } });
     // 分割预览
@@ -3879,7 +3879,7 @@ window.__tapApp = createApp({
       newProj.value = { name: '' };
       await loadProjects();
       await openProject(name);   // 建完直接进入项目，否则新项目没有页签可点
-      switchTab('settings');     // 空项目先引导去「设置」加视频
+      switchTab('load');         // 空项目直接进入第一步「加载视频」导入数据
     }
 
     // ===== 步骤切换 =====
