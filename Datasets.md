@@ -9,7 +9,7 @@ permalink: /Datasets/
 We have no restrictions on data availability. The benchmark video datasets used in this study —
 behavioural recordings of mice, Drosophila, zebrafish and C. elegans, each with sparse keypoint
 annotations — are publicly available at
-[https://doi.org/10.5281/zenodo.2529298278](https://doi.org/10.5281/zenodo.2529298278).
+[https://doi.org/10.5281/zenodo.25292982](https://doi.org/10.5281/zenodo.25292982).
 
 | Recording | Individuals | Keypoints |
 |---|---|---|
@@ -22,7 +22,7 @@ annotations — are publicly available at
 
 In addition, behavioural recordings of **BTBR and C57BL/6J mice** — an autism mouse dataset — are
 available separately at
-[https://doi.org/10.5281/zenodo.2529664979](https://doi.org/10.5281/zenodo.2529664979).
+[https://doi.org/10.5281/zenodo.25296649](https://doi.org/10.5281/zenodo.25296649).
 
 ## Bring your own recordings
 
