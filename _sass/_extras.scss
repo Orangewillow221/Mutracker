@@ -390,6 +390,21 @@
 .js .fig.is-visible .reveal--up { transform: scaleY(0); }
 .js .fig.is-visible .reveal--left { transform: scaleX(0); }
 
+// keep-out patches: a clipped copy of the same figure painted back on top of
+// the curtain, so legends and in-plot labels stay readable while it retracts
+.reveal-keep { display: none; }
+
+.js .fig-canvas .reveal-keep {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  clip-path: inset(var(--t) var(--r) var(--b) var(--l));
+  pointer-events: none;
+}
+
 // ---- demo frames: viewfinder corners + hover lift -------------------------
 .demo-slot .demo-frame {
   transition: transform .3s ease, box-shadow .3s ease;
@@ -444,7 +459,8 @@
   .js .fig { opacity: 1; transform: none; }
   .js .section > h2::before { width: 28px; }
   .js .fig svg .bar { transform: none; }
-  .js .fig-canvas .reveal { display: none; }
+  .js .fig-canvas .reveal,
+  .js .fig-canvas .reveal-keep { display: none; }
   .js .hero > :not(.hero-bg) { opacity: 1; transform: none; }
   .js .steps .step { opacity: 1; transform: none; }
   .js .steps::before { transform: scaleX(1); }
@@ -457,7 +473,8 @@
   .scroll-progress,
   .hero-bg,
   .to-top { display: none; }
-  .js .fig-canvas .reveal { display: none; }
+  .js .fig-canvas .reveal,
+  .js .fig-canvas .reveal-keep { display: none; }
 }
 
 // ---- back-to-top button with scroll-progress ring ------------------------
