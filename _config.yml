@@ -20,6 +20,6 @@ repo:
 # fill in when available; empty values are not rendered
 paper:
   url:               ""
-authors:             "Yutong Gu, Zichen Liu, Yixin Li, Qi Zhang, Weikun Zhang, Lue Fan, Zhaoxiang Zhang & Xinyang Li"
+authors:             ""
 affiliation:         "Tsinghua University · Institute of Automation, CAS · Fudan University"
 venue:               ""
