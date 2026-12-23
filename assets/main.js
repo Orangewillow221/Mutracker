@@ -133,15 +133,11 @@
     }
   );
   // --- hero background clip: play only while visible ----------------------
+  // The clip is decorative, so it plays even when the browser reports
+  // prefers-reduced-motion: reduce. Everything else still honours that setting.
   (function () {
     var video = document.querySelector(".hero-bg video");
     if (!video) return;
-
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      video.autoplay = false;
-      video.pause();
-      return;
-    }
 
     if (!("IntersectionObserver" in window)) {
       video.play().catch(function () {});
@@ -308,7 +304,6 @@
   (function () {
     var v = document.querySelector(".hero-bg video");
     if (!v) return;
-    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 
     var softTries = 0, reloads = 0, lastT = -1, frozen = 0, busy = false, dead = false;
 
