@@ -319,6 +319,11 @@
       /(^|-)2g$|(^|-)3g$/.test(conn.effectiveType || "") ||
       (typeof navigator.deviceMemory === "number" && navigator.deviceMemory <= 4);
 
+    // Manual override for diagnosis: ?hero=full | ?hero=lite
+    var forced = (location.search.match(/[?&]hero=([a-z]+)/) || [])[1] || "";
+    if (forced === "full") constrained = false;
+    if (forced === "lite") constrained = true;
+
     function switchTo(src, t) {
       busy = true;
       v.src = src;
