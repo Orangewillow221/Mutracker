@@ -1,0 +1,165 @@
+---
+layout: null
+sitemap: false
+---
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Hero video diagnostic</title>
+<style>
+  body { margin: 0; padding: 24px; background: #12161b; color: #e6edf3;
+         font: 14px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  p.lead { margin: 0 0 18px; color: #9aa7b4; font-size: 13px; }
+  pre { margin: 0 0 16px; padding: 14px; background: #0b0e12; border: 1px solid #263039;
+        border-radius: 6px; white-space: pre-wrap; word-break: break-word; }
+  button { font: inherit; padding: 8px 16px; border-radius: 6px; border: 1px solid #2e7d6b;
+           background: #0b6b5f; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  .ok { color: #57d9a3; } .bad { color: #ff7b72; } .warn { color: #e3b341; }
+  video { width: 160px; height: 90px; border-radius: 4px; background: #000; }
+  .probe { display: flex; gap: 12px; align-items: center; margin: 0 0 16px; }
+</style>
+</head>
+<body>
+<h1>Hero video diagnostic</h1>
+<p class="lead">Runs automatically. Wait for "DONE", then press <b>Copy report</b> and send the text back.</p>
+
+<div class="probe">
+  <video id="probe" muted playsinline preload="auto"></video>
+  <span id="phase" class="warn">starting…</span>
+</div>
+
+<pre id="out"></pre>
+<button id="copy" disabled>Copy report</button>
+
+<script>
+(function () {
+  var out = document.getElementById("out");
+  var phaseEl = document.getElementById("phase");
+  var copyBtn = document.getElementById("copy");
+  var v = document.getElementById("probe");
+  var lines = [];
+  var base = "{{ site.baseurl }}";
+
+  function log(s) { lines.push(s); out.textContent = lines.join("\n"); }
+  function phase(s) { phaseEl.textContent = s; }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  function env() {
+    var c = navigator.connection || {};
+    log("UA           " + navigator.userAgent);
+    if (navigator.userAgentData) {
+      var d = navigator.userAgentData;
+      log("client hints  platform=" + d.platform + " mobile=" + d.mobile);
+    }
+    log("viewport     " + window.innerWidth + "x" + window.innerHeight + " dpr=" + (window.devicePixelRatio || 1));
+    log("connection   type=" + (c.effectiveType || "?") + " downlink=" + (c.downlink || "?") +
+        " saveData=" + (c.saveData === true));
+    log("deviceMemory " + (navigator.deviceMemory || "?") + "  cores=" + (navigator.hardwareConcurrency || "?"));
+    log("reducedMotion " + (window.matchMedia("(prefers-reduced-motion: reduce)").matches));
+    log("visibility   " + document.visibilityState + "  hidden=" + document.hidden);
+    var probeCtx = document.createElement("canvas");
+    var gl = probeCtx.getContext("webgl") || probeCtx.getContext("experimental-webgl");
+    if (gl) {
+      var dbg = gl.getExtension("WEBGL_debug_renderer_info");
+      if (dbg) log("gpu          " + gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL));
+    } else {
+      log("gpu          webgl unavailable");
+    }
+  }
+
+  function describeError() {
+    var e = v.error;
+    if (!e) return "error=none";
+    var names = { 1: "ABORTED", 2: "NETWORK", 3: "DECODE", 4: "SRC_NOT_SUPPORTED" };
+    return "error=" + (names[e.code] || e.code) + " (" + (e.message || "") + ")";
+  }
+
+  async function run(label, src, needsGesture) {
+    log("");
+    log("=== " + label + " ===");
+    v.pause();
+    v.removeAttribute("src");
+    v.load();
+    v.src = src;
+
+    if (needsGesture) {
+      phase("click the small video to start " + label);
+      log("waiting for a click (user gesture)…");
+      await new Promise(function (res) { v.addEventListener("click", res, { once: true }); });
+    }
+
+    var t0 = performance.now();
+    var played = "n/a";
+    try {
+      await v.play();
+      played = "resolved in " + Math.round(performance.now() - t0) + "ms";
+    } catch (err) {
+      played = "REJECTED " + (err && err.name) + ": " + (err && err.message);
+    }
+    log("play()       " + played);
+
+    var samples = [];
+    for (var i = 0; i < 8; i++) {
+      await sleep(500);
+      samples.push(v.currentTime.toFixed(2) + "s/rs" + v.readyState);
+    }
+    log("t+0.5..4s    " + samples.join("  "));
+    log("state        paused=" + v.paused + " ended=" + v.ended + " rs=" + v.readyState +
+        " ns=" + v.networkState + " " + describeError());
+    log("video size   " + v.videoWidth + "x" + v.videoHeight +
+        "  duration=" + (isFinite(v.duration) ? v.duration.toFixed(2) : v.duration));
+    if (v.getVideoPlaybackQuality) {
+      var q = v.getVideoPlaybackQuality();
+      log("frames       total=" + q.totalVideoFrames + " dropped=" + q.droppedVideoFrames);
+    }
+    v.pause();
+  }
+
+  async function netProbe() {
+    log("");
+    log("=== network probe ===");
+    var url = base + "/demos/hero-species.mp4";
+    try {
+      var r = await fetch(url, { headers: { Range: "bytes=0-1023" }, cache: "no-store" });
+      var buf = await r.arrayBuffer();
+      log("status       " + r.status + " (206 = range honoured)");
+      log("content-type " + (r.headers.get("content-type") || "?"));
+      log("content-range " + (r.headers.get("content-range") || "?"));
+      log("bytes        " + buf.byteLength + " (expected 1024)");
+    } catch (e) {
+      log("fetch FAILED " + e);
+    }
+  }
+
+  (async function () {
+    env();
+    await netProbe();
+    await run("A: full 640x360 autoplay", base + "/demos/hero-species.mp4", false);
+    await run("B: lite 426x240 autoplay", base + "/demos/hero-species-lite.mp4", false);
+    await run("C: full, started by click", base + "/demos/hero-species.mp4", true);
+    log("");
+    log("DONE");
+    phase("done");
+    copyBtn.disabled = false;
+  })();
+
+  copyBtn.addEventListener("click", function () {
+    var text = lines.join("\n");
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(text).then(function () { copyBtn.textContent = "Copied"; });
+    } else {
+      var ta = document.createElement("textarea");
+      ta.value = text; document.body.appendChild(ta); ta.select();
+      document.execCommand("copy"); ta.remove();
+      copyBtn.textContent = "Copied";
+    }
+  });
+})();
+</script>
+</body>
+</html>
