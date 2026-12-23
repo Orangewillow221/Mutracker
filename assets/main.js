@@ -146,6 +146,10 @@
 
     new IntersectionObserver(function (entries) {
       entries.forEach(function (entry) {
+        if (window.__heroDbg) {
+          window.__heroDbg("io " + (entry.isIntersecting ? "in" : "out") +
+            " ratio=" + entry.intersectionRatio.toFixed(2));
+        }
         if (entry.isIntersecting) video.play().catch(function () {});
         else video.pause();
       });
@@ -324,6 +328,24 @@
     if (forced === "full") constrained = false;
     if (forced === "lite") constrained = true;
 
+    // ?herodebug=1 shows a live timeline of what happens to this element.
+    var dbg = /[?&]herodebug=1/.test(location.search);
+    var panel = null, dbgLines = [];
+    function dlog(s) {
+      if (!dbg) return;
+      dbgLines.push((performance.now() / 1000).toFixed(1) + "s " + s);
+      if (dbgLines.length > 16) dbgLines.shift();
+      if (!panel) {
+        panel = document.createElement("pre");
+        panel.style.cssText = "position:fixed;left:12px;bottom:12px;z-index:99999;margin:0;padding:10px;" +
+          "background:rgba(0,0,0,.85);color:#7cfc9b;font:11px/1.45 ui-monospace,monospace;" +
+          "border-radius:6px;max-width:min(600px,92vw);white-space:pre-wrap;pointer-events:none";
+        document.body.appendChild(panel);
+      }
+      panel.textContent = dbgLines.join("\n");
+    }
+    window.__heroDbg = dlog;
+
     function switchTo(src, t) {
       busy = true;
       v.src = src;
@@ -336,12 +358,28 @@
       v.load();
     }
 
-    if (constrained && lite) { usingLite = true; v.src = lite; v.load(); }
+    // A src swap cancels the initial autoplay in some browsers, so switchTo()
+    // registers its own play() once the new source is ready.
+    if (constrained && lite) {
+      usingLite = true;
+      dlog("init: constrained → lite");
+      switchTo(lite, 0);
+    } else {
+      dlog("init: full source");
+    }
+
+    ["loadstart", "loadedmetadata", "canplay", "playing", "pause", "stalled",
+     "waiting", "emptied", "error", "abort"].forEach(function (name) {
+      v.addEventListener(name, function () {
+        dlog(name + " paused=" + v.paused + " t=" + v.currentTime.toFixed(2) + " rs=" + v.readyState);
+      });
+    });
 
     // Last resort: swap the frozen frame for the static poster so nothing looks broken.
     function giveUp() {
       if (dead) return;
       dead = true;
+      dlog("GIVE UP → static poster");
       var img = document.createElement("img");
       img.src = v.getAttribute("poster") || "";
       img.alt = "";
@@ -354,6 +392,7 @@
       if (dead || busy || document.hidden || !v.paused) return;
       if (softTries >= 4) { giveUp(); return; }
       softTries++;
+      dlog("resume #" + softTries);
       var p = v.play();
       if (p && p.catch) p.catch(function () { setTimeout(resume, 1200 * softTries); });
     }
@@ -367,11 +406,13 @@
       reloads++;
       if (reloads >= 2 && lite && !usingLite) {
         usingLite = true;
+        dlog("refetch #" + reloads + " → lite");
         switchTo(lite, t);
         return;
       }
       var src = (usingLite && lite ? lite : (v.currentSrc || base)) || "";
       if (!src) { giveUp(); return; }
+      dlog("refetch #" + reloads + " t=" + t.toFixed(2));
       switchTo(src.split("?")[0] + "?r=" + Date.now(), t);
     }
 
