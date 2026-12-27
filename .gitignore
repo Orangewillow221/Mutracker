@@ -52,4 +52,4 @@ workspace_8898_e2e/
 # 外部视频收件箱：只保留空目录占位与官方 demo 素材，其余视频不入库
 /videos/*
 !/videos/.gitkeep
-!/videos/3mice_raw_32.79-46.73s.mp4
+!/videos/demo_3mice_raw_32.79-46.73s.mp4
