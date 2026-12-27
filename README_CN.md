@@ -351,7 +351,7 @@ logs/tb_logs/              训练 ckpt 与 TensorBoard 日志（git 忽略）
 
 - `configs/project_zzzworm.yaml`：6 目标线虫数据集（5 个视频，帧 0 锚点，GT 为偶数 10× 采样帧）
 - `configs/project_7worm.yaml` / `project_7worm_hrnet.yaml`：7 目标数据集，含 HRNet backbone 变体
-- `videos/demo_3mice_raw_32.79-46.73s.mp4`：官方 demo 素材（3 只小鼠视频），可直接在 GUI 第 1 步「从视频文件导入」中使用
+- `videos/demo_3mice.mp4`：官方 demo 素材（3 只小鼠视频），可直接在 GUI 第 1 步「从视频文件导入」中使用
 
 除官方 demo 视频外，**输入文件（帧目录、prompt/anchor JSON、GT CSV）与模型权重不随仓库分发**，请按「输入文件格式」自行准备，
 再把 YAML 里的路径改成自己的；首次使用建议从 `configs/project_template.yaml` 复制起步（GUI 用法见[用法](#用法网页-gui推荐)，命令行见[附录](#附录命令行用法高级)）。
