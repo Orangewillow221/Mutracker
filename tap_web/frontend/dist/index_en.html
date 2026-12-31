@@ -254,6 +254,17 @@
   #app details.tap-help summary::before{ content:'▸'; color:var(--t-tx500); margin-right:.4rem; }
   #app details.tap-help[open] summary::before{ content:'▾'; }
   #app details.tap-help .tap-help-body{ margin-top:.5rem; line-height:1.65; }
+  /* Right-hand per-step tutorial panel */
+  .tut-body h4{ color:var(--t-tx100,#e2e8f0); font-weight:600; margin:.8rem 0 .3rem; font-size:.8rem; }
+  .tut-body h4:first-child{ margin-top:0; }
+  .tut-body ol, .tut-body ul{ padding-left:1.15rem; margin:.3rem 0 .5rem; }
+  .tut-body ol{ list-style:decimal; }
+  .tut-body ul{ list-style:disc; }
+  .tut-body li{ margin:.2rem 0; }
+  .tut-body code{ background:rgba(148,163,184,.16); padding:0 .3rem; border-radius:.25rem; font-size:.72rem; }
+  .tut-body .tut-img, .tut-body .tut-vid{ width:100%; border:1px solid rgba(148,163,184,.28); border-radius:.5rem; margin:.3rem 0 .6rem; background:#0b1220; }
+  .tut-body a .tut-img{ display:block; cursor:zoom-in; transition:border-color .15s; }
+  .tut-body a .tut-img:hover{ border-color:var(--t-accent,#38bdf8); }
 </style>
 </head>
 <body class="bg-slate-900 text-slate-100 font-sans h-screen overflow-hidden">
@@ -321,9 +332,13 @@
                 title="Run segment → prepare → train → infer (incl. occlusion check) in order">
           ▶ Run all
         </button>
-        <button @click="showLog = !showLog"
+        <button @click="toggleGuide"
                 :class="['rounded px-2 py-1 text-xs border',
-                         showLog ? 'bg-slate-700 border-slate-500 text-slate-200' : 'bg-slate-800 border-slate-600 text-slate-400']"
+                         showLog && rightTab==='guide' ? 'bg-slate-700 border-slate-500 text-slate-200' : 'bg-slate-800 border-slate-600 text-slate-400']"
+                title="Tutorial for the current step (with screenshots)">📖 Guide</button>
+        <button @click="toggleLog"
+                :class="['rounded px-2 py-1 text-xs border',
+                         showLog && rightTab==='log' ? 'bg-slate-700 border-slate-500 text-slate-200' : 'bg-slate-800 border-slate-600 text-slate-400']"
                 title="Show / hide job log">Log</button>
         <button @click="switchTab('settings')"
                 :class="['rounded px-2 py-1 text-sm border',
@@ -1451,6 +1466,11 @@
               <option :value="30">30</option>
             </select>
           </label>
+          <label class="text-slate-400" title="Point radius = value + 6 px (also used as trail line width); default 3">
+            Point size
+            <input type="number" min="1" max="20" step="1" v-model.number="rv.pointSize"
+                   class="bg-slate-900 rounded px-2 py-1 w-14">
+          </label>
           <label class="text-slate-400 flex items-center gap-1" title="Do not draw occluded points instead of drawing hollow ones">
             <input type="checkbox" v-model="rv.hideOccluded" class="accent-sky-500">
             Hide occluded
@@ -1468,12 +1488,13 @@
           <span v-if="rv.msg" class="text-xs"
                 :class="rv.ok ? 'text-emerald-400' : 'text-amber-400'">{{ rv.msg }}</span>
           <a v-if="rv.ok && rv.video"
-             :href="`/api/results/${curProject}/rendered/${encodeURIComponent(rv.video)}`"
+             :href="`/api/results/${curProject}/rendered/${encodeURIComponent(rv.video)}?t=${rv.stamp}`"
              download :target="'_blank'"
              class="text-sky-400 hover:text-sky-300">Download mp4</a>
         </div>
         <div v-if="rv.ok && rv.video" class="mt-3">
-          <video :src="`/api/results/${curProject}/rendered/${encodeURIComponent(rv.video)}#t=0.1`"
+          <video :key="rv.stamp"
+                 :src="`/api/results/${curProject}/rendered/${encodeURIComponent(rv.video)}?t=${rv.stamp}#t=0.1`"
                  preload="auto" controls class="max-w-full border border-slate-700 rounded" style="max-height:420px"></video>
           <div class="text-[11px] text-slate-500 mt-1">{{ rv.msg }}</div>
         </div>
@@ -1655,20 +1676,28 @@
     </div>
     </div><!-- /page content -->
 
-    <!-- Global job log -->
-    <aside v-show="showLog && tab!=='settings'"
-           class="w-[26%] min-w-[220px] max-w-[460px] border-l border-slate-700 flex flex-col shrink-0 bg-slate-950">
+    <!-- Right sidebar: current-step tutorial / global job log -->
+    <aside v-show="showLog"
+           class="w-[26%] min-w-[240px] max-w-[460px] border-l border-slate-700 flex flex-col shrink-0 bg-slate-950">
       <div class="p-2 border-b border-slate-700 flex items-center gap-2 text-xs">
-        <span class="font-semibold text-slate-300">Job log</span>
-        <button @click="loadJobs" class="text-slate-500 hover:text-slate-300">↻</button>
-        <span v-if="activeJob" class="badge"
-              :class="activeJob.status==='running' ? 'bg-sky-900/60 text-sky-300'
-                     : activeJob.status==='done' ? 'bg-emerald-900/60 text-emerald-300'
-                     : 'bg-red-900/60 text-red-300'">{{ activeJob.id }} · {{ activeJob.status }}</span>
-        <button v-if="activeJob" @click="cancelJob(activeJob.id)" class="ml-auto text-red-400 hover:text-red-300">Cancel</button>
-        <button @click="showLog=false" class="text-slate-500 hover:text-slate-300" title="Hide log">✕</button>
+        <button @click="rightTab='guide'"
+                :class="['font-semibold', rightTab==='guide' ? 'text-sky-300' : 'text-slate-500 hover:text-slate-300']">📖 Guide</button>
+        <button @click="rightTab='log'"
+                :class="['font-semibold', rightTab==='log' ? 'text-sky-300' : 'text-slate-500 hover:text-slate-300']">Log</button>
+        <template v-if="rightTab==='log'">
+          <button @click="loadJobs" class="text-slate-500 hover:text-slate-300">↻</button>
+          <span v-if="activeJob" class="badge"
+                :class="activeJob.status==='running' ? 'bg-sky-900/60 text-sky-300'
+                       : activeJob.status==='done' ? 'bg-emerald-900/60 text-emerald-300'
+                       : 'bg-red-900/60 text-red-300'">{{ activeJob.id }} · {{ activeJob.status }}</span>
+          <button v-if="activeJob" @click="cancelJob(activeJob.id)" class="ml-auto text-red-400 hover:text-red-300">Cancel</button>
+        </template>
+        <span v-else class="text-slate-500">Step {{ tutStepNo }}</span>
+        <button @click="showLog=false" class="ml-auto text-slate-500 hover:text-slate-300" title="Collapse sidebar">✕</button>
       </div>
-      <pre ref="logBox" class="flex-1 overflow-auto p-2 text-[11px] leading-5 text-slate-300 font-mono whitespace-pre-wrap">{{ jobLog || '(No log yet — run a stage and check back here)' }}</pre>
+      <div v-show="rightTab==='guide'" class="tut-body flex-1 overflow-auto p-3 text-xs leading-6 text-slate-300"
+           v-html="guideHtml"></div>
+      <pre v-show="rightTab==='log'" ref="logBox" class="flex-1 overflow-auto p-2 text-[11px] leading-5 text-slate-300 font-mono whitespace-pre-wrap">{{ jobLog || '(No log yet — run a stage and check back here)' }}</pre>
     </aside>
     </div><!-- /page host -->
   </main>
@@ -1758,6 +1787,7 @@
   </div>
 </div>
 
+<script src="/tutorial/en/content.js"></script>
 <script>
 const { createApp, ref, computed, watch, onMounted, onUnmounted, nextTick } = Vue;
 
@@ -2275,6 +2305,18 @@ window.__tapApp = createApp({
     ];
     const tab = ref('load');
     const showLog = ref(window.innerWidth >= 1536);
+    // Right sidebar: guide = current-step tutorial, log = job log
+    const rightTab = ref('guide');
+    const tutStepNo = computed(() => (stepIndex.value >= 0 ? stepIndex.value + 1 : 8));
+    const guideHtml = computed(() => (window.TUTORIAL && (window.TUTORIAL[tab.value] || window.TUTORIAL.settings)) || '');
+    function toggleGuide() {
+      if (showLog.value && rightTab.value === 'guide') { showLog.value = false; return; }
+      showLog.value = true; rightTab.value = 'guide';
+    }
+    function toggleLog() {
+      if (showLog.value && rightTab.value === 'log') { showLog.value = false; return; }
+      showLog.value = true; rightTab.value = 'log';
+    }
     // Current step index (-1 on the settings page, which is outside the wizard)
     const stepIndex = computed(() => tabs.findIndex(t => t.key === tab.value));
     async function goNext() {
@@ -2397,8 +2439,8 @@ window.__tapApp = createApp({
     const results = ref({ artifacts: null, metrics: null, trajectories: null });
     const pv = ref({ video: '', id: '', ids: [], allIds: true, frames: [], predGroups: [],
                      idx: 0, imgUrl: '', error: '', pointsById: [] });
-    const rv = ref({ video: '', trail: 0, fps: 10, hideOccluded: false,
-                     busy: false, ok: false, msg: '',
+    const rv = ref({ video: '', trail: 0, fps: 10, pointSize: 3, hideOccluded: false,
+                     busy: false, ok: false, msg: '', stamp: 0,
                      prog: { pct: 0, label: '', elapsed: 0 } });
     // 分割预览
     const seg = ref({
@@ -2512,8 +2554,8 @@ window.__tapApp = createApp({
         hint: 'Matching mode: the fast variant only evaluates query rows with GT — same results, faster. Backbone is chosen separately below' },
       { key: 'backbone', label: 'Train: backbone (RepVGG/HRNet)', path: 'training.backbone',
         type: 'select', options: [
-          { value: 'repvgg', label: 'RepVGG (default, released method)' },
-          { value: 'hrnet', label: 'HRNet-W32 (ImageNet pretrained)' },
+          { value: 'repvgg', label: 'RepVGG' },
+          { value: 'hrnet', label: 'HRNet-W32' },
         ],
         hint: 'Combines orthogonally with the matching mode; each backbone gets its own ckpt/prediction/metrics directory suffix, so existing results are not overwritten' },
       { key: 'infer_model_config', label: 'Inference: model_config (empty = follow training)', path: 'inference.model_config',
@@ -3079,6 +3121,11 @@ window.__tapApp = createApp({
               maxHeight: Math.max(160, r.top - 16) + 'px' };
       }
       anchorSuggestShow.value = next;
+      // Opening defaults to the geometry method: auto-run geom when there are no results yet
+      // (the backend caches geom results on disk, so repeat opens are fast)
+      if (next && !anchorSuggestLoading.value && !anchorSuggestRows.value.length) {
+        runAnchorSuggest('geom');
+      }
     }
 
     // 轮询同步长任务进度（选锚 / 渲染视频 / 训练曲线解析）；返回停止函数
@@ -4188,10 +4235,12 @@ window.__tapApp = createApp({
             video: rv.value.video,
             trail: rv.value.trail,
             fps: rv.value.fps,
+            thickness: rv.value.pointSize || 3,
             hide_occluded: rv.value.hideOccluded,
           }),
         });
         rv.value.ok = true;
+        rv.value.stamp = Date.now();  // Re-render to the same filename: bust the browser cache
         rv.value.msg = `✓ ${r.n_frames} frames · ${r.size_kb} KB · fps=${r.fps}`;
       } catch (e) {
         rv.value.ok = false;
@@ -4978,7 +5027,7 @@ window.__tapApp = createApp({
       repoPath, projects, curProject, curProjectCfg, showCreate, newProj,
       curVideo, role, kind, annFrame, fixLabel, corrFrames, corrCountThisFrame,
       loadCorrections, delCorrection, runCorrect, fixFromSeg,
-      tabs, tab, showLog, trainStages, annoPageFor,
+      tabs, tab, showLog, rightTab, guideHtml, toggleGuide, toggleLog, tutStepNo, trainStages, annoPageFor,
       stepIndex, goNext, goPrev,
       status, stageGpus, gpuList, gpuLoading, gpuError, loadGpus, batchSuggestion,
       segStage, inferStage, runStage, cancelJob,

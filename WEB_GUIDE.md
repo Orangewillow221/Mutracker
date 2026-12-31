@@ -169,6 +169,8 @@ then open http://127.0.0.1:8899 . In this mode keep the service in the **foregro
 
 ## 3. Quick Start
 
+> **Built-in tutorial**: the **📖 Guide** button in the top bar opens the right sidebar, which follows the current step with a short "Main flow" plus a few "Optional" notes. Switch to the **Log** tab for the job log; ✕ collapses the sidebar.
+
 ### 1. Create a project
 
 Left sidebar → **+ New project**, enter a name only. IDs are no longer entered at creation time or maintained in Settings: they are managed per video on the annotation pages, so different videos may have different ID counts, and switching to a video loads that video's own IDs.

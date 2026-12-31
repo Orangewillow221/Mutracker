@@ -628,7 +628,10 @@ def download_rendered_video(project: str, video: str):
     p = ref.out / "rendered" / f"{video}.mp4"
     if not p.is_file():
         raise HTTPException(404, f"Not found: {p}; POST /render_video first")
-    return FileResponse(p, filename=p.name, media_type="video/mp4")
+    # The rendered mp4 is overwritten on every re-render under the same URL; forbid
+    # browser caching so a new render always plays fresh even if the page is not reloaded
+    return FileResponse(p, filename=p.name, media_type="video/mp4",
+                        headers={"Cache-Control": "no-store"})
 
 
 # ── Segmentation mask visualization ──

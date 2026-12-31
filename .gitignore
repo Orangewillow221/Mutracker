@@ -1,6 +1,7 @@
 # 运行产物
 outputs/
 logs/
+tap_web.log
 checkpoints/
 *.pt
 *.ckpt
