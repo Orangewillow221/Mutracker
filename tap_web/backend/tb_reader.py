@@ -24,6 +24,8 @@ curves blank.
 from __future__ import annotations
 
 import json
+import random
+import struct
 import sys
 import time
 from pathlib import Path
@@ -41,26 +43,49 @@ def _event_file(run_dir: Path) -> Path | None:
 
 
 def read_run(run_dir: Path) -> dict:
-    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+    """Read scalar summaries from the newest events file in run_dir.
 
-    ea = EventAccumulator(
-        str(run_dir),
-        # Cap scalars at 1000: reservoir sampling keeps large training logs (>1GB)
-        # returning within seconds. 1000 points is smooth enough for frontend
-        # plotting; parse tfevents yourself if full data is needed.
-        size_guidance={"scalars": 1000},
-    )
-    ea.Reload()
-    out = {}
-    for tag in ea.Tags().get("scalars", []):
-        try:
-            events = ea.Scalars(tag)
-        except Exception:
-            continue
-        out[tag] = [
-            {"step": int(e.step), "value": float(e.value), "wall_time": float(e.wall_time)}
-            for e in events
-        ]
+    A raw TFRecord scan instead of EventAccumulator: training writes validation
+    images into the same events file (thousands of multi-MB image records), and
+    EventAccumulator decodes every one of those tensors before discarding them,
+    which takes tens of minutes on a multi-GB file. Only the scalar values are
+    touched here, so the same file is scanned in a few seconds.
+    """
+    from tensorboard.compat.proto import event_pb2
+
+    ev = _event_file(run_dir)
+    if ev is None:
+        return {}
+    max_points = 1000
+    out: dict = {}
+    seen: dict = {}
+    with open(ev, "rb", buffering=16 * 1024 * 1024) as f:
+        while True:
+            hdr = f.read(12)
+            if len(hdr) < 12:
+                break
+            length = struct.unpack("<Q", hdr[:8])[0]
+            rec = f.read(length + 4)
+            if len(rec) < length + 4:
+                break
+            event = event_pb2.Event()
+            event.ParseFromString(rec[:-4])
+            step = int(event.step)
+            wall_time = float(event.wall_time)
+            for value in event.summary.value:
+                if value.WhichOneof("value") != "simple_value":
+                    continue
+                tag = value.tag
+                series = out.setdefault(tag, [])
+                idx = seen.get(tag, 0)
+                seen[tag] = idx + 1
+                point = {"step": step, "value": float(value.simple_value), "wall_time": wall_time}
+                if len(series) < max_points:
+                    series.append(point)
+                else:
+                    j = random.randrange(idx + 1)
+                    if j < max_points:
+                        series[j] = point
     return out
 
 
